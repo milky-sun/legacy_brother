@@ -7,13 +7,16 @@
 ## 確定している方針 [2026-7-16-android-port]
 
 - 構成: `hal-android`（JNI cdylib・no_std core を含む）＋ Java の shell アプリ。
-- HAL の委譲先: Net=`HttpsURLConnection`（system TLS・CA ストア込み）/ Storage=アプリ内部ストレージ / FontProvider=asset フォント（CJK 込み）。
+- **Net: system TLS（`HttpsURLConnection`）は不採用**（2026-07-16 修正）。Android 7.1.1 以前は ISRG Root X1 を信頼ストアに持たず Let's Encrypt 系サイトの証明書検証が全滅、かつ 4.x は TLS 1.2 が既定無効で、OS の暗号スタックでは現代 Web に届かない。**rustls（0.23 で no_std 対応・unbuffered API）＋ CA ストア（webpki-roots）をネイティブ層に同梱**し、OS から独立する。
+- Storage=アプリ内部ストレージ / FontProvider=**システムフォント読込**（`/system/fonts/` の CJK フォールバック。DroidSansFallback 等）第一候補・asset 同梱は fallback（APK サイズ＝レガシー機のストレージ配慮）。
 - shell 層: `SurfaceView` へ RGBA を blit、タッチ入力を JNI 経由でナビゲーションへ変換。
 - 将来の動画は `MediaPlayer`＋Surface 合成（[`03_video.md`](03_video.md)）。
 
 ## 未設計（Blocker 候補） [2026-7-16-android-port]
 
 - **ビルドチェーン**: API 19 で動く `.so` を現行 Rust で作る経路の実証。no_std cdylib は std の API 21 制約を回避できる見込みだが、リンクする libc/リンカフラグ・古い NDK ヘッダとの整合は**実測が要る**（「go/no-go は理屈で・build 規模は実測で」——最小の hello-JNI cdylib を実機/エミュレータで動かす計測を設計確定前に行う）。
+- **socket 経路**: rustls に生バイトを流す TCP の実装先——libc socket 直叩き（ネイティブ層）か Java `Socket` 経由（JNI）か。DNS 解決（getaddrinfo か Java `InetAddress` か）も同時に決める。
+- rustls no_std（unbuffered API）と hal-android の統合形。
 - JNI 境界の型設計（バイト列・エラーの受け渡し・スレッドモデル）。
 - 実機テスト手段（Android 4.x エミュレータ or 実機の確保）。
 
@@ -21,3 +24,6 @@
 
 - Rust の Android ターゲットと最小 API: <https://doc.rust-lang.org/rustc/platform-support/android.html>
 - Android NDK と JNI: <https://developer.android.com/ndk/guides>
+- Let's Encrypt 証明書の互換性（Android 7.1.1 以前は ISRG Root X1 不在）: <https://letsencrypt.org/docs/certificate-compatibility/>
+- Let's Encrypt の旧 Android 互換延命の経緯（既に終了）: <https://letsencrypt.org/2020/12/21/extending-android-compatibility>
+- rustls 0.23 リリース（no_std 対応）: <https://github.com/rustls/rustls/releases/tag/v/0.23.0>

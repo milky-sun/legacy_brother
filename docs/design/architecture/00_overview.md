@@ -61,7 +61,7 @@ flowchart TD
 
 | 領域 | 委譲先 | 理由 |
 |---|---|---|
-| TLS | `rustls`（ホスト）/ system TLS（Android） | 暗号の自作は禁じ手（[`却下案`](../却下案.md)） |
+| TLS | `rustls`（ホスト・Android とも同梱） | 暗号の自作は禁じ手（[`却下案`](../却下案.md)）。旧 Android の system TLS は現代 Web に非対応のため、CA ストアごと同梱して OS から独立（[`roadmap/02`](../roadmap/02_android_port.md)） |
 | HTTP 実務（redirect/gzip） | `ureq` 等（hal-host 内・std 側） | エンジンの学習価値と無関係な実務 |
 | フォントラスタライズ | `fontdue`（純 Rust・no_std+alloc） | グリフ描画は巨大。学習焦点はレイアウト |
 | 画像デコード | `png` 等（後続） | 同上 |

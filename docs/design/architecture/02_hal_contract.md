@@ -36,10 +36,11 @@ OS 依存は 2 種類あり、混ぜない:
 
 🔗依存: android-port（詳細設計は roadmap で育成中。確定時に本節へ吸収）
 
-JNI 経由で Java 層に委譲する: Net=`HttpsURLConnection`（system TLS・CA ストア込み）、Storage=アプリ内部ストレージ、FontProvider=asset フォント。方式決定の経緯（C/NDK 却下）は [`却下案`](../却下案.md)、設計の現在地は [`roadmap/02_android_port.md`](../roadmap/02_android_port.md)。
+JNI 経由で Java 層に委譲するのは Storage（アプリ内部ストレージ）・入力・（将来）動画。**Net の TLS は system TLS でなく rustls＋CA ストア（webpki-roots）を同梱する**——Android 7.1.1 以前は ISRG Root X1 を信頼ストアに持たず Let's Encrypt 系サイトの検証が全滅し、4.x は TLS 1.2 が既定無効のため、OS の暗号スタックに依存すると現代 Web に届かない（rustls は 0.23 で no_std 対応済み）。FontProvider は**システムフォント読込**（`/system/fonts/` の CJK フォールバック）を第一候補とし、asset 同梱は fallback。方式決定の経緯（C/NDK 却下）は [`却下案`](../却下案.md)、設計の現在地は [`roadmap/02_android_port.md`](../roadmap/02_android_port.md)。
 
 ## 参考文献
 
-- rustls（純 Rust TLS）: <https://github.com/rustls/rustls>
+- rustls（純 Rust TLS。0.23 で no_std 対応）: <https://github.com/rustls/rustls/releases/tag/v/0.23.0>
+- Let's Encrypt 証明書の互換性（Android 7.1.1 以前は ISRG Root X1 不在）: <https://letsencrypt.org/docs/certificate-compatibility/>
 - ureq（軽量 HTTP クライアント・rustls 対応）: <https://github.com/algesten/ureq>
 - softbuffer（CPU フレームバッファの窓表示）: <https://github.com/rust-windowing/softbuffer>
