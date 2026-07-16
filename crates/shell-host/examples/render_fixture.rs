@@ -1,7 +1,7 @@
 //! 検証用: URL を engine で描画し PNG に書き出す（ウィンドウ不要）。
 //!
 //! 使い方: cargo run -p shell-host --example render_fixture -- \
-//!   <URL> <出力.png> [幅]
+//!   <URL> <出力.png> [幅] [scale]
 
 use hal::Net;
 
@@ -13,6 +13,10 @@ fn main() {
         .next()
         .and_then(|s| s.parse().ok())
         .unwrap_or(800);
+    let scale: f32 = args
+        .next()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1.0);
 
     let mut eng = engine::Engine::new();
     let font = hal_host::HostFontProvider::new().expect("font");
@@ -22,7 +26,7 @@ fn main() {
     let _: &dyn Net = &net;
 
     let doc = eng.load(&url, &net).expect("load");
-    let frame = eng.render(&doc, width);
+    let frame = eng.render(&doc, width, scale);
     eprintln!(
         "title={:?} height={} links={} truncated={}",
         doc.title,

@@ -27,9 +27,9 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
-/// ツールバー高さ（物理 px）
+/// ツールバー高さ（CSS px。物理 px は scale 倍）
 const TOOLBAR_H: u32 = 28;
-/// スクロール 1 行分（ホイール LineDelta 用）
+/// スクロール 1 行分（CSS px。ホイール LineDelta 用）
 const SCROLL_LINE_PX: f32 = 40.0;
 
 fn main() {
@@ -80,6 +80,8 @@ struct Browser {
     overlay: Option<engine::Document>,
     frame: Option<engine::Frame>,
     scroll: f32,
+    /// HiDPI: レイアウトは CSS px・描画は物理 px（App が更新）
+    scale: f32,
 }
 
 impl Browser {
@@ -101,6 +103,7 @@ impl Browser {
             overlay: None,
             frame: None,
             scroll: 0.0,
+            scale: 1.0,
         })
     }
 
@@ -180,7 +183,7 @@ impl Browser {
             .as_ref()
             .or_else(|| self.history.get(self.pos).map(|e| &e.doc))
         {
-            self.frame = Some(self.engine.render(doc, width.max(1)));
+            self.frame = Some(self.engine.render(doc, width.max(1), self.scale));
         }
     }
 
@@ -190,7 +193,8 @@ impl Browser {
             Ok(doc) => {
                 self.address = doc.final_url.clone();
                 self.record_history(&doc.final_url, &doc.title);
-                self.frame = Some(self.engine.render(&doc, width.max(1)));
+                self.frame =
+                    Some(self.engine.render(&doc, width.max(1), self.scale));
                 self.overlay = None;
                 // forward 履歴を切り捨てて push
                 if !self.history.is_empty() {
@@ -203,7 +207,8 @@ impl Browser {
             Err(msg) => {
                 let html = error_page_html(url, &msg);
                 let doc = self.engine.parse_html(html.as_bytes(), url);
-                self.frame = Some(self.engine.render(&doc, width.max(1)));
+                self.frame =
+                    Some(self.engine.render(&doc, width.max(1), self.scale));
                 self.overlay = Some(doc);
                 self.scroll = 0.0;
             }
@@ -235,7 +240,8 @@ impl Browser {
         match self.load_or_internal(&url) {
             Ok(doc) => {
                 self.address = doc.final_url.clone();
-                self.frame = Some(self.engine.render(&doc, width.max(1)));
+                self.frame =
+                    Some(self.engine.render(&doc, width.max(1), self.scale));
                 self.overlay = None;
                 if self.history.is_empty() {
                     self.history.push(Entry { doc });
@@ -247,7 +253,8 @@ impl Browser {
             Err(msg) => {
                 let html = error_page_html(&url, &msg);
                 let doc = self.engine.parse_html(html.as_bytes(), &url);
-                self.frame = Some(self.engine.render(&doc, width.max(1)));
+                self.frame =
+                    Some(self.engine.render(&doc, width.max(1), self.scale));
                 self.overlay = Some(doc);
             }
         }
@@ -455,6 +462,14 @@ impl App {
         })
     }
 
+    fn scale(&self) -> f32 {
+        self.window
+            .as_ref()
+            .map(|w| w.scale_factor() as f32)
+            .unwrap_or(1.0)
+    }
+
+    /// 物理 px 幅
     fn width(&self) -> u32 {
         self.window
             .as_ref()
@@ -462,11 +477,27 @@ impl App {
             .unwrap_or(800)
     }
 
+    /// レイアウト用の CSS px 幅（物理 ÷ scale）
+    fn css_width(&self) -> u32 {
+        ((self.width() as f32 / self.scale()).round() as u32).max(1)
+    }
+
+    /// ツールバー高さ（物理 px）
+    fn toolbar_h(&self) -> u32 {
+        (TOOLBAR_H as f32 * self.scale()).round() as u32
+    }
+
+    /// 表示領域の高さ（物理 px）
     fn view_height(&self) -> u32 {
         self.window
             .as_ref()
-            .map(|w| w.inner_size().height.saturating_sub(TOOLBAR_H))
+            .map(|w| w.inner_size().height.saturating_sub(self.toolbar_h()))
             .unwrap_or(600)
+    }
+
+    /// scale を Browser に同期（Resized / ScaleFactorChanged / 起動時）
+    fn sync_scale(&mut self) {
+        self.browser.scale = self.scale();
     }
 
     fn request_redraw(&self) {
@@ -477,6 +508,20 @@ impl App {
     }
 
     fn redraw(&mut self) {
+        // 借用衝突を避けるため surface を借りる前に諸量を確定
+        let toolbar_h = self.toolbar_h();
+        let css_width = self.css_width();
+        // ツールバーも自前エンジンで描画（dogfooding）
+        let tb = {
+            let html = toolbar_html(&self.browser.address, "");
+            let tb_doc = self
+                .browser
+                .engine
+                .parse_html(html.as_bytes(), "about:toolbar");
+            self.browser
+                .engine
+                .render(&tb_doc, css_width, self.browser.scale)
+        };
         let (Some(window), Some(surface)) = (&self.window, &mut self.surface)
         else {
             return;
@@ -490,26 +535,19 @@ impl App {
         if surface.resize(nw, nh).is_err() {
             return;
         }
-        // ツールバーも自前エンジンで描画（dogfooding）
-        let tb_doc = {
-            let html = toolbar_html(&self.browser.address, "");
-            self.browser.engine.parse_html(html.as_bytes(), "about:toolbar")
-        };
-        let tb = self.browser.engine.render(&tb_doc, w);
-
         let Ok(mut buf) = surface.buffer_mut() else {
             return;
         };
         // 全体を白で初期化
         buf.fill(0x00FFFFFF);
         // ツールバー帯（グレー）→ フレーム内容 → 区切り線
-        for y in 0..TOOLBAR_H.min(h) {
+        for y in 0..toolbar_h.min(h) {
             let row = &mut buf[(y * w) as usize..((y + 1) * w) as usize];
             row.fill(0x00DDDDDD);
         }
-        blit_rgba(&mut buf, w, h, &tb.pixels, tb.width, tb.height, 0, 0, TOOLBAR_H);
-        if TOOLBAR_H > 0 && TOOLBAR_H <= h {
-            let y = TOOLBAR_H - 1;
+        blit_rgba(&mut buf, w, h, &tb.pixels, tb.width, tb.height, 0, 0, toolbar_h);
+        if toolbar_h > 0 && toolbar_h <= h {
+            let y = toolbar_h - 1;
             buf[(y * w) as usize..((y + 1) * w) as usize].fill(0x00888888);
         }
         // ページ本体（スクロールオフセットからスライス blit）
@@ -523,7 +561,7 @@ impl App {
                 frame.width,
                 frame.height,
                 scroll,
-                TOOLBAR_H,
+                toolbar_h,
                 h,
             );
         }
@@ -532,7 +570,8 @@ impl App {
 
     fn handle_key(&mut self, key: Key, el: &ActiveEventLoop) {
         let _ = el;
-        let width = self.width();
+        let width = self.css_width();
+        let line = SCROLL_LINE_PX * self.scale();
         let cmd = self.mods.super_key() || self.mods.control_key();
         let alt = self.mods.alt_key();
         match key {
@@ -540,8 +579,8 @@ impl App {
             Key::Named(NamedKey::Backspace) => {
                 self.browser.address.pop();
             }
-            Key::Named(NamedKey::ArrowUp) => self.scroll_by(-SCROLL_LINE_PX),
-            Key::Named(NamedKey::ArrowDown) => self.scroll_by(SCROLL_LINE_PX),
+            Key::Named(NamedKey::ArrowUp) => self.scroll_by(-line),
+            Key::Named(NamedKey::ArrowDown) => self.scroll_by(line),
             Key::Named(NamedKey::PageUp) => {
                 self.scroll_by(-(self.view_height() as f32) * 0.9)
             }
@@ -629,7 +668,8 @@ impl ApplicationHandler for App {
         self.window = Some(window);
         self.surface = Some(surface);
         // 初期ページ
-        let width = self.width();
+        self.sync_scale();
+        let width = self.css_width();
         let url = self.initial_url.clone();
         self.browser.navigate(&url, width);
         self.request_redraw();
@@ -645,10 +685,17 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::Resized(_) => {
-                let w = self.width();
+                self.sync_scale();
+                let w = self.css_width();
                 self.browser.rerender(w); // 再フェッチしない（契約）
                 let max = self.browser.max_scroll(self.view_height());
                 self.browser.scroll = self.browser.scroll.clamp(0.0, max);
+                self.request_redraw();
+            }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                self.sync_scale();
+                let w = self.css_width();
+                self.browser.rerender(w);
                 self.request_redraw();
             }
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
@@ -657,7 +704,9 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let dy = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => -y * SCROLL_LINE_PX,
+                    MouseScrollDelta::LineDelta(_, y) => {
+                        -y * SCROLL_LINE_PX * self.scale()
+                    }
                     MouseScrollDelta::PixelDelta(p) => -p.y as f32,
                 };
                 self.scroll_by(dy);
@@ -669,10 +718,12 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 let (x, y) = self.cursor;
-                if y >= TOOLBAR_H as f32 {
-                    let page_y = y - TOOLBAR_H as f32 + self.browser.scroll;
+                let tb = self.toolbar_h() as f32;
+                if y >= tb {
+                    // カーソルもリンク領域も物理 px（scale 済み）で一致
+                    let page_y = y - tb + self.browser.scroll;
                     if let Some(href) = self.browser.hit_link(x, page_y) {
-                        let w = self.width();
+                        let w = self.css_width();
                         self.browser.navigate(&href, w);
                         self.request_redraw();
                     }

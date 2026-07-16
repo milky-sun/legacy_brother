@@ -126,25 +126,42 @@ impl Engine {
     }
 
     /// レイアウト＋描画。ensure_font 済みであること。
-    pub fn render(&mut self, doc: &Document, width: u32) -> Frame {
+    /// レイアウトは CSS px（css_width）・ラスタライズは物理 px
+    /// （×scale。HiDPI 対応——文字は物理解像度でシャープに描く）。
+    /// Frame のピクセル・リンク領域は物理 px。
+    pub fn render(&mut self, doc: &Document, css_width: u32, scale: f32) -> Frame {
         let font = self
             .font
             .as_mut()
             .expect("ensure_font を先に呼ぶこと（shell 起動時）");
+        let scale = if scale.is_finite() && scale > 0.1 {
+            scale
+        } else {
+            1.0
+        };
         // カスケード順: UA → 文書順（契約）。compute は所有スライスを
         // 取るため文書シートを複製して並べる
         let all: Vec<css::Stylesheet> = core::iter::once(style::ua_stylesheet())
             .chain(doc.sheets.iter().map(clone_sheet))
             .collect();
         let styles = style::compute(&doc.dom, &all);
-        let tree = layout::layout(&doc.dom, &styles, width as f32, font);
-        let list = paint::build_display_list(&tree);
+        let tree = layout::layout(&doc.dom, &styles, css_width as f32, font);
+        let mut list = paint::build_display_list(&tree);
+        if scale != 1.0 {
+            scale_display_list(&mut list, scale);
+        }
+        let width_px = ((css_width as f32) * scale) as u32;
         let (pixels, height, truncated) =
-            paint::rasterize(&list, width, tree.height, font);
-        let links = collect_links(doc, &tree);
+            paint::rasterize(&list, width_px.max(1), tree.height * scale, font);
+        let mut links = collect_links(doc, &tree);
+        if scale != 1.0 {
+            for l in &mut links {
+                l.rect = scale_rect(l.rect, scale);
+            }
+        }
         Frame {
             pixels,
-            width,
+            width: width_px.max(1),
             height,
             links,
             truncated,
@@ -155,6 +172,31 @@ impl Engine {
 impl Default for Engine {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+fn scale_rect(r: Rect, s: f32) -> Rect {
+    Rect {
+        x: r.x * s,
+        y: r.y * s,
+        w: r.w * s,
+        h: r.h * s,
+    }
+}
+
+/// display list を物理解像度へ拡大（座標・サイズとも）
+fn scale_display_list(list: &mut paint::DisplayList, s: f32) {
+    for item in &mut list.items {
+        match item {
+            paint::DisplayItem::Rect { rect, .. } => *rect = scale_rect(*rect, s),
+            paint::DisplayItem::Text {
+                x, baseline, size, ..
+            } => {
+                *x *= s;
+                *baseline *= s;
+                *size *= s;
+            }
+        }
     }
 }
 
@@ -449,8 +491,15 @@ mod tests {
         let mut e = Engine::new();
         e.ensure_font(&BytesFont(bytes)).unwrap();
         let doc = e.load("https://ex.jp/dir/page", &net).unwrap();
-        let frame = e.render(&doc, 400);
+        let frame = e.render(&doc, 400, 1.0);
         assert_eq!(frame.width, 400);
+        // HiDPI: scale=2 で物理幅・リンク座標が 2 倍
+        let frame2 = e.render(&doc, 400, 2.0);
+        assert_eq!(frame2.width, 800);
+        assert!(frame2.height >= frame.height * 2 - 2);
+        assert!(
+            (frame2.links[0].rect.x - frame.links[0].rect.x * 2.0).abs() < 0.5
+        );
         assert!(frame.height > 0);
         assert!(!frame.truncated);
         let hrefs: Vec<&str> =
