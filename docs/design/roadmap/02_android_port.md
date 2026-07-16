@@ -1,6 +1,6 @@
-# Android 4 移植 [2026-7-16-android-port]
+# Android 4 移植 [2026-7-17-android-port]
 
-> 状態: 設1 理論議論中 · 最終更新: 2026-07-16 · SoT: このdoc
+> 状態: 設1 理論議論中 · 最終更新: 2026-07-17 · SoT: このdoc
 > **昇格予約**: 設計確定・実装・検証済で [`architecture/02 §Android 実装`](../architecture/02_hal_contract.md) へ吸収し、本 doc を撤去。
 > **確定事項**: 実装層は **Java(Android SDK)+JNI**（C/NDK は却下——[`却下案`](../却下案.md)）。エンジン層・HAL trait は無改変で載せる（鉄律の検証）。
 
@@ -12,11 +12,17 @@
 - shell 層: `SurfaceView` へ RGBA を blit、タッチ入力を JNI 経由でナビゲーションへ変換。
 - 将来の動画は `MediaPlayer`＋Surface 合成（[`03_video.md`](03_video.md)）。
 
+## 実測済み（旧 Blocker・2026-07-17 計測） [2026-7-17-android-port]
+
+計測の実施記録・生データ・再現手順は [`implement/10`](../../implement/10_android_blocker_probe.md)。
+
+- **ビルドチェーン: go**。Rust 1.95 stable＋**NDK r25**（API19 対応の最終世代。r26 以降は非対応）の API19 clang で、no_std cdylib の `.so` 生成に成功。未解決シンボルは API19 の bionic に全て存在（スタブ照合・未解決ゼロ）。エンジン 9 クレートも armv7 で**無改変**ビルド。実機（Android 7.1.2・ARM32 互換モード）で dlopen・HTML パース実行まで確認。**残**: 4.x 実 OS での dlopen 実証（実機確保待ち）。
+  - 設計に効く教訓: ①DT_NEEDED の明示（`--no-as-needed -lc -ldl`。Android 7+ の namespace 制約で必須）②unwind スタブ（`rust_eh_personality`/`_Unwind_Resume`）の供給 ③アロケータは bionic `memalign`/`free` 委譲で動作確認済み。
+- **暗号 provider: go（両者ビルド可）**。**ring 0.17** は API19 クロスビルド成功＋**実機で SHA-256 が期待値一致**。aws-lc-rs もSDK 同梱 cmake＋NDK toolchain file でビルド成功。no_std（rustls no_std 統合）前提なら ring が本命。**注意**: ring は `getauxval`（API18＝Android 4.3 以降）を要求——**4.0〜4.2 対応まで下げる場合は追加調査**。
+
 ## 未設計（Blocker 候補） [2026-7-16-android-port]
 
-- **ビルドチェーン**: API 19 で動く `.so` を現行 Rust で作る経路の実証。no_std cdylib は std の API 21 制約を回避できる見込みだが、リンクする libc/リンカフラグ・古い NDK ヘッダとの整合は**実測が要る**（「go/no-go は理屈で・build 規模は実測で」——最小の hello-JNI cdylib を実機/エミュレータで動かす計測を設計確定前に行う）。
 - **socket 経路**: rustls に生バイトを流す TCP の実装先——libc socket 直叩き（ネイティブ層）か Java `Socket` 経由（JNI）か。DNS 解決（getaddrinfo か Java `InetAddress` か）も同時に決める。
-- **暗号 provider の選定**: rustls の既定 provider aws-lc-rs は C（cmake 必須）、代替の ring も C＋asm を含む。**armv7/API19 クロスビルドの最大リスク**であり、hello-JNI 実証と同時に provider のビルド実証を行う（純 Rust provider は実験段階）。
 - **rustls TimeProvider**: no_std では証明書検証の時刻源を自前供給する必要がある——HAL Clock との配線を設計する。
 - **no_std HTTP クライアント層**: ureq は std 依存で hal-android に載らない。ステータス行・ヘッダ・チャンク転送・gzip・リダイレクト追従を自作するか、no_std で使える委譲先を調査する。
 - rustls no_std（unbuffered API）と hal-android の統合形。

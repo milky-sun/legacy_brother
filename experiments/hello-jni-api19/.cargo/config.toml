@@ -1,0 +1,7 @@
+# API19 向けリンク: NDK r25（API19 対応の最終世代）の clang wrapper を使う。
+# NDK のパスはこの端末固有（実験のため絶対パスで固定）。
+[target.armv7-linux-androideabi]
+linker = "/Users/shu/Library/Android/sdk/ndk/25.2.9519653/toolchains/llvm/prebuilt/darwin-x86_64/bin/armv7a-linux-androideabi19-clang"
+
+[build]
+rustflags = ["-C", "link-arg=-Wl,--no-as-needed", "-C", "link-arg=-lc", "-C", "link-arg=-ldl"]

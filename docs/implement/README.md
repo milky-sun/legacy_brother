@@ -15,3 +15,4 @@
 | [07_stage7_engine_shell.md](07_stage7_engine_shell.md) | 実3 | Stage 7: urlmin・engine 二段 API・shell-host |
 | [08_stage8_bookmarks.md](08_stage8_bookmarks.md) | 実3 | Stage 8: ブックマーク・履歴（JSON 永続化・about: ページ） |
 | [09_mvp_verification.md](09_mvp_verification.md) | 実3 | MVP 検証記録（全 11 項目クリア・2026-07-17 完成判定） |
+| [10_android_blocker_probe.md](10_android_blocker_probe.md) | 実3 | Android blocker 実測（API19 ビルド go・ring 実機実行 go） |

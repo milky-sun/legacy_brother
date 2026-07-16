@@ -1,0 +1,26 @@
+[package]
+name = "crypto-probe"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+# rlib のままコンパイルする（C/asm のクロスコンパイル成否を std リンクと混同しない。
+# リンク実証は hello-jni 側で担保済みの経路に later 統合する）
+[lib]
+crate-type = ["lib"]
+
+# 暗号 provider の armv7/API19 クロスビルド実証（P3）。
+# feature でビルド対象を切り替える（同時有効にしない）。
+[features]
+default = []
+probe-ring = ["dep:ring"]
+probe-aws-lc = ["dep:aws-lc-rs"]
+
+[dependencies]
+ring = { version = "0.17", optional = true, default-features = false, features = ["alloc"] }
+aws-lc-rs = { version = "1", optional = true, default-features = false, features = ["aws-lc-sys"] }
+
+[profile.release]
+panic = "abort"
+
+[workspace]

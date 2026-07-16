@@ -1,0 +1,18 @@
+[package]
+name = "crypto-so-api19"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+# ring digest を同梱した no_std cdylib の実機実行実証（P3b）。
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ring = { version = "0.17", default-features = false, features = ["alloc"] }
+
+[profile.release]
+panic = "abort"
+opt-level = "z"
+
+[workspace]

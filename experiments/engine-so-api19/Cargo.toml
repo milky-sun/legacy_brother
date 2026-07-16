@@ -1,0 +1,25 @@
+[package]
+name = "engine-so-api19"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+# エンジン実コードを同梱した no_std cdylib が API19 でリンクできるかの実証（P2b）。
+# alloc（malloc 委譲）・memcpy/memset 等、実運用と同じシンボル要求を顕在化させる。
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dom = { path = "../../crates/dom" }
+html = { path = "../../crates/html" }
+css = { path = "../../crates/css" }
+style = { path = "../../crates/style" }
+layout = { path = "../../crates/layout" }
+paint = { path = "../../crates/paint" }
+urlmin = { path = "../../crates/urlmin" }
+
+[profile.release]
+panic = "abort"
+opt-level = "z"
+
+[workspace]

@@ -1,0 +1,15 @@
+[package]
+name = "hello-jni-api19"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+panic = "abort"
+opt-level = "z"
+strip = false
+
+[workspace]
