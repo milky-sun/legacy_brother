@@ -1,6 +1,6 @@
 # Stage 1 実装 Plan — ワークスペース雛形 [2026-7-16-index]
 
-> 状態: 実3 検証済 · 最終更新: 2026-07-16 · SoT: このdoc（実装順は [`roadmap/01`](../design/roadmap/01_mvp.md)、契約は [`architecture/00`](../design/architecture/00_overview.md)〜[`02`](../design/architecture/02_hal_contract.md)）
+> 状態: 実3 検証済 · 最終更新: 2026-07-16 · SoT: このdoc（契約は [`architecture/00`](../design/architecture/00_overview.md)〜[`02`](../design/architecture/02_hal_contract.md)。旧 roadmap/01 は MVP 完成で撤去——[`09`](09_mvp_verification.md)）
 > 検証結果（2026-07-16）: `tools/check.sh` 全通過——workspace build ✔ / 単体テスト 11 件 ✔ / core 9 クレートの thumbv7em-none-eabihf ビルド（no_std 純度）✔ / shell-host 起動確認 ✔
 > スコープ: roadmap/01 Stage 1 ＝ Cargo ワークスペース・core 群の no_std 骨組み・hal trait 定義・build/test スクリプト。
 

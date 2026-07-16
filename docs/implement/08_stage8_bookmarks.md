@@ -1,7 +1,7 @@
 # Stage 8 実装 Plan — ブックマーク・履歴 [2026-7-16-nav-shell]
 
-> 状態: 実2b 実装済・検証要 · 最終更新: 2026-07-17 · SoT: このdoc（契約は [`architecture/02 §trait 契約`](../design/architecture/02_hal_contract.md)——Storage/Clock の呼び手は shell・値は shell が JSON 化）
-> 検証結果（2026-07-17）: shell-host 5 テスト通過（日時整形・HTML エスケープ・新しい順・**Browser 再構築＝再起動相当のブックマーク永続化**・重複は title 更新）。残検証＝ウィンドウでの対話操作（Cmd+D/B/Y）
+> 状態: 実3 検証済 · 最終更新: 2026-07-17 · SoT: このdoc（契約は [`architecture/02 §trait 契約`](../design/architecture/02_hal_contract.md)——Storage/Clock の呼び手は shell・値は shell が JSON 化）
+> 検証結果: shell-host 5 テスト通過（日時整形・HTML エスケープ・新しい順・Browser 再構築＝再起動相当のブックマーク永続化・重複は title 更新）。**ウィンドウでの対話操作も人間検証 OK（2026-07-17 user）**。総合記録は [`09_mvp_verification.md`](09_mvp_verification.md)
 > スコープ: roadmap/01 Stage 8 ＝ hal::Storage 経由の JSON 永続化・about:bookmarks / about:history 内部ページ。
 
 ## 設計（アンカー: `crates/shell-host/src/main.rs:Browser`）

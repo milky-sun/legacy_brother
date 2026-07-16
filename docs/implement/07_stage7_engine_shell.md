@@ -1,7 +1,7 @@
 # Stage 7 実装 Plan — urlmin・engine 統合・shell-host [2026-7-16-index]
 
-> 状態: 実2b 実装済・検証要 · 最終更新: 2026-07-16 · SoT: このdoc（契約は [`architecture/01 §URL 解決・§engine API`](../design/architecture/01_engine_pipeline.md)・[`00 §三層構造`](../design/architecture/00_overview.md)）
-> 検証結果（2026-07-16）: urlmin 8・engine 6 テスト通過。**描画の目視検証 OK**（examples/render_fixture.rs で PNG 化——basic/japanese フィクスチャ・実 https://example.com とも正しく描画。CJK 折り返し・リンク色・背景・ボーダー・疑似ボールド確認）。**残検証＝ウィンドウでの対話操作**（スクロール・クリック遷移・戻る/進む。端末にスクリーン収録権限が無く自動化不可のため、MVP チェックリストの人間実行で `実3` へ）
+> 状態: 実3 検証済 · 最終更新: 2026-07-17 · SoT: このdoc（契約は [`architecture/01 §URL 解決・§engine API`](../design/architecture/01_engine_pipeline.md)・[`00 §三層構造`](../design/architecture/00_overview.md)）
+> 検証結果: urlmin 8・engine 6 テスト通過。描画の目視検証 OK（render_fixture の PNG——basic/japanese・実 https://example.com）。**ウィンドウでの対話操作も人間検証 OK（2026-07-17 user）**——スクロール末尾到達・リンククリック遷移・戻る。HiDPI 対応（CSS px レイアウト×物理 px ラスタライズ）も検証 FB を経て追加済み。総合記録は [`09_mvp_verification.md`](09_mvp_verification.md)
 > スコープ: roadmap/01 Stage 7 ＝ urlmin（相対解決）・engine（load/render 二段）・shell-host（winit+softbuffer・ナビゲーション）。
 
 ## urlmin（アンカー: `crates/urlmin/src/lib.rs:Url`）

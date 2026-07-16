@@ -5,7 +5,8 @@
 
 | doc | 状態 | 内容 |
 |---|---|---|
-| [01_mvp.md](01_mvp.md) | 設3=実0 | MVP の Stage 表と検証チェックリスト（ホスト完結） |
 | [02_android_port.md](02_android_port.md) | 設1 | Android 4 移植（Java+JNI。方式確定・詳細未設計） |
 | [03_video.md](03_video.md) | 設0 | 動画のプラットフォームサーフェス合成 |
 | [04_backlog.md](04_backlog.md) | 台帳 | 未着手テーマの一覧（着手時に個別起票） |
+
+> 2026-07-17: MVP（旧 01_mvp.md）は完成・検証済で撤去。検証記録は [`implement/09`](../../implement/09_mvp_verification.md)、契約は architecture/00〜02（実3）。

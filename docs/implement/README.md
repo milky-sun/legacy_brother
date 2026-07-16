@@ -12,5 +12,6 @@
 | [04_stage3_css_style.md](04_stage3_css_style.md) | 実3 | Stage 3: css パーサ・style（カスケード・UA シート） |
 | [05_stage4_layout.md](05_stage4_layout.md) | 実3 | Stage 4: layout（ブロック/インライン・CJK 折り返し） |
 | [06_stage5_paint.md](06_stage5_paint.md) | 実3 | Stage 5: paint（display list・RGBA・fontdue） |
-| [07_stage7_engine_shell.md](07_stage7_engine_shell.md) | 実2b | Stage 7: urlmin・engine 二段 API・shell-host |
-| [08_stage8_bookmarks.md](08_stage8_bookmarks.md) | 実2b | Stage 8: ブックマーク・履歴（JSON 永続化・about: ページ） |
+| [07_stage7_engine_shell.md](07_stage7_engine_shell.md) | 実3 | Stage 7: urlmin・engine 二段 API・shell-host |
+| [08_stage8_bookmarks.md](08_stage8_bookmarks.md) | 実3 | Stage 8: ブックマーク・履歴（JSON 永続化・about: ページ） |
+| [09_mvp_verification.md](09_mvp_verification.md) | 実3 | MVP 検証記録（全 11 項目クリア・2026-07-17 完成判定） |

@@ -1,8 +1,8 @@
 # レンダリングパイプライン契約 [2026-7-16-index]
 
-> 状態: 設3=実0 設計確定 · 最終更新: 2026-07-16 · SoT: このdoc
+> 状態: 実3 検証済 · 最終更新: 2026-07-17 · SoT: このdoc（MVP 検証記録は [`implement/09`](../../implement/09_mvp_verification.md)）
 > **核心**: バイト列 → DOM → styled tree → layout tree → ディスプレイリスト → RGBA＋リンク領域、という一方向パイプライン。全段が no_std の純粋計算で、OS 機能は HAL（[`02`](02_hal_contract.md)）経由でのみ借りる。
-> 全体像は [`00_overview.md`](00_overview.md)。MVP の実装順は [`roadmap/01_mvp.md`](../roadmap/01_mvp.md)。
+> 全体像は [`00_overview.md`](00_overview.md)。MVP の検証記録は [`implement/09`](../../implement/09_mvp_verification.md)。
 
 ## 1. パイプライン全景 [2026-7-16-render-pipeline]
 
@@ -68,7 +68,7 @@ flowchart LR
 - `file://` は host 空の URL として表現し、相対解決の対象に含める（ローカル HTML のテスト経路）。
 - **MVP で辿るのは http / https / file のみ**: `mailto:`・`javascript:` 等の他スキームと、fragment のみのリンク（`#…`）はクリックしても無視する（ページ内スクロールは backlog）。
 
-## 8. engine API [2026-7-16-render-pipeline]
+## 8. engine API [2026-7-17-render-pipeline]
 
 🔗依存: hal-boundary（Net/FontProvider を借りる）; url-resolution（基底 URL の解決）
 

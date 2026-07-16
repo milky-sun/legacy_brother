@@ -15,7 +15,7 @@ closure＝「独立して収束させたい設計のまとまり」。名は意�
 | `hal-boundary` | [`architecture/02`](architecture/02_hal_contract.md)・crates/{hal,hal-host} | OS 依存を閉じ込める trait 境界（Net/Storage/Clock/FontProvider） |
 | `url-resolution` | [`architecture/01 §URL 解決`](architecture/01_engine_pipeline.md)・crates/urlmin | no_std の最小 URL 型・相対→絶対解決 |
 | `cjk-text` | [`architecture/01 §テキストとフォント`](architecture/01_engine_pipeline.md) | 日本語一級市民（HAL フォント注入・CJK 文字単位折り返し） |
-| `nav-shell` | [`roadmap/01`](roadmap/01_mvp.md)・crates/shell-host | ウィンドウ・ナビゲーション・ブックマーク/履歴・スクロール |
+| `nav-shell` | crates/shell-host・[`implement/07`](../implement/07_stage7_engine_shell.md)〜[`09`](../implement/09_mvp_verification.md) | ウィンドウ・ナビゲーション・ブックマーク/履歴・スクロール（実3） |
 | `android-port` | [`roadmap/02`](roadmap/02_android_port.md) | Android 4 移植（Java+JNI・rustls 同梱・Surface） |
 | `video-overlay` | [`roadmap/03`](roadmap/03_video.md) | 動画のプラットフォームサーフェス合成 |
 | `doc-system` | [`DEVELOPMENT.md`](DEVELOPMENT.md) | 文書体系そのもの（kagemusha 移植）。本体 doc はタグ運用対象外のため設計日タグには現れない |

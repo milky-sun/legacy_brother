@@ -1,6 +1,6 @@
 # 全体像 — 鉄律・三層構造・移植戦略 [2026-7-16-index]
 
-> 状態: 設3=実0 設計確定 · 最終更新: 2026-07-16 · SoT: このdoc
+> 状態: 実3 検証済 · 最終更新: 2026-07-17 · SoT: このdoc（MVP 検証記録は [`implement/09`](../../implement/09_mvp_verification.md)。Android 移植・動画は roadmap で育成中）
 > **核心**: 移植性が最上位。`#![no_std]` のエンジン + 薄い HAL + shell の三層に分け、まず macOS ホストで完成させる。Android 4 移植は「HAL と shell をもう一組実装するだけ」に還元する。
 > 前提知識: [`DEVELOPMENT.md`](../DEVELOPMENT.md)（開発規約）・[`GLOSSARY.md`](../GLOSSARY.md)（用語）。パイプラインの中身は [`01`](01_engine_pipeline.md)、HAL 契約は [`02`](02_hal_contract.md)。
 
