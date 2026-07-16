@@ -15,6 +15,13 @@ use alloc::vec::Vec;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NodeId(usize);
 
+impl NodeId {
+    /// arena index（style/layout が並列配列を張るために公開）
+    pub fn index(self) -> usize {
+        self.0
+    }
+}
+
 #[derive(Debug)]
 pub enum NodeKind {
     /// 文書ルート（合成ノード。arena の先頭に必ず 1 つ）

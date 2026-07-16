@@ -9,3 +9,4 @@
 | [01_stage1_workspace.md](01_stage1_workspace.md) | 実3 | Stage 1: ワークスペース雛形・hal trait・check.sh |
 | [02_stage2_html_parse.md](02_stage2_html_parse.md) | 実3 | Stage 2: dom arena・HTML トークナイザ/ツリービルダ |
 | [03_stage6_hal_host.md](03_stage6_hal_host.md) | 実3 | Stage 6: hal-host（ureq+rustls・file://・Storage・Font） |
+| [04_stage3_css_style.md](04_stage3_css_style.md) | 実3 | Stage 3: css パーサ・style（カスケード・UA シート） |
