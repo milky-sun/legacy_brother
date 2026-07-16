@@ -157,6 +157,9 @@ fn collect_units(ctx: &Ctx, group: &[NodeId]) -> Vec<Unit> {
 }
 
 /// 単位列を行に詰め、TextRun を tree に積む。戻り値は次の y。
+// flush_line! マクロが末尾呼び出しでも line_w をリセットするため、
+// 「最後の代入が読まれない」警告が出る（マクロ共通化の代償・実害なし）
+#[allow(unused_assignments)]
 fn place_lines(
     ctx: &mut Ctx,
     tree: &mut LayoutTree,
