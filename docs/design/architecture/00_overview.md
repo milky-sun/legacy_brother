@@ -29,15 +29,16 @@ flowchart TD
     HH["hal-host（rustls・std::fs — std 可）"]
     SH -->|"RGBA を blit・入力を配送"| EG
     SA -->|"同上（将来）"| EG
-    EG -->|"trait 経由でのみ OS 機能を借りる"| HT
+    EG -->|"Net / FontProvider を借りる"| HT
+    SH -->|"Storage / Clock を借りる"| HT
     HH -.->|"実装を注入"| HT
 ```
 
 - **エンジン層**: HTML バイト列から RGBA ピクセルバッファ＋リンク領域リストまでの純粋計算。OS・画面・スレッドを知らない。
-- **HAL 層**: エンジンが借りる OS 機能の trait 列挙（＝「厳選 syscall」の実体）。契約は [`02_hal_contract.md`](02_hal_contract.md)。
+- **HAL 層**: エンジンと shell が借りる OS 機能の trait 列挙（＝「厳選 syscall」の実体）。エンジンが借りるのは Net/FontProvider、shell が借りるのは Storage/Clock。契約は [`02_hal_contract.md`](02_hal_contract.md)。
 - **shell 層**: ウィンドウ・入力・ナビ状態（履歴スタック等）・ブックマーク UI。プラットフォームごとに実装（ホスト=Rust std、Android=Java）。
 
-依存方向は常に「shell → エンジン → HAL trait」の一方向。HAL の具体実装は shell が起動時に注入する。
+依存方向は常に「shell → エンジン、shell/エンジン → HAL trait」の一方向（HAL 側から上への逆流なし）。HAL の具体実装は shell が起動時に注入する。
 
 ## 3. クレート構成と依存方向 [2026-7-16-render-pipeline]
 

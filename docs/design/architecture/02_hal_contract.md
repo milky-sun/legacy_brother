@@ -1,7 +1,7 @@
 # HAL 契約 — OS 依存の境界 [2026-7-16-index]
 
 > 状態: 設3=実0 設計確定 · 最終更新: 2026-07-16 · SoT: このdoc
-> **核心**: エンジンが借りる OS 機能を trait に**列挙**し（＝「厳選 syscall」の実体）、実装をプラットフォームごとに差し替える。エンジンは trait の向こうを一切知らない。
+> **核心**: エンジンと shell が借りる OS 機能を trait に**列挙**し（＝「厳選 syscall」の実体）、実装をプラットフォームごとに差し替える。借り手は trait の向こうを一切知らない。
 > 全体像は [`00_overview.md`](00_overview.md)。呼び手（エンジン側）の契約は [`01 §engine API`](01_engine_pipeline.md)。
 
 ## 1. 二層の区別 — engine-facing HAL と shell プラットフォーム層 [2026-7-16-hal-boundary]
