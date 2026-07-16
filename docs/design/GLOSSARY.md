@@ -1,0 +1,46 @@
+# 用語・closure 台帳
+
+> **これは何か**: 設計の「closure（設計スレッドの単位）」名と主要用語の**正準台帳**。設計日タグ（[`DEVELOPMENT §2.5.1`](DEVELOPMENT.md)）の closure 名はここを唯一の正とする。
+> **何をする**: closure 名の一覧・出自・意味を固定し、表記ゆれを防ぐ。命名規約を定める。
+> **何をしない**: 設計内容そのものは持たない（各 doc が正）。ここは名前と対応の索引に徹する。
+> 台帳は index 扱い＝状態行・設計日タグの対象外。
+
+## 1. closure 台帳（正準）
+
+closure＝「独立して収束させたい設計のまとまり」。名は意味を持つ kebab-case。
+
+| closure | 出自 / 主な在処 | 一言 |
+|---|---|---|
+| `render-pipeline` | [`architecture/01`](architecture/01_engine_pipeline.md)・crates/{dom,html,css,style,layout,paint,engine} | HTML→RGBA の自作パイプライン（パース〜スタイル〜レイアウト〜描画） |
+| `hal-boundary` | [`architecture/02`](architecture/02_hal_contract.md)・crates/{hal,hal-host} | OS 依存を閉じ込める trait 境界（Net/Storage/Clock/FontProvider） |
+| `url-resolution` | [`architecture/01 §URL 解決`](architecture/01_engine_pipeline.md)・crates/urlmin | no_std の最小 URL 型・相対→絶対解決 |
+| `cjk-text` | [`architecture/01 §テキストとフォント`](architecture/01_engine_pipeline.md) | 日本語一級市民（HAL フォント注入・CJK 文字単位折り返し） |
+| `nav-shell` | [`roadmap/01`](roadmap/01_mvp.md)・crates/shell-host | ウィンドウ・ナビゲーション・ブックマーク/履歴・スクロール |
+| `android-port` | [`roadmap/02`](roadmap/02_android_port.md) | Android 4 移植（Java+JNI・system TLS/Surface） |
+| `video-overlay` | [`roadmap/03`](roadmap/03_video.md) | 動画のプラットフォームサーフェス合成 |
+| `doc-system` | [`DEVELOPMENT.md`](DEVELOPMENT.md) | 文書体系そのもの（kagemusha 移植） |
+| `index` | —（closure でない） | 複数 closure を束ねる親見出し・概説 |
+
+**新設時**: closure を作ったら本表に 1 行追記（名・出自・一言）。廃止/統合時も本表を更新。
+
+## 2. 命名規約
+
+- **意味を持つ名前で命名する**。closure 名・章タイトル・本文・コード識別子・設計日タグで**同一表記**を使う（Decoupling 命名）。
+- **順序記号（A / B / C / §7-bis …）を「相互参照される名前」に使わない**。節の挿入・削除で参照が総崩れになる脆い結合を生む。参照は**意味名**で指す（`hal-boundary の trait 契約` であって `§A.2` ではない）。
+- **設計段階（docs/design）では Stage / Phase を使わない**。順序依存＝実装計画の語彙で、許されるのは docs/implement と roadmap のみ（[`DEVELOPMENT §2.2`](DEVELOPMENT.md)）。設計は closure として収束・内包させる。
+
+## 3. 用語（正準・全 doc で統一）
+
+新しい用語が定まったらここに追記していく。
+
+| 使う | 使わない（混入しがち） | 備考 |
+|---|---|---|
+| **HAL** | OS 層 / プラットフォーム層 | エンジンが依存する OS 機能の trait 境界（crates/hal）。実装は hal-host / hal-android |
+| **core 群** | コアクレート等の揺れ | `#![no_std]` のクレート集合（dom/html/css/style/layout/paint/urlmin/hal/engine） |
+| **エンジン** | ブラウザ本体 | core 群のパイプライン統合（crates/engine）。UI・ナビ状態は持たない |
+| **shell** | UI / フロント | ウィンドウ・入力・ナビ状態（履歴スタック等）を持つ側（shell-host） |
+| **ディスプレイリスト** | 描画コマンド列 | paint の中間表現（layout tree → display list → RGBA） |
+| **整形コンテキスト** | レイアウトモード | ブロック整形・インライン整形（CSS の formatting context） |
+| **折り返し** | 改行処理 | line breaking。Latin=単語単位・CJK=文字単位 |
+| **豆腐** | — | グリフ欠落の白四角。CJK フォント欠落の検知語 |
+| **リンク領域** | ヒットボックス等の揺れ | engine が RGBA と共に返す `<a>` のクリック判定矩形リスト |

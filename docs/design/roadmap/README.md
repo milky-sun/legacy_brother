@@ -1,0 +1,11 @@
+# roadmap — 未実装・進捗
+
+> 実装 status・Stage 表・未設計テーマ・backlog を置く（[`DEVELOPMENT §2.1`](../DEVELOPMENT.md) routing）。
+> **昇格規律**: 実装・検証が済んだテーマは architecture の予約先へ吸収し、roadmap 側の doc/節を撤去する（[`DEVELOPMENT §2.5.1`](../DEVELOPMENT.md) 昇格チェックリスト）。起票時に昇格先を予約すること。
+
+| doc | 状態 | 内容 |
+|---|---|---|
+| [01_mvp.md](01_mvp.md) | 設3=実0 | MVP の Stage 表と検証チェックリスト（ホスト完結） |
+| [02_android_port.md](02_android_port.md) | 設1 | Android 4 移植（Java+JNI。方式確定・詳細未設計） |
+| [03_video.md](03_video.md) | 設0 | 動画のプラットフォームサーフェス合成 |
+| [04_backlog.md](04_backlog.md) | 台帳 | 未着手テーマの一覧（着手時に個別起票） |

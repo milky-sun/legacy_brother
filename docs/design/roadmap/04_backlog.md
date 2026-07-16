@@ -1,0 +1,15 @@
+# backlog — 未着手テーマ台帳
+
+> 台帳（項目側が状態を持つ・doc 自体は状態行対象外）。**着手時に個別 doc へ起票し、昇格先を予約する**（[`DEVELOPMENT §2.1`](../DEVELOPMENT.md)）。
+
+| テーマ | 一言 | 想定の昇格先 |
+|---|---|---|
+| 文字コード対応 | Shift_JIS/EUC-JP（レガシーサイトに多い）。no_std で使える変換の調査から | architecture/01 §HTML パース契約 |
+| ビューポート単位描画 | 全ページ RGBA から脱却し、スクロール時に必要域だけ再描画 | architecture/01 §描画 |
+| 画像表示 | `<img>`＋png/jpeg デコード（vetted crate 委譲） | architecture/01 §描画 |
+| CSS 拡張 | セレクタ・プロパティの追加（`position`・flex の一部等） | architecture/01 §CSS |
+| 禁則処理 | 行頭句読点回避等の日本語組版 | architecture/01 §レイアウト |
+| タブ | 複数ページの開閉・切り替え（shell 層） | architecture/00 §三層構造 or 新 doc |
+| 検索バー統合 | アドレスバー入力を検索エンジンへフォールバック | architecture/00（shell 層） |
+| doc_skew_check tool | 設計日タグ・⚠️・🔗依存 の機械チェック（kagemusha 移植） | tools/＋DEVELOPMENT §2.5.1 |
+| CI | cargo build/test＋no_std 純度チェックの自動化 | user_guide or tools/ |
