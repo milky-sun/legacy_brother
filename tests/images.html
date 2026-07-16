@@ -1,0 +1,33 @@
+<!doctype html>
+<html>
+<head>
+  <title>画像テスト</title>
+  <style>
+    body { font-size: 16px; }
+    .box { border: 2px solid #333333; padding: 8px; margin: 8px 0; }
+  </style>
+</head>
+<body>
+  <h1>画像表示の検証</h1>
+  <div class="box">
+    <p>インライン PNG →<img src="img/stripes_48x32.png" alt="ストライプ">← テキスト継続。
+       日本語も混ぜて折り返しの確認をする。</p>
+  </div>
+  <div class="box">
+    <p>JPEG 版 →<img src="img/photo_48x32.jpg" alt="JPEG ストライプ">←</p>
+  </div>
+  <div class="box">
+    <p>width 属性で拡大（96 指定・等比）→<img src="img/stripes_48x32.png" width="96" alt="拡大"></p>
+  </div>
+  <div class="box">
+    <p>巨大画像はコンテナ幅へ等比縮小:</p>
+    <img src="img/wide_800x120.png" alt="ワイド">
+  </div>
+  <div class="box">
+    <p>壊れた参照は alt フォールバック →<img src="img/missing.png" alt="（代替テキスト）">←</p>
+  </div>
+  <div class="box">
+    <p>リンク内画像: <a href="basic.html"><img src="img/stripes_48x32.png" alt="リンク画像"></a></p>
+  </div>
+</body>
+</html>

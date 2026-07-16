@@ -6,9 +6,9 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dom::{NodeId, NodeKind};
+use dom::{Element, NodeId, NodeKind};
 
-use crate::{is_cjk, Ctx, LayoutTree, Rect, TextRun};
+use crate::{is_cjk, Ctx, ImageBox, ImageRef, LayoutTree, Rect, TextRun};
 
 /// 折り返し単位
 struct Unit {
@@ -24,6 +24,30 @@ enum UnitKind {
     Word,
     Space,
     Break,
+    /// 置換インライン画像（表示寸法は属性・intrinsic から決定済み。
+    /// コンテナ幅クランプは行詰め時——roadmap/05 §レイアウト）
+    Image { store: usize, w: f32, h: f32 },
+}
+
+/// `<img>` の表示寸法（CSS px）。width/height 属性（正の整数のみ）
+/// → 片方なら等比 → 無ければ intrinsic。
+fn img_display_size(el: &Element, r: ImageRef) -> (f32, f32) {
+    let attr_dim = |name: &str| -> Option<f32> {
+        let v = el.attr(name)?.trim();
+        let n: u32 = v.parse().ok()?;
+        if n == 0 {
+            return None;
+        }
+        Some(n as f32)
+    };
+    let iw = (r.width.max(1)) as f32;
+    let ih = (r.height.max(1)) as f32;
+    match (attr_dim("width"), attr_dim("height")) {
+        (Some(w), Some(h)) => (w, h),
+        (Some(w), None) => (w, w * ih / iw),
+        (None, Some(h)) => (h * iw / ih, h),
+        (None, None) => (iw, ih),
+    }
 }
 
 /// インライングループを整形して runs を積む。戻り値は次の y。
@@ -125,8 +149,19 @@ fn collect_units(ctx: &Ctx, group: &[NodeId]) -> Vec<Unit> {
                         });
                     }
                     "img" => {
-                        // alt をインライン化・無ければ 0×0（契約）
-                        if let Some(alt) = el.attr("alt") {
+                        if let Some(&r) = ctx.images.get(&id.index()) {
+                            // 画像ストアに実体あり → 置換インライン
+                            let (w, h) = img_display_size(el, r);
+                            finish_word!();
+                            units.push(Unit {
+                                text: String::new(),
+                                style: id.index(),
+                                link,
+                                kind: UnitKind::Image { store: r.store, w, h },
+                            });
+                        } else if let Some(alt) = el.attr("alt") {
+                            // 未取得・失敗は alt をインライン化・無ければ
+                            // 0×0（従来挙動の保存——契約）
                             if !alt.is_empty() {
                                 finish_word!();
                                 units.push(Unit {
@@ -168,13 +203,14 @@ fn place_lines(
     y: f32,
     width: f32,
 ) -> f32 {
-    // 行内に置く実体: (text, style, link, w)
+    // 行内に置く実体: (text, style, link, w)。image は (store, 表示高)
     struct Placed {
         text: String,
         style: usize,
         link: Option<usize>,
         w: f32,
         is_space: bool,
+        image: Option<(usize, f32)>,
     }
     let mut cur_y = y;
     let mut line: Vec<Placed> = Vec::new();
@@ -195,19 +231,47 @@ fn place_lines(
                     .iter()
                     .map(|p| ctx.styles[p.style].font_size)
                     .fold(0.0f32, f32::max);
-                let line_h = max_fs * 1.2;
-                let ascent = ctx.measurer.line_metrics(max_fs).ascent;
+                // 行の ascent = max(テキスト ascent, 行内画像高の最大)。
+                // 行の descent はテキスト metrics 由来（1.2fs − ascent）。
+                // 画像下端はベースライン（roadmap/05 §レイアウトの式）
+                let text_ascent = ctx.measurer.line_metrics(max_fs).ascent;
+                let text_descent = (max_fs * 1.2 - text_ascent).max(0.0);
+                let max_img_h = line
+                    .iter()
+                    .filter_map(|p| p.image.map(|(_, h)| h))
+                    .fold(0.0f32, f32::max);
+                let ascent = text_ascent.max(max_img_h);
+                let line_h = ascent + text_descent;
                 let baseline = cur_y + ascent;
-                // 同一 (style, link) の連続を 1 run に統合
+                // 同一 (style, link) の連続を 1 run に統合。画像は統合せず
+                // 独立の ImageBox として確定（空白フィルタの対象外）
                 let mut cx = x;
                 let mut i = 0;
                 while i < line.len() {
+                    if let Some((store, ih)) = line[i].image {
+                        let p = &line[i];
+                        tree.images.push(ImageBox {
+                            node: p.style,
+                            store,
+                            rect: Rect {
+                                x: cx,
+                                y: baseline - ih,
+                                w: p.w,
+                                h: ih,
+                            },
+                            link: p.link,
+                        });
+                        cx += p.w;
+                        i += 1;
+                        continue;
+                    }
                     let (s, l) = (line[i].style, line[i].link);
                     let mut text = String::new();
                     let mut w = 0.0f32;
                     while i < line.len()
                         && line[i].style == s
                         && line[i].link == l
+                        && line[i].image.is_none()
                     {
                         text.push_str(&line[i].text);
                         w += line[i].w;
@@ -259,8 +323,32 @@ fn place_lines(
                     link: u.link,
                     w,
                     is_space: true,
+                    image: None,
                 });
                 line_w += w;
+            }
+            UnitKind::Image { store, w, h } => {
+                // コンテナ幅クランプ（max-width:100% 相当・等比）。
+                // クランプ後は必ず行幅以下＝分割は発生しない。
+                // 幅 0 以下のコンテナではそのまま置く（テキストと同じ流儀）
+                let (mut dw, mut dh) = (w, h);
+                if width > 0.0 && dw > width {
+                    let s = width / dw;
+                    dw = width;
+                    dh = (h * s).max(1.0);
+                }
+                if line_w + dw > width && !line.is_empty() {
+                    flush_line!(fs);
+                }
+                line.push(Placed {
+                    text: String::new(),
+                    style: u.style,
+                    link: u.link,
+                    w: dw,
+                    is_space: false,
+                    image: Some((store, dh)),
+                });
+                line_w += dw;
             }
             UnitKind::Word => {
                 let w: f32 = u
@@ -279,6 +367,7 @@ fn place_lines(
                         link: u.link,
                         w,
                         is_space: false,
+                        image: None,
                     });
                 } else {
                     // 行幅超過の巨大単語: 文字単位で強制分割（無限ループ防止）
@@ -293,6 +382,7 @@ fn place_lines(
                                 link: u.link,
                                 w: part_w,
                                 is_space: false,
+                                image: None,
                             });
                             line_w += part_w;
                             part_w = 0.0;
@@ -308,6 +398,7 @@ fn place_lines(
                             link: u.link,
                             w: part_w,
                             is_space: false,
+                            image: None,
                         });
                         line_w += part_w;
                     }

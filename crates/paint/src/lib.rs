@@ -34,6 +34,9 @@ pub enum DisplayItem {
         bold: bool,
         color: Color,
     },
+    /// 画像 blit。ピクセルは複製せず Document 画像ストアの index 参照
+    /// （rasterize が `&[RgbaImage]` を借りる——roadmap/05 §描画）
+    Image { rect: Rect, store: usize },
 }
 
 #[derive(Debug, Default)]
@@ -85,6 +88,13 @@ pub fn build_display_list(tree: &LayoutTree) -> DisplayList {
                 color: bc,
             });
         }
+    }
+    // 描画順: 背景・ボーダー→画像→テキスト（画像上のキャプションを潰さない）
+    for img in &tree.images {
+        items.push(DisplayItem::Image {
+            rect: img.rect,
+            store: img.store,
+        });
     }
     for run in &tree.runs {
         items.push(DisplayItem::Text {
@@ -169,12 +179,15 @@ impl TextMeasurer for FontCtx {
 }
 
 /// ディスプレイリスト → RGBA バッファ。
+/// images は Document の画像ストア本体（Image 命令の store index が指す先。
+/// 画像が無ければ空スライスでよい）。
 /// 戻り値 = (RGBA ピクセル, 実際の高さ px, truncated)
 pub fn rasterize(
     list: &DisplayList,
     width: u32,
     content_height: f32,
     font: &mut FontCtx,
+    images: &[imagedec::RgbaImage],
 ) -> (Vec<u8>, u32, bool) {
     let width = width.max(1);
     let wanted = libm_ceil(content_height.max(1.0)) as u32;
@@ -195,9 +208,51 @@ pub fn rasterize(
             } => {
                 draw_text(&mut canvas, font, text, *x, *baseline, *size, *bold, *color);
             }
+            DisplayItem::Image { rect, store } => {
+                // 範囲外 index は無視（寛容回復——落ちるブラウザにしない）
+                if let Some(img) = images.get(*store) {
+                    draw_image(&mut canvas, img, *rect);
+                }
+            }
         }
     }
     (canvas.pixels, height, truncated)
+}
+
+/// 最近傍スケーリングで RGBA 画像を矩形へ blit（α はカバレッジ合成）。
+fn draw_image(canvas: &mut Canvas, img: &imagedec::RgbaImage, r: Rect) {
+    if r.w <= 0.0 || r.h <= 0.0 || img.width == 0 || img.height == 0 {
+        return;
+    }
+    let x0 = r.x.max(0.0) as u32;
+    let y0 = r.y.max(0.0) as u32;
+    let x1 = (r.x + r.w).max(0.0).min(canvas.width as f32) as u32;
+    let y1 = (r.y + r.h).max(0.0).min(canvas.height as f32) as u32;
+    for dy in y0..y1 {
+        // 目標矩形内の相対位置 → ソース行（最近傍）
+        let ty = ((dy as f32 - r.y) / r.h).clamp(0.0, 1.0);
+        let sy = ((ty * img.height as f32) as u32).min(img.height - 1);
+        for dx in x0..x1 {
+            let tx = ((dx as f32 - r.x) / r.w).clamp(0.0, 1.0);
+            let sx = ((tx * img.width as f32) as u32).min(img.width - 1);
+            let si = ((sy * img.width + sx) * 4) as usize;
+            let Some(px) = img.pixels.get(si..si + 4) else {
+                return; // 長さ不整合は描画中断（panic しない）
+            };
+            let c = Color::rgb(px[0], px[1], px[2]);
+            match px[3] {
+                0 => {}
+                0xFF => {
+                    let di = ((dy * canvas.width + dx) * 4) as usize;
+                    canvas.pixels[di] = c.r;
+                    canvas.pixels[di + 1] = c.g;
+                    canvas.pixels[di + 2] = c.b;
+                    canvas.pixels[di + 3] = 0xFF;
+                }
+                a => canvas.blend(dx as i64, dy as i64, c, a),
+            }
+        }
+    }
 }
 
 /// no_std で使える ceil（f32 の整数化。負値は 0 扱い）
@@ -368,7 +423,7 @@ mod tests {
         };
         let t = tree_with_block_and_text();
         let dl = build_display_list(&t);
-        let (px, h, truncated) = rasterize(&dl, 100, t.height, &mut font);
+        let (px, h, truncated) = rasterize(&dl, 100, t.height, &mut font, &[]);
         assert_eq!(h, 50);
         assert!(!truncated);
         // (0,0) は白背景
@@ -400,13 +455,61 @@ mod tests {
         });
         t.height = 30.0;
         let dl = build_display_list(&t);
-        let (px, _, _) = rasterize(&dl, 40, t.height, &mut font);
+        let (px, _, _) = rasterize(&dl, 40, t.height, &mut font, &[]);
         // 非白ピクセルが十分ある（豆腐の白抜き枠だけなら少ない）
         let dark = px
             .chunks_exact(4)
             .filter(|p| p[0] < 0x80 && p[1] < 0x80 && p[2] < 0x80)
             .count();
         assert!(dark > 20, "dark={dark}");
+    }
+
+    #[test]
+    fn image_item_between_blocks_and_text_and_blits() {
+        let Some(mut font) = load_font() else {
+            eprintln!("skip: フォント無し");
+            return;
+        };
+        let mut t = tree_with_block_and_text();
+        t.images.push(layout::ImageBox {
+            node: 2,
+            store: 0,
+            rect: Rect { x: 60.0, y: 0.0, w: 4.0, h: 4.0 },
+            link: None,
+        });
+        let dl = build_display_list(&t);
+        // 背景 1+ボーダー 4 → 画像 → テキスト の順
+        assert_eq!(dl.items.len(), 7);
+        assert!(matches!(dl.items[5], DisplayItem::Image { .. }));
+        assert!(matches!(dl.items[6], DisplayItem::Text { .. }));
+        // 2x2（左上=赤・右下=白）を 4x4 に最近傍拡大して blit
+        let img = imagedec::RgbaImage {
+            width: 2,
+            height: 2,
+            pixels: alloc::vec![
+                255, 0, 0, 255, 0, 255, 0, 255, //
+                0, 0, 255, 255, 255, 255, 255, 255,
+            ],
+        };
+        let (px, _, _) = rasterize(&dl, 100, t.height, &mut font, &[img]);
+        let at = |x: u32, y: u32| {
+            let i = ((y * 100 + x) * 4) as usize;
+            (px[i], px[i + 1], px[i + 2])
+        };
+        assert_eq!(at(60, 0), (255, 0, 0)); // 左上=赤
+        assert_eq!(at(63, 0), (0, 255, 0)); // 右上=緑
+        assert_eq!(at(60, 3), (0, 0, 255)); // 左下=青
+        // 範囲外 store index は無視（panic しない）
+        let mut t2 = LayoutTree::default();
+        t2.images.push(layout::ImageBox {
+            node: 0,
+            store: 9,
+            rect: Rect { x: 0.0, y: 0.0, w: 2.0, h: 2.0 },
+            link: None,
+        });
+        t2.height = 4.0;
+        let dl2 = build_display_list(&t2);
+        let _ = rasterize(&dl2, 10, t2.height, &mut font, &[]);
     }
 
     #[test]
@@ -417,7 +520,7 @@ mod tests {
         };
         let dl = DisplayList::default();
         let (_, h, truncated) =
-            rasterize(&dl, 10, (MAX_PAGE_HEIGHT_PX as f32) * 2.0, &mut font);
+            rasterize(&dl, 10, (MAX_PAGE_HEIGHT_PX as f32) * 2.0, &mut font, &[]);
         assert!(truncated);
         assert_eq!(h, MAX_PAGE_HEIGHT_PX);
     }

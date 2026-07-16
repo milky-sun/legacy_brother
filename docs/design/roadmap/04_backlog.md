@@ -6,7 +6,6 @@
 |---|---|---|
 | 文字コード対応 | Shift_JIS/EUC-JP（レガシーサイトに多い）。no_std で使える変換の調査から | architecture/01 §HTML パース契約 |
 | ビューポート単位描画 | 全ページ RGBA から脱却し、スクロール時に必要域だけ再描画 | architecture/01 §描画 |
-| 画像表示 | `<img>`＋png/jpeg デコード（vetted crate 委譲） | architecture/01 §描画 |
 | CSS 拡張 | セレクタ・プロパティの追加（`position`・flex の一部等） | architecture/01 §CSS |
 | style 属性 | インラインスタイル（`style="…"`）の解釈 | architecture/01 §CSS |
 | ページ内リンク | fragment（`#anchor`）へのスクロール | architecture/01 §URL 解決 |

@@ -18,6 +18,7 @@ closure＝「独立して収束させたい設計のまとまり」。名は意�
 | `nav-shell` | crates/shell-host・[`implement/07`](../implement/07_stage7_engine_shell.md)〜[`09`](../implement/09_mvp_verification.md) | ウィンドウ・ナビゲーション・ブックマーク/履歴・スクロール（実3） |
 | `android-port` | [`roadmap/02`](roadmap/02_android_port.md) | Android 4 移植（Java+JNI・rustls 同梱・Surface） |
 | `video-overlay` | [`roadmap/03`](roadmap/03_video.md) | 動画のプラットフォームサーフェス合成 |
+| `images` | [`roadmap/05`](roadmap/05_images.md)・crates/imagedec | `<img>` 表示（load 段取得・zune 委譲デコード・置換インライン） |
 | `doc-system` | [`DEVELOPMENT.md`](DEVELOPMENT.md) | 文書体系そのもの（kagemusha 移植）。本体 doc はタグ運用対象外のため設計日タグには現れない |
 | `index` | —（closure でない） | 複数 closure を束ねる親見出し・概説 |
 
@@ -36,7 +37,7 @@ closure＝「独立して収束させたい設計のまとまり」。名は意�
 | 使う | 使わない（混入しがち） | 備考 |
 |---|---|---|
 | **HAL** | OS 層 / プラットフォーム層 | エンジンと shell が借りる OS 機能の trait 境界（crates/hal）。実装は hal-host / hal-android |
-| **core 群** | コアクレート等の揺れ | `#![no_std]` のクレート集合（dom/html/css/style/layout/paint/urlmin/hal/engine） |
+| **core 群** | コアクレート等の揺れ | `#![no_std]` のクレート集合（dom/html/css/style/layout/paint/imagedec/urlmin/hal/engine） |
 | **エンジン** | ブラウザ本体 | core 群のパイプライン統合（crates/engine）。UI・ナビ状態は持たない |
 | **shell** | UI / フロント | ウィンドウ・入力・ナビ状態（履歴スタック等）を持つ側（shell-host） |
 | **ディスプレイリスト** | 描画コマンド列 | paint の中間表現（layout tree → display list → RGBA） |

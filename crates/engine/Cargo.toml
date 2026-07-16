@@ -11,5 +11,6 @@ css = { path = "../css" }
 style = { path = "../style" }
 layout = { path = "../layout" }
 paint = { path = "../paint" }
+imagedec = { path = "../imagedec" }
 urlmin = { path = "../urlmin" }
 hal = { path = "../hal" }

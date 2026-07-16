@@ -21,6 +21,11 @@ use hal::{FontProvider, Net, NetError};
 use layout::Rect;
 use urlmin::Url;
 
+/// 1 ページの画像取得試行の上限（ユニーク URL 数。roadmap/05 §取得とガード）
+pub const MAX_IMAGE_FETCHES: usize = 32;
+/// 1 ページのデコード済み RGBA 総量上限（バイト。超過画像は破棄・以降打ち切り）
+pub const MAX_DECODED_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+
 /// load の出力（GLOSSARY: Document）
 pub struct Document {
     /// リダイレクト後の最終 URL（相対解決の基底）
@@ -30,6 +35,10 @@ pub struct Document {
     pub dom: Dom,
     /// 文書順（link/style の出現順）の author シート
     pub sheets: Vec<css::Stylesheet>,
+    /// 画像ストア本体（rasterize が借りる）
+    pub images: Vec<imagedec::RgbaImage>,
+    /// dom arena index → 画像参照（layout への受け渡し表）
+    pub image_refs: layout::ImageMap,
 }
 
 /// render の出力（GLOSSARY: Frame）
@@ -117,11 +126,14 @@ impl Engine {
         let dom = html::parse(bytes);
         let title = extract_title(&dom, final_url);
         let sheets = collect_sheets(&dom, final_url, net);
+        let (images, image_refs) = collect_images(&dom, final_url, net);
         Document {
             final_url: String::from(final_url),
             title,
             dom,
             sheets,
+            images,
+            image_refs,
         }
     }
 
@@ -145,14 +157,25 @@ impl Engine {
             .chain(doc.sheets.iter().map(clone_sheet))
             .collect();
         let styles = style::compute(&doc.dom, &all);
-        let tree = layout::layout(&doc.dom, &styles, css_width as f32, font);
+        let tree = layout::layout(
+            &doc.dom,
+            &styles,
+            css_width as f32,
+            font,
+            &doc.image_refs,
+        );
         let mut list = paint::build_display_list(&tree);
         if scale != 1.0 {
             scale_display_list(&mut list, scale);
         }
         let width_px = ((css_width as f32) * scale) as u32;
-        let (pixels, height, truncated) =
-            paint::rasterize(&list, width_px.max(1), tree.height * scale, font);
+        let (pixels, height, truncated) = paint::rasterize(
+            &list,
+            width_px.max(1),
+            tree.height * scale,
+            font,
+            &doc.images,
+        );
         let mut links = collect_links(doc, &tree);
         if scale != 1.0 {
             for l in &mut links {
@@ -196,6 +219,7 @@ fn scale_display_list(list: &mut paint::DisplayList, s: f32) {
                 *baseline *= s;
                 *size *= s;
             }
+            paint::DisplayItem::Image { rect, .. } => *rect = scale_rect(*rect, s),
         }
     }
 }
@@ -299,7 +323,89 @@ fn collect_sheets(
     sheets
 }
 
-/// run のリンク anchor（arena index）→ href の絶対 URL 解決
+/// 文書順に `<img src>` を回収・取得・デコードして画像ストアを作る
+/// （roadmap/05 §取得とガード）。同一絶対 URL は 1 回だけ取得。
+/// ガード: 取得試行はユニーク URL MAX_IMAGE_FETCHES 件まで・デコード済み
+/// 総量 MAX_DECODED_IMAGE_BYTES まで（超過を引き起こした画像は破棄し
+/// 以降の取得を打ち切る）。失敗は無視（alt fallback は layout 側の挙動）。
+fn collect_images(
+    dom: &Dom,
+    base_url: &str,
+    net: Option<&dyn Net>,
+) -> (Vec<imagedec::RgbaImage>, layout::ImageMap) {
+    let mut store: Vec<imagedec::RgbaImage> = Vec::new();
+    let mut refs = layout::ImageMap::new();
+    let Some(net) = net else {
+        return (store, refs);
+    };
+    let Some(base) = Url::parse(base_url) else {
+        return (store, refs);
+    };
+    // 絶対 URL → 取得結果（None=失敗も記録し再試行しない）
+    let mut by_url: alloc::collections::BTreeMap<String, Option<usize>> =
+        alloc::collections::BTreeMap::new();
+    let mut total: usize = 0;
+    let mut budget_exhausted = false;
+    let mut stack: Vec<dom::NodeId> = alloc::vec![dom.root()];
+    while let Some(id) = stack.pop() {
+        if let NodeKind::Element(el) = &dom.node(id).kind {
+            if el.name == "img" {
+                if let (Some(src), false) = (el.attr("src"), budget_exhausted) {
+                    if let Some(abs) = base.resolve(src) {
+                        let url = alloc::string::ToString::to_string(&abs);
+                        let idx = match by_url.get(&url) {
+                            Some(&cached) => cached,
+                            None if by_url.len() < MAX_IMAGE_FETCHES => {
+                                let mut got: Option<usize> = None;
+                                if let Ok(res) = net.fetch(&url) {
+                                    if let Some(img) = imagedec::decode(&res.body) {
+                                        let next =
+                                            total.saturating_add(img.byte_len());
+                                        if next <= MAX_DECODED_IMAGE_BYTES {
+                                            total = next;
+                                            store.push(img);
+                                            got = Some(store.len() - 1);
+                                        } else {
+                                            budget_exhausted = true;
+                                        }
+                                    }
+                                }
+                                by_url.insert(url, got);
+                                got
+                            }
+                            None => None, // 試行上限到達
+                        };
+                        if let Some(s) = idx {
+                            refs.insert(
+                                id.index(),
+                                layout::ImageRef {
+                                    store: s,
+                                    width: store[s].width,
+                                    height: store[s].height,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        for &c in dom.children(id).iter().rev() {
+            stack.push(c);
+        }
+    }
+    (store, refs)
+}
+
+/// href を基底で絶対化（fragment のみ等は None＝無視。契約）
+fn resolve_href(base: &Option<Url>, href: &str) -> Option<String> {
+    match base {
+        Some(b) => b.resolve(href).map(|u| alloc::string::ToString::to_string(&u)),
+        // about: ページ等は絶対 URL のみ受ける
+        None => Url::parse(href).map(|u| alloc::string::ToString::to_string(&u)),
+    }
+}
+
+/// run・画像のリンク anchor（arena index）→ href の絶対 URL 解決
 fn collect_links(doc: &Document, tree: &layout::LayoutTree) -> Vec<LinkArea> {
     let base = Url::parse(&doc.final_url);
     let mut out = Vec::new();
@@ -310,19 +416,25 @@ fn collect_links(doc: &Document, tree: &layout::LayoutTree) -> Vec<LinkArea> {
         let Some(href) = find_href(&doc.dom, anchor_idx) else {
             continue;
         };
-        let abs = match &base {
-            Some(b) => match b.resolve(&href) {
-                Some(u) => alloc::string::ToString::to_string(&u),
-                None => continue, // fragment のみ等は無視（契約）
-            },
-            // about: ページ等は絶対 URL のみ受ける
-            None => match Url::parse(&href) {
-                Some(u) => alloc::string::ToString::to_string(&u),
-                None => continue,
-            },
+        let Some(abs) = resolve_href(&base, &href) else {
+            continue;
         };
         out.push(LinkArea {
             rect: run.rect,
+            href: abs,
+        });
+    }
+    // リンク内画像（<a><img></a>）もリンク領域を持つ（roadmap/05）
+    for img in &tree.images {
+        let Some(anchor_idx) = img.link else { continue };
+        let Some(href) = find_href(&doc.dom, anchor_idx) else {
+            continue;
+        };
+        let Some(abs) = resolve_href(&base, &href) else {
+            continue;
+        };
+        out.push(LinkArea {
+            rect: img.rect,
             href: abs,
         });
     }
@@ -515,6 +627,96 @@ mod tests {
             .filter(|p| p[0] != 0xFF)
             .count();
         assert!(nonwhite > 10);
+    }
+
+    /// バイナリボディ対応の MockNet（画像テスト用）
+    struct BytesNet {
+        pages: Vec<(&'static str, Vec<u8>)>,
+        log: RefCell<Vec<String>>,
+    }
+
+    impl Net for BytesNet {
+        fn fetch(&self, url: &str) -> Result<Response, NetError> {
+            self.log.borrow_mut().push(String::from(url));
+            for (u, body) in &self.pages {
+                if *u == url {
+                    return Ok(Response {
+                        body: body.clone(),
+                        final_url: String::from(url),
+                        content_type: None,
+                    });
+                }
+            }
+            Err(NetError::Dns)
+        }
+    }
+
+    const PNG_2X2: &[u8] = include_bytes!("../../imagedec/testdata/rgba_2x2.png");
+
+    #[test]
+    fn load_fetches_decodes_and_dedups_images() {
+        let html_body = br#"<html><body>
+            <img src="/a.png"><img src="a.png"><img src="/broken.png">
+            </body></html>"#;
+        let net = BytesNet {
+            pages: vec![
+                ("https://ex.jp/", html_body.to_vec()),
+                ("https://ex.jp/a.png", PNG_2X2.to_vec()),
+                ("https://ex.jp/broken.png", b"not an image".to_vec()),
+            ],
+            log: RefCell::new(vec![]),
+        };
+        let mut e = Engine::new();
+        let doc = e.load("https://ex.jp/", &net).unwrap();
+        // 同一絶対 URL は 1 回だけ取得・ストア 1 エントリ
+        assert_eq!(doc.images.len(), 1);
+        assert_eq!((doc.images[0].width, doc.images[0].height), (2, 2));
+        let fetches = net
+            .log
+            .borrow()
+            .iter()
+            .filter(|u| u.ends_with("/a.png"))
+            .count();
+        assert_eq!(fetches, 1);
+        // 成功した 2 つの <img> が同じ store を指す。broken は表に載らない
+        assert_eq!(doc.image_refs.len(), 2);
+        assert!(doc.image_refs.values().all(|r| r.store == 0));
+    }
+
+    #[test]
+    fn parse_html_fetches_no_images() {
+        let mut e = Engine::new();
+        let doc = e.parse_html(
+            br#"<body><img src="https://ex.jp/a.png"></body>"#,
+            "about:test",
+        );
+        assert!(doc.images.is_empty());
+        assert!(doc.image_refs.is_empty());
+    }
+
+    #[test]
+    fn image_link_area_collected() {
+        let Some(bytes) = load_font_bytes() else {
+            eprintln!("skip: フォント無し");
+            return;
+        };
+        let html_body = br#"<body><p>
+            <a href="/next"><img src="/a.png"></a></p></body>"#;
+        let net = BytesNet {
+            pages: vec![
+                ("https://ex.jp/", html_body.to_vec()),
+                ("https://ex.jp/a.png", PNG_2X2.to_vec()),
+            ],
+            log: RefCell::new(vec![]),
+        };
+        let mut e = Engine::new();
+        e.ensure_font(&BytesFont(bytes)).unwrap();
+        let doc = e.load("https://ex.jp/", &net).unwrap();
+        let frame = e.render(&doc, 400, 1.0);
+        assert!(frame
+            .links
+            .iter()
+            .any(|l| l.href == "https://ex.jp/next"));
     }
 
     #[test]

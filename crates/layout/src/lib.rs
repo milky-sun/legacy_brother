@@ -56,6 +56,34 @@ pub struct BlockBox {
     pub border_color: Color,
 }
 
+/// 置換インライン画像の参照（engine が「dom arena index → ImageRef」の
+/// 表を構築して layout へ渡す——layout は Document・imagedec を知らない。
+/// 契約は roadmap/05 §レイアウト）
+#[derive(Debug, Clone, Copy)]
+pub struct ImageRef {
+    /// Document 画像ストアの index
+    pub store: usize,
+    /// intrinsic 幅（デコード済み実寸 px）
+    pub width: u32,
+    /// intrinsic 高さ（px）
+    pub height: u32,
+}
+
+/// arena index → 画像参照
+pub type ImageMap = alloc::collections::BTreeMap<usize, ImageRef>;
+
+/// 配置済み画像（置換インライン要素）
+#[derive(Debug)]
+pub struct ImageBox {
+    /// dom arena index（img 要素）
+    pub node: usize,
+    /// Document 画像ストアの index
+    pub store: usize,
+    pub rect: Rect,
+    /// 最近傍 `<a>` の arena index（テキスト run と同じ link 伝播）
+    pub link: Option<usize>,
+}
+
 /// 配置済みテキスト
 #[derive(Debug)]
 pub struct TextRun {
@@ -77,6 +105,8 @@ pub struct LayoutTree {
     /// 文書順（親が先）＝描画順
     pub blocks: Vec<BlockBox>,
     pub runs: Vec<TextRun>,
+    /// 配置済み画像（描画順は背景・ボーダー→画像→テキスト）
+    pub images: Vec<ImageBox>,
     /// コンテンツ全体の高さ
     pub height: f32,
 }
@@ -88,20 +118,24 @@ pub(crate) struct Ctx<'a> {
     pub dom: &'a Dom,
     pub styles: &'a [ComputedStyle],
     pub measurer: &'a mut dyn TextMeasurer,
+    pub images: &'a ImageMap,
 }
 
-/// styled DOM → 幾何付き layout tree
+/// styled DOM → 幾何付き layout tree。
+/// images は「arena index → 画像参照」の表（画像が無ければ空でよい）。
 pub fn layout(
     dom: &Dom,
     styles: &[ComputedStyle],
     viewport_width: f32,
     measurer: &mut dyn TextMeasurer,
+    images: &ImageMap,
 ) -> LayoutTree {
     let mut tree = LayoutTree::default();
     let mut ctx = Ctx {
         dom,
         styles,
         measurer,
+        images,
     };
     let width = viewport_width.max(0.0);
     let y = layout_children(&mut ctx, &mut tree, dom.root(), 0.0, 0.0, width, 0);
@@ -129,9 +163,14 @@ fn layout_children(
         match &ctx.dom.node(child).kind {
             NodeKind::Comment(_) | NodeKind::Document => {}
             NodeKind::Text(_) => group.push(child),
-            NodeKind::Element(_) => {
+            NodeKind::Element(el) => {
+                // img は display:none 以外は置換インライン扱い
+                // （img{display:block} reset で画像が消えない——roadmap/05 の
+                // 意図的簡略。ブロック画像の正式対応は将来）
+                let force_inline = el.name == "img";
                 match ctx.styles[child.index()].display {
                     Display::None => {}
+                    _ if force_inline => group.push(child),
                     Display::Inline => group.push(child),
                     Display::Block => {
                         cur_y = inline::flush_group(
@@ -250,7 +289,7 @@ mod tests {
         let mut sheets = alloc::vec![style::ua_stylesheet()];
         sheets.push(css::parse_stylesheet(author_css));
         let styles = style::compute(&dom, &sheets);
-        let tree = layout(&dom, &styles, width, &mut Fake);
+        let tree = layout(&dom, &styles, width, &mut Fake, &Default::default());
         (dom, tree)
     }
 
@@ -431,6 +470,118 @@ mod tests {
         let bg = t.blocks.iter().find(|b| b.background.is_some()).unwrap();
         assert_eq!(bg.background.unwrap(), Color::rgb(0xFF, 0, 0));
         assert!(bg.border_rect.h > 0.0);
+    }
+
+    /// img の arena index に ImageRef を張ってレイアウトする
+    fn lay_img(
+        html_src: &str,
+        width: f32,
+        intrinsic: (u32, u32),
+    ) -> (Dom, LayoutTree) {
+        let dom = html::parse(html_src.as_bytes());
+        let mut sheets = alloc::vec![style::ua_stylesheet()];
+        sheets.push(css::parse_stylesheet(FLAT));
+        let styles = style::compute(&dom, &sheets);
+        let mut images = ImageMap::new();
+        let img_idx = dom.find_first("img").unwrap().index();
+        images.insert(
+            img_idx,
+            ImageRef {
+                store: 0,
+                width: intrinsic.0,
+                height: intrinsic.1,
+            },
+        );
+        let tree = layout(&dom, &styles, width, &mut Fake, &images);
+        (dom, tree)
+    }
+
+    #[test]
+    fn image_replaced_inline_with_baseline() {
+        // fs10: ascent 8・descent 4（Fake は 0.8em/0.2em、行高 1.2em）。
+        // 画像高 30 > ascent 8 → 行 ascent=30・行高 34・画像 y=0
+        let (_, t) = lay_img(
+            "<body><p>a<img src=x alt=alt>b</p></body>",
+            200.0,
+            (40, 30),
+        );
+        assert_eq!(t.images.len(), 1);
+        let ib = &t.images[0];
+        assert!(close(ib.rect.w, 40.0) && close(ib.rect.h, 30.0));
+        assert!(close(ib.rect.y, 0.0), "y={}", ib.rect.y);
+        assert!(close(t.height, 34.0), "h={}", t.height);
+        // alt はストアに実体があるので流れない（画像が優先）
+        assert!(t.runs.iter().all(|r| !r.text.contains("alt")));
+        // テキスト a/b は画像の左右に並ぶ
+        assert!(close(t.runs[0].rect.x, 0.0));
+        assert!(close(t.images[0].rect.x, 5.0)); // 'a'=5px
+    }
+
+    #[test]
+    fn image_attr_scaling_proportional() {
+        // width=20 のみ指定 → 等比で h=15（intrinsic 40x30）
+        let (_, t) = lay_img(
+            "<body><p><img src=x width=\"20\"></p></body>",
+            200.0,
+            (40, 30),
+        );
+        let ib = &t.images[0];
+        assert!(close(ib.rect.w, 20.0) && close(ib.rect.h, 15.0));
+        // 不正属性は無視 → intrinsic
+        let (_, t) = lay_img(
+            "<body><p><img src=x width=\"abc\" height=\"0\"></p></body>",
+            200.0,
+            (40, 30),
+        );
+        assert!(close(t.images[0].rect.w, 40.0));
+    }
+
+    #[test]
+    fn image_clamped_to_container_width() {
+        // intrinsic 300 幅 → コンテナ 100 に等比縮小（h=300x60 → 100x20）
+        let (_, t) = lay_img("<body><p><img src=x></p></body>", 100.0, (300, 60));
+        let ib = &t.images[0];
+        assert!(close(ib.rect.w, 100.0) && close(ib.rect.h, 20.0));
+    }
+
+    #[test]
+    fn image_wraps_to_next_line() {
+        // "aaaa"=20px + 画像 40px > 幅 50 → 画像は次行
+        let (_, t) = lay_img(
+            "<body><p>aaaaaa<img src=x></p></body>",
+            50.0,
+            (40, 10),
+        );
+        let ib = &t.images[0];
+        assert!(ib.rect.y > 0.0, "画像が折り返されていない y={}", ib.rect.y);
+        assert!(close(ib.rect.x, 0.0));
+    }
+
+    #[test]
+    fn image_in_anchor_carries_link() {
+        let (d, t) = lay_img(
+            "<body><p><a href=\"/x\"><img src=x></a></p></body>",
+            200.0,
+            (10, 10),
+        );
+        let a_idx = d.find_first("a").unwrap().index();
+        assert_eq!(t.images[0].link, Some(a_idx));
+    }
+
+    #[test]
+    fn image_display_block_still_rendered() {
+        // img{display:block} reset でも置換インライン扱い（roadmap/05）
+        let dom = html::parse(b"<body><p><img src=x></p></body>");
+        let mut sheets = alloc::vec![style::ua_stylesheet()];
+        sheets.push(css::parse_stylesheet(
+            "body{margin:0;font-size:10px} p{margin:0} img{display:block}",
+        ));
+        let styles = style::compute(&dom, &sheets);
+        let mut images = ImageMap::new();
+        let img_idx = dom.find_first("img").unwrap().index();
+        images.insert(img_idx, ImageRef { store: 0, width: 8, height: 8 });
+        let tree = layout(&dom, &styles, 100.0, &mut Fake, &images);
+        assert_eq!(tree.images.len(), 1);
     }
 
     #[test]

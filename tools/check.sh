@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 
-CORE="dom html css style layout paint urlmin hal engine"
+CORE="dom html css style layout paint imagedec urlmin hal engine"
 BARE_TARGET="thumbv7em-none-eabihf"
 
 echo "== 1/3 workspace build =="
