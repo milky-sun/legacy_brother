@@ -14,7 +14,7 @@
 | 2 | HTML サブセットパース（html+dom・文字参照デコード） | 1 | **完了**（2026-07-16・[`implement/02`](../../implement/02_stage2_html_parse.md)） |
 | 3 | CSS サブセット＋スタイル解決（css+style・UA 既定シート・外部 CSS） | 2, 6 | **完了**（2026-07-16・[`implement/04`](../../implement/04_stage3_css_style.md)。外部 CSS の fetch 配線は Stage 7） |
 | 4 | レイアウト（ブロック/インライン整形・空白正規化・Latin/CJK 混在折り返し） | 3 | **完了**（2026-07-16・[`implement/05`](../../implement/05_stage4_layout.md)） |
-| 5 | 描画（ディスプレイリスト→RGBA・fontdue・FontProvider 注入） | 4 | 未着手 |
+| 5 | 描画（ディスプレイリスト→RGBA・fontdue・FontProvider 注入） | 4 | **完了**（2026-07-16・[`implement/06`](../../implement/06_stage5_paint.md)） |
 | 6 | 通信（hal-host 実装: ureq+rustls・file://） | 1 | **完了**（2026-07-16・[`implement/03`](../../implement/03_stage6_hal_host.md)） |
 | 7 | shell-host（winit+softbuffer・アドレスバー・戻る/進む・スクロール・リンククリック＋urlmin） | 5, 6 | 未着手 |
 | 8 | ブックマーク・履歴（Storage 経由 JSON 永続化） | 7 | 未着手 |

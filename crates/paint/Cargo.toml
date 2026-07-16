@@ -6,3 +6,7 @@ license.workspace = true
 
 [dependencies]
 layout = { path = "../layout" }
+style = { path = "../style" }
+# no_std は hashbrown feature 必須（Plan・architecture/01 §テキストとフォント）
+# simd は armv7 移植を考え無効
+fontdue = { version = "0.9", default-features = false, features = ["hashbrown"] }

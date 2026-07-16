@@ -11,3 +11,4 @@
 | [03_stage6_hal_host.md](03_stage6_hal_host.md) | 実3 | Stage 6: hal-host（ureq+rustls・file://・Storage・Font） |
 | [04_stage3_css_style.md](04_stage3_css_style.md) | 実3 | Stage 3: css パーサ・style（カスケード・UA シート） |
 | [05_stage4_layout.md](05_stage4_layout.md) | 実3 | Stage 4: layout（ブロック/インライン・CJK 折り返し） |
+| [06_stage5_paint.md](06_stage5_paint.md) | 実3 | Stage 5: paint（display list・RGBA・fontdue） |

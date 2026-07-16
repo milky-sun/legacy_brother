@@ -1,25 +1,443 @@
 //! paint — layout tree → ディスプレイリスト → RGBA ラスタライズ。
 //!
-//! 契約の正準は docs/design/architecture/01_engine_pipeline.md
-//! （ピクセル形式は RGBA 正準・高さ上限ガード・テキストは fontdue）。
-//! fontdue 依存は Stage 5 で追加する（no_std は hashbrown feature 必須）。
-//! 本体は Stage 5 で実装する（本ファイルは Stage 1 の no_std 骨組み）。
+//! 契約の正準は docs/design/architecture/01_engine_pipeline.md §描画・
+//! §テキストとフォント。実装 Plan は docs/implement/06_stage5_paint.md。
+//!
+//! - ピクセル形式は RGBA 正準（表示先変換は shell の blit 時）
+//! - 高さ上限 MAX_PAGE_HEIGHT_PX でクランプ＋truncated フラグ
+//! - FontCtx が layout::TextMeasurer を実装（計測と描画で同一メトリクス）
+//! - bold は 1px 右への二重描画（疑似ボールド）
 
 #![cfg_attr(not(test), no_std)]
 
 extern crate alloc;
 
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use layout::{LayoutTree, LineMetrics, Rect, TextMeasurer};
+use style::Color;
+
 /// 全ページ描画の高さ上限（px）。メモリ保護の必須ガード
 /// （architecture/01 §描画。幅 720 で約 23MB）。
 pub const MAX_PAGE_HEIGHT_PX: u32 = 8192;
 
+#[derive(Debug)]
+pub enum DisplayItem {
+    Rect { rect: Rect, color: Color },
+    Text {
+        text: String,
+        x: f32,
+        baseline: f32,
+        size: f32,
+        bold: bool,
+        color: Color,
+    },
+}
+
+#[derive(Debug, Default)]
+pub struct DisplayList {
+    pub items: Vec<DisplayItem>,
+}
+
+/// layout tree → ディスプレイリスト（背景→ボーダー→テキストの描画順）
+pub fn build_display_list(tree: &LayoutTree) -> DisplayList {
+    let mut items = Vec::new();
+    for b in &tree.blocks {
+        let r = b.border_rect;
+        if let Some(bg) = b.background {
+            items.push(DisplayItem::Rect { rect: r, color: bg });
+        }
+        let bw = b.border_width;
+        let bc = b.border_color;
+        if bw.top > 0.0 {
+            items.push(DisplayItem::Rect {
+                rect: Rect { x: r.x, y: r.y, w: r.w, h: bw.top },
+                color: bc,
+            });
+        }
+        if bw.bottom > 0.0 {
+            items.push(DisplayItem::Rect {
+                rect: Rect {
+                    x: r.x,
+                    y: r.y + r.h - bw.bottom,
+                    w: r.w,
+                    h: bw.bottom,
+                },
+                color: bc,
+            });
+        }
+        if bw.left > 0.0 {
+            items.push(DisplayItem::Rect {
+                rect: Rect { x: r.x, y: r.y, w: bw.left, h: r.h },
+                color: bc,
+            });
+        }
+        if bw.right > 0.0 {
+            items.push(DisplayItem::Rect {
+                rect: Rect {
+                    x: r.x + r.w - bw.right,
+                    y: r.y,
+                    w: bw.right,
+                    h: r.h,
+                },
+                color: bc,
+            });
+        }
+    }
+    for run in &tree.runs {
+        items.push(DisplayItem::Text {
+            text: run.text.clone(),
+            x: run.x,
+            baseline: run.baseline,
+            size: run.size,
+            bold: run.bold,
+            color: run.color,
+        });
+    }
+    DisplayList { items }
+}
+
+/// フォントコンテキスト。Font＋グリフキャッシュ。
+/// **ナビゲーションを跨いで保持する**（契約——保持主体は engine）。
+pub struct FontCtx {
+    font: fontdue::Font,
+    /// (char, サイズ×4 量子化, bold) → ラスタ済みグリフ
+    cache: BTreeMap<(char, u32, bool), (fontdue::Metrics, Vec<u8>)>,
+}
+
+impl FontCtx {
+    pub fn new(font_bytes: &[u8]) -> Result<Self, &'static str> {
+        let font = fontdue::Font::from_bytes(
+            font_bytes,
+            fontdue::FontSettings::default(),
+        )
+        .map_err(|_| "フォントのパースに失敗")?;
+        Ok(FontCtx {
+            font,
+            cache: BTreeMap::new(),
+        })
+    }
+
+    pub fn cache_len(&self) -> usize {
+        self.cache.len()
+    }
+
+    /// nbsp は空白として扱う（グリフ欠落フォント対策）
+    fn map_char(c: char) -> char {
+        if c == '\u{A0}' {
+            ' '
+        } else {
+            c
+        }
+    }
+
+    fn glyph(
+        &mut self,
+        c: char,
+        px: f32,
+        bold: bool,
+    ) -> &(fontdue::Metrics, Vec<u8>) {
+        let c = Self::map_char(c);
+        let key = (c, (px * 4.0) as u32, bold);
+        if !self.cache.contains_key(&key) {
+            let g = self.font.rasterize(c, px);
+            self.cache.insert(key, g);
+        }
+        self.cache.get(&key).unwrap()
+    }
+}
+
+impl TextMeasurer for FontCtx {
+    fn char_advance(&mut self, c: char, px: f32, bold: bool) -> f32 {
+        self.glyph(c, px, bold).0.advance_width
+    }
+
+    fn line_metrics(&mut self, px: f32) -> LineMetrics {
+        match self.font.horizontal_line_metrics(px) {
+            Some(m) => LineMetrics {
+                ascent: m.ascent,
+                descent: -m.descent, // fontdue の descent は負値
+            },
+            None => LineMetrics {
+                ascent: px * 0.8,
+                descent: px * 0.2,
+            },
+        }
+    }
+}
+
+/// ディスプレイリスト → RGBA バッファ。
+/// 戻り値 = (RGBA ピクセル, 実際の高さ px, truncated)
+pub fn rasterize(
+    list: &DisplayList,
+    width: u32,
+    content_height: f32,
+    font: &mut FontCtx,
+) -> (Vec<u8>, u32, bool) {
+    let width = width.max(1);
+    let wanted = libm_ceil(content_height.max(1.0)) as u32;
+    let truncated = wanted > MAX_PAGE_HEIGHT_PX;
+    let height = wanted.min(MAX_PAGE_HEIGHT_PX);
+    let mut canvas = Canvas::new(width, height);
+    canvas.fill(Color::WHITE);
+    for item in &list.items {
+        match item {
+            DisplayItem::Rect { rect, color } => canvas.fill_rect(*rect, *color),
+            DisplayItem::Text {
+                text,
+                x,
+                baseline,
+                size,
+                bold,
+                color,
+            } => {
+                draw_text(&mut canvas, font, text, *x, *baseline, *size, *bold, *color);
+            }
+        }
+    }
+    (canvas.pixels, height, truncated)
+}
+
+/// no_std で使える ceil（f32 の整数化。負値は 0 扱い）
+fn libm_ceil(v: f32) -> f32 {
+    let i = v as u32 as f32;
+    if v > i {
+        i + 1.0
+    } else {
+        i
+    }
+}
+
+struct Canvas {
+    pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+}
+
+impl Canvas {
+    fn new(width: u32, height: u32) -> Self {
+        Canvas {
+            pixels: alloc::vec![0; (width as usize) * (height as usize) * 4],
+            width,
+            height,
+        }
+    }
+
+    fn fill(&mut self, c: Color) {
+        for px in self.pixels.chunks_exact_mut(4) {
+            px[0] = c.r;
+            px[1] = c.g;
+            px[2] = c.b;
+            px[3] = 0xFF;
+        }
+    }
+
+    fn fill_rect(&mut self, r: Rect, c: Color) {
+        if c.a == 0 {
+            return;
+        }
+        let x0 = r.x.max(0.0) as u32;
+        let y0 = r.y.max(0.0) as u32;
+        let x1 = (r.x + r.w).max(0.0).min(self.width as f32) as u32;
+        let y1 = (r.y + r.h).max(0.0).min(self.height as f32) as u32;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = ((y * self.width + x) * 4) as usize;
+                self.pixels[i] = c.r;
+                self.pixels[i + 1] = c.g;
+                self.pixels[i + 2] = c.b;
+                self.pixels[i + 3] = 0xFF;
+            }
+        }
+    }
+
+    /// カバレッジ α ブレンドで 1 ピクセル描く
+    fn blend(&mut self, x: i64, y: i64, c: Color, cov: u8) {
+        if x < 0 || y < 0 || x >= self.width as i64 || y >= self.height as i64 {
+            return;
+        }
+        let i = ((y as u32 * self.width + x as u32) * 4) as usize;
+        let a = cov as u32;
+        let inv = 255 - a;
+        self.pixels[i] = ((self.pixels[i] as u32 * inv + c.r as u32 * a) / 255) as u8;
+        self.pixels[i + 1] =
+            ((self.pixels[i + 1] as u32 * inv + c.g as u32 * a) / 255) as u8;
+        self.pixels[i + 2] =
+            ((self.pixels[i + 2] as u32 * inv + c.b as u32 * a) / 255) as u8;
+        self.pixels[i + 3] = 0xFF;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_text(
+    canvas: &mut Canvas,
+    font: &mut FontCtx,
+    text: &str,
+    x: f32,
+    baseline: f32,
+    size: f32,
+    bold: bool,
+    color: Color,
+) {
+    let mut pen = x;
+    // bold は 1px 右へ二重描画（疑似ボールド——Plan）
+    let passes: &[f32] = if bold { &[0.0, 1.0] } else { &[0.0] };
+    for c in text.chars() {
+        let (metrics, bitmap) = {
+            let g = font.glyph(c, size, bold);
+            (g.0, g.1.clone())
+        };
+        for &dx in passes {
+            let gx = (pen + dx + metrics.xmin as f32) as i64;
+            // fontdue のメトリクスはベースライン基準（ymin は下端の上方向オフセット）
+            let gy = (baseline - metrics.height as f32 - metrics.ymin as f32) as i64;
+            for row in 0..metrics.height {
+                for col in 0..metrics.width {
+                    let cov = bitmap[row * metrics.width + col];
+                    if cov > 0 {
+                        canvas.blend(gx + col as i64, gy + row as i64, color, cov);
+                    }
+                }
+            }
+        }
+        pen += metrics.advance_width;
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::MAX_PAGE_HEIGHT_PX;
+    use super::*;
+    use layout::{BlockBox, TextRun};
+    use style::Edges;
+
+    /// hal-host と同じ候補（テスト環境に無ければ skip）
+    fn load_font() -> Option<FontCtx> {
+        for p in [
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        ] {
+            if let Ok(data) = std::fs::read(p) {
+                if let Ok(f) = FontCtx::new(&data) {
+                    return Some(f);
+                }
+            }
+        }
+        None
+    }
+
+    fn tree_with_block_and_text() -> LayoutTree {
+        let mut t = LayoutTree::default();
+        t.blocks.push(BlockBox {
+            node: 1,
+            border_rect: Rect { x: 10.0, y: 10.0, w: 50.0, h: 30.0 },
+            background: Some(Color::rgb(0xFF, 0, 0)),
+            border_width: Edges { top: 2.0, right: 2.0, bottom: 2.0, left: 2.0 },
+            border_color: Color::rgb(0, 0, 0xFF),
+        });
+        t.runs.push(TextRun {
+            text: String::from("あ"),
+            x: 15.0,
+            baseline: 30.0,
+            size: 16.0,
+            bold: false,
+            color: Color::BLACK,
+            link: None,
+            rect: Rect { x: 15.0, y: 12.0, w: 16.0, h: 19.2 },
+        });
+        t.height = 50.0;
+        t
+    }
 
     #[test]
-    fn page_height_cap_is_declared() {
-        // 「稼働に効く値は定数で明示宣言」（DEVELOPMENT §4）の配線確認
-        assert_eq!(MAX_PAGE_HEIGHT_PX, 8192);
+    fn display_list_order_background_borders_text() {
+        let t = tree_with_block_and_text();
+        let dl = build_display_list(&t);
+        // 背景 1 + ボーダー 4 + テキスト 1
+        assert_eq!(dl.items.len(), 6);
+        assert!(matches!(dl.items[0], DisplayItem::Rect { .. }));
+        assert!(matches!(dl.items[5], DisplayItem::Text { .. }));
+    }
+
+    #[test]
+    fn rect_fill_and_white_background() {
+        let Some(mut font) = load_font() else {
+            eprintln!("skip: フォント無し");
+            return;
+        };
+        let t = tree_with_block_and_text();
+        let dl = build_display_list(&t);
+        let (px, h, truncated) = rasterize(&dl, 100, t.height, &mut font);
+        assert_eq!(h, 50);
+        assert!(!truncated);
+        // (0,0) は白背景
+        assert_eq!(&px[0..4], &[0xFF, 0xFF, 0xFF, 0xFF]);
+        // (45,15) は背景赤（ボーダー内側・テキスト「あ」と重ならない位置）
+        let i = ((15 * 100 + 45) * 4) as usize;
+        assert_eq!(&px[i..i + 3], &[0xFF, 0, 0]);
+        // (10,10) はボーダー青
+        let i = ((10 * 100 + 10) * 4) as usize;
+        assert_eq!(&px[i..i + 3], &[0, 0, 0xFF]);
+    }
+
+    #[test]
+    fn cjk_glyph_rendered_not_tofu() {
+        let Some(mut font) = load_font() else {
+            eprintln!("skip: フォント無し");
+            return;
+        };
+        let mut t = LayoutTree::default();
+        t.runs.push(TextRun {
+            text: String::from("永"),
+            x: 2.0,
+            baseline: 20.0,
+            size: 20.0,
+            bold: false,
+            color: Color::BLACK,
+            link: None,
+            rect: Rect { x: 2.0, y: 0.0, w: 20.0, h: 24.0 },
+        });
+        t.height = 30.0;
+        let dl = build_display_list(&t);
+        let (px, _, _) = rasterize(&dl, 40, t.height, &mut font);
+        // 非白ピクセルが十分ある（豆腐の白抜き枠だけなら少ない）
+        let dark = px
+            .chunks_exact(4)
+            .filter(|p| p[0] < 0x80 && p[1] < 0x80 && p[2] < 0x80)
+            .count();
+        assert!(dark > 20, "dark={dark}");
+    }
+
+    #[test]
+    fn truncated_flag_on_huge_content() {
+        let Some(mut font) = load_font() else {
+            eprintln!("skip: フォント無し");
+            return;
+        };
+        let dl = DisplayList::default();
+        let (_, h, truncated) =
+            rasterize(&dl, 10, (MAX_PAGE_HEIGHT_PX as f32) * 2.0, &mut font);
+        assert!(truncated);
+        assert_eq!(h, MAX_PAGE_HEIGHT_PX);
+    }
+
+    #[test]
+    fn measurer_and_cache() {
+        let Some(mut font) = load_font() else {
+            eprintln!("skip: フォント無し");
+            return;
+        };
+        let a1 = font.char_advance('a', 16.0, false);
+        let a2 = font.char_advance('あ', 16.0, false);
+        assert!(a1 > 0.0 && a2 > 0.0);
+        // CJK は Latin より広い（プロポーショナル）
+        assert!(a2 > a1);
+        let m = font.line_metrics(16.0);
+        assert!(m.ascent > 0.0 && m.descent > 0.0);
+        // キャッシュヒット（同キー再要求で増えない）
+        let n = font.cache_len();
+        let _ = font.char_advance('a', 16.0, false);
+        assert_eq!(font.cache_len(), n);
     }
 }
