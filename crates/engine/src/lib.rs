@@ -323,6 +323,12 @@ fn collect_sheets(
     sheets
 }
 
+/// ASCII 大文字小文字を無視した前方一致（scheme 判定用）
+fn starts_with_ignore_case(s: &str, prefix: &str) -> bool {
+    s.len() >= prefix.len()
+        && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
 /// 文書順に `<img src>` を回収・取得・デコードして画像ストアを作る
 /// （roadmap/05 §取得とガード）。同一絶対 URL は 1 回だけ取得。
 /// ガード: 取得試行はユニーク URL MAX_IMAGE_FETCHES 件まで・デコード済み
@@ -350,12 +356,23 @@ fn collect_images(
     while let Some(id) = stack.pop() {
         if let NodeKind::Element(el) = &dom.node(id).kind {
             if el.name == "img" {
-                if let (Some(src), false) = (el.attr("src"), budget_exhausted) {
+                // data:/javascript: は対象外（相対解決すると同一ホストへの
+                // 無意味な fetch になるため resolve 前に弾く——レビュー FB）
+                let src = el.attr("src").filter(|s| {
+                    let t = s.trim_start();
+                    !(starts_with_ignore_case(t, "data:")
+                        || starts_with_ignore_case(t, "javascript:"))
+                });
+                if let Some(src) = src {
                     if let Some(abs) = base.resolve(src) {
                         let url = alloc::string::ToString::to_string(&abs);
+                        // 予算枯渇後も「取得」だけを打ち切る——ストア済み
+                        // URL の再利用（fetch なし）は引き続き ref を張る
                         let idx = match by_url.get(&url) {
                             Some(&cached) => cached,
-                            None if by_url.len() < MAX_IMAGE_FETCHES => {
+                            None if !budget_exhausted
+                                && by_url.len() < MAX_IMAGE_FETCHES =>
+                            {
                                 let mut got: Option<usize> = None;
                                 if let Ok(res) = net.fetch(&url) {
                                     if let Some(img) = imagedec::decode(&res.body) {
@@ -681,6 +698,21 @@ mod tests {
         // 成功した 2 つの <img> が同じ store を指す。broken は表に載らない
         assert_eq!(doc.image_refs.len(), 2);
         assert!(doc.image_refs.values().all(|r| r.store == 0));
+    }
+
+    #[test]
+    fn data_url_img_not_fetched() {
+        let html_body =
+            br#"<body><img src="data:image/png;base64,AAAA"></body>"#;
+        let net = BytesNet {
+            pages: vec![("https://ex.jp/", html_body.to_vec())],
+            log: RefCell::new(vec![]),
+        };
+        let mut e = Engine::new();
+        let doc = e.load("https://ex.jp/", &net).unwrap();
+        assert!(doc.images.is_empty());
+        // data: が同一ホストの偽パスとして fetch されない（レビュー FB）
+        assert_eq!(net.log.borrow().len(), 1); // 文書本体のみ
     }
 
     #[test]
