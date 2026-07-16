@@ -5,4 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+dom = { path = "../dom" }
 style = { path = "../style" }
+
+[dev-dependencies]
+html = { path = "../html" }
+css = { path = "../css" }
