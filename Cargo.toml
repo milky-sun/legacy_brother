@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/dom",
+    "crates/html",
+    "crates/css",
+    "crates/style",
+    "crates/layout",
+    "crates/paint",
+    "crates/urlmin",
+    "crates/hal",
+    "crates/engine",
+    "crates/hal-host",
+    "crates/shell-host",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"

@@ -1,0 +1,9 @@
+[package]
+name = "shell-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+engine = { path = "../engine" }
+hal-host = { path = "../hal-host" }

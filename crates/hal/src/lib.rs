@@ -1,0 +1,75 @@
+//! HAL — エンジンと shell が借りる OS 機能の trait 境界。
+//!
+//! 契約の正準は docs/design/architecture/02_hal_contract.md。
+//! エンジンが借りるのは [`Net`] と [`FontProvider`]、
+//! [`Storage`] と [`Clock`] の呼び手は shell。
+//! 実装（hal-host / hal-android）は shell が起動時に注入する。
+
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// fetch の結果。最終 URL はリダイレクト後（相対リンク解決の基底）。
+pub struct Response {
+    pub body: Vec<u8>,
+    pub final_url: String,
+    pub content_type: Option<String>,
+}
+
+/// 通信エラー。種別を区別する（architecture/02 §trait 契約）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetError {
+    Dns,
+    Connect,
+    Tls,
+    Timeout,
+    Io,
+    UnsupportedScheme,
+}
+
+/// ページ・外部 CSS の取得。呼び手はエンジン。
+pub trait Net {
+    fn fetch(&self, url: &str) -> Result<Response, NetError>;
+}
+
+/// key-value 永続化（ブックマーク・履歴）。呼び手は shell。
+pub trait Storage {
+    fn get(&self, key: &str) -> Option<Vec<u8>>;
+    fn put(&mut self, key: &str, value: &[u8]);
+}
+
+/// 現在時刻（履歴タイムスタンプ）。呼び手は shell。
+pub trait Clock {
+    fn unix_millis(&self) -> u64;
+}
+
+/// フォントバイト列（TTF/OTF）の供給。CJK グリフを含むことが契約。
+/// 呼び手はエンジン。
+pub trait FontProvider {
+    fn sans_font(&self) -> &[u8];
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::string::ToString;
+
+    #[test]
+    fn response_holds_fields() {
+        let r = Response {
+            body: b"<html>".to_vec(),
+            final_url: "https://example.com/".to_string(),
+            content_type: Some("text/html".to_string()),
+        };
+        assert_eq!(r.body.len(), 6);
+        assert_eq!(r.final_url, "https://example.com/");
+    }
+
+    #[test]
+    fn net_error_is_distinguishable() {
+        assert_ne!(NetError::Dns, NetError::Tls);
+    }
+}

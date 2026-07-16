@@ -1,0 +1,15 @@
+[package]
+name = "engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dom = { path = "../dom" }
+html = { path = "../html" }
+css = { path = "../css" }
+style = { path = "../style" }
+layout = { path = "../layout" }
+paint = { path = "../paint" }
+urlmin = { path = "../urlmin" }
+hal = { path = "../hal" }

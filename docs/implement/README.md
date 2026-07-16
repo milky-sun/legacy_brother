@@ -4,4 +4,6 @@
 > この層は **Claude が自己管理**する（起票・整合・更新まで自律。[`DEVELOPMENT §2.1`](../design/DEVELOPMENT.md) 監修の分担）。
 > 実装に着手する closure ごとに `NN_<closure名>_plan.md` を起票し、状態 `実1 Plan済` を付す。
 
-（まだ実装 Plan なし——MVP Stage 1 着手時に起票する。[`roadmap/01_mvp.md`](../design/roadmap/01_mvp.md)）
+| doc | 状態 | 内容 |
+|---|---|---|
+| [01_stage1_workspace.md](01_stage1_workspace.md) | 実3 | Stage 1: ワークスペース雛形・hal trait・check.sh |
