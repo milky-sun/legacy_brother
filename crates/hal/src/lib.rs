@@ -13,6 +13,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// fetch の結果。最終 URL はリダイレクト後（相対リンク解決の基底）。
+#[derive(Debug)]
 pub struct Response {
     pub body: Vec<u8>,
     pub final_url: String,

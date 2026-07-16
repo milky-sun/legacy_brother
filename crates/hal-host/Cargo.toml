@@ -6,3 +6,4 @@ license.workspace = true
 
 [dependencies]
 hal = { path = "../hal" }
+ureq = "3.3.0"
