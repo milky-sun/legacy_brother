@@ -11,10 +11,14 @@
 //!
 //! 操作: 文字入力=アドレスバー / Enter=移動 / Backspace=削除 /
 //! ホイール・↑↓・PageUp/Down=スクロール / Cmd(Ctrl)+R=リロード /
-//! Cmd+[ ]=戻る/進む（Alt+←→も可）
+//! Cmd+[ ]=戻る/進む（Alt+←→も可） / Cmd+D=ブックマーク追加 /
+//! Cmd+B=ブックマーク一覧 / Cmd+Y=履歴
 
 use std::num::NonZeroU32;
 use std::rc::Rc;
+
+use hal::{Clock, Storage};
+use serde::{Deserialize, Serialize};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -46,9 +50,29 @@ struct Entry {
     doc: engine::Document,
 }
 
+/// 永続化の記録型（値は shell が JSON 化——architecture/02 の契約）
+#[derive(Serialize, Deserialize, Clone)]
+struct Bookmark {
+    url: String,
+    title: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct HistoryRecord {
+    url: String,
+    title: String,
+    /// UNIX ms（hal::Clock）
+    ts: u64,
+}
+
+/// 閲覧履歴の保持上限（古い順に破棄）
+const HISTORY_CAP: usize = 500;
+
 struct Browser {
     engine: engine::Engine,
     net: hal_host::HostNet,
+    storage: hal_host::HostStorage,
+    clock: hal_host::HostClock,
     address: String,
     history: Vec<Entry>,
     pos: usize,
@@ -64,9 +88,13 @@ impl Browser {
         let font = hal_host::HostFontProvider::new()
             .map_err(|e| format!("フォント読込失敗: {e}"))?;
         engine.ensure_font(&font).map_err(|e| e.to_string())?;
+        let storage = hal_host::HostStorage::new()
+            .map_err(|e| format!("ストレージ初期化失敗: {e}"))?;
         Ok(Browser {
             engine,
             net: hal_host::HostNet::new(),
+            storage,
+            clock: hal_host::HostClock,
             address: String::new(),
             history: Vec::new(),
             pos: 0,
@@ -74,6 +102,68 @@ impl Browser {
             frame: None,
             scroll: 0.0,
         })
+    }
+
+    // --- 永続化（Stage 8） ---
+
+    fn load_bookmarks(&self) -> Vec<Bookmark> {
+        self.storage
+            .get("bookmarks")
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default() // 壊れた JSON は空扱い（寛容）
+    }
+
+    fn save_bookmarks(&mut self, list: &[Bookmark]) {
+        if let Ok(json) = serde_json::to_vec(list) {
+            self.storage.put("bookmarks", &json);
+        }
+    }
+
+    fn load_history_log(&self) -> Vec<HistoryRecord> {
+        self.storage
+            .get("history")
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    /// 現在ページをブックマークに追加（URL 重複は title 更新）
+    fn add_bookmark(&mut self) {
+        let Some((url, title)) = self
+            .display_doc()
+            .map(|d| (d.final_url.clone(), d.title.clone()))
+        else {
+            return;
+        };
+        if url.starts_with("about:") {
+            return;
+        }
+        let mut list = self.load_bookmarks();
+        if let Some(b) = list.iter_mut().find(|b| b.url == url) {
+            b.title = title;
+        } else {
+            list.push(Bookmark { url, title });
+        }
+        self.save_bookmarks(&list);
+    }
+
+    /// 成功 load のみ記録（about:・エラーは記録しない——Plan）
+    fn record_history(&mut self, url: &str, title: &str) {
+        if url.starts_with("about:") {
+            return;
+        }
+        let mut log = self.load_history_log();
+        log.push(HistoryRecord {
+            url: String::from(url),
+            title: String::from(title),
+            ts: self.clock.unix_millis(),
+        });
+        if log.len() > HISTORY_CAP {
+            let drop = log.len() - HISTORY_CAP;
+            log.drain(..drop);
+        }
+        if let Ok(json) = serde_json::to_vec(&log) {
+            self.storage.put("history", &json);
+        }
     }
 
     fn display_doc(&self) -> Option<&engine::Document> {
@@ -99,6 +189,7 @@ impl Browser {
         match self.load_or_internal(url) {
             Ok(doc) => {
                 self.address = doc.final_url.clone();
+                self.record_history(&doc.final_url, &doc.title);
                 self.frame = Some(self.engine.render(&doc, width.max(1)));
                 self.overlay = None;
                 // forward 履歴を切り捨てて push
@@ -120,7 +211,7 @@ impl Browser {
     }
 
     fn load_or_internal(&mut self, url: &str) -> Result<engine::Document, String> {
-        if let Some(page) = internal_page(url) {
+        if let Some(page) = self.internal_page_html(url) {
             return Ok(self.engine.parse_html(page.as_bytes(), url));
         }
         self.engine.load(url, &self.net).map_err(|e| match e {
@@ -229,25 +320,94 @@ impl Browser {
     }
 }
 
-/// about: の内部ページ（Stage 8 で bookmarks/history を追加）
-fn internal_page(url: &str) -> Option<String> {
-    if url == "about:home" {
-        return Some(String::from(
-            "<html><head><title>legacy_brother</title><style>\
-             body { background-color: #f5f5f5; }\
-             </style></head><body>\
-             <h1>legacy_brother</h1>\
-             <p>自作エンジンの軽量ブラウザ（MVP）。</p>\
-             <ul>\
-             <li>文字入力: アドレスバー / Enter: 移動</li>\
-             <li>ホイール・↑↓・PageUp/Down: スクロール</li>\
-             <li>Cmd+R: リロード / Cmd+[ ]: 戻る・進む</li>\
-             </ul>\
-             <p><a href=\"https://example.com/\">example.com を開く</a></p>\
-             </body></html>",
-        ));
+impl Browser {
+    /// about: の内部ページ（自前エンジンで描画する dogfooding）
+    fn internal_page_html(&self, url: &str) -> Option<String> {
+        match url {
+            "about:home" => Some(String::from(
+                "<html><head><title>legacy_brother</title><style>\
+                 body { background-color: #f5f5f5; }\
+                 </style></head><body>\
+                 <h1>legacy_brother</h1>\
+                 <p>自作エンジンの軽量ブラウザ（MVP）。</p>\
+                 <ul>\
+                 <li>文字入力: アドレスバー / Enter: 移動</li>\
+                 <li>ホイール・↑↓・PageUp/Down: スクロール</li>\
+                 <li>Cmd+R: リロード / Cmd+[ ]: 戻る・進む</li>\
+                 <li>Cmd+D: ブックマーク追加 / Cmd+B: 一覧 / Cmd+Y: 履歴</li>\
+                 </ul>\
+                 <p><a href=\"https://example.com/\">example.com を開く</a></p>\
+                 </body></html>",
+            )),
+            "about:bookmarks" => Some(bookmarks_page(&self.load_bookmarks())),
+            "about:history" => Some(history_page(&self.load_history_log())),
+            _ => None,
+        }
     }
-    None
+}
+
+fn bookmarks_page(list: &[Bookmark]) -> String {
+    let mut body = String::from("<h1>ブックマーク</h1>");
+    if list.is_empty() {
+        body.push_str("<p>まだありません。Cmd+D で現在のページを追加。</p>");
+    } else {
+        body.push_str("<ul>");
+        for b in list {
+            body.push_str(&format!(
+                "<li><a href=\"{}\">{}</a></li>",
+                engine::escape_html(&b.url),
+                engine::escape_html(&b.title)
+            ));
+        }
+        body.push_str("</ul>");
+    }
+    format!(
+        "<html><head><title>ブックマーク</title></head><body>{body}</body></html>"
+    )
+}
+
+fn history_page(log: &[HistoryRecord]) -> String {
+    let mut body = String::from("<h1>履歴</h1>");
+    if log.is_empty() {
+        body.push_str("<p>まだありません。</p>");
+    } else {
+        body.push_str("<ul>");
+        for r in log.iter().rev() {
+            // 新しい順
+            body.push_str(&format!(
+                "<li>{} <a href=\"{}\">{}</a></li>",
+                fmt_ts(r.ts),
+                engine::escape_html(&r.url),
+                engine::escape_html(&r.title)
+            ));
+        }
+        body.push_str("</ul>");
+    }
+    format!(
+        "<html><head><title>履歴</title></head><body>{body}</body></html>"
+    )
+}
+
+/// UNIX ms → "YYYY-MM-DD hh:mm"（UTC）
+fn fmt_ts(ms: u64) -> String {
+    let secs = ms / 1000;
+    let (y, m, d) = civil_from_days((secs / 86400) as i64);
+    let rem = secs % 86400;
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", rem / 3600, (rem % 3600) / 60)
+}
+
+/// 日数（epoch 起点）→ (年, 月, 日)。Howard Hinnant の civil_from_days
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
 fn error_page_html(url: &str, msg: &str) -> String {
@@ -398,6 +558,9 @@ impl App {
                         "r" => self.browser.reload(width),
                         "[" => self.browser.back(width),
                         "]" => self.browser.forward(width),
+                        "d" => self.browser.add_bookmark(),
+                        "b" => self.browser.navigate("about:bookmarks", width),
+                        "y" => self.browser.navigate("about:history", width),
                         _ => {}
                     }
                 } else {
@@ -522,5 +685,83 @@ impl ApplicationHandler for App {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fmt_ts_known_values() {
+        assert_eq!(fmt_ts(0), "1970-01-01 00:00");
+        assert_eq!(fmt_ts(31 * 86_400_000), "1970-02-01 00:00");
+        // うるう年境界（2000-02-29 = epoch から 11016 日）
+        assert_eq!(fmt_ts(11_016 * 86_400_000), "2000-02-29 00:00");
+    }
+
+    #[test]
+    fn bookmarks_page_escapes_html() {
+        let page = bookmarks_page(&[Bookmark {
+            url: String::from("https://e.jp/?a=1&b=2"),
+            title: String::from("A<B>"),
+        }]);
+        assert!(page.contains("?a=1&amp;b=2"));
+        assert!(page.contains("A&lt;B&gt;"));
+        assert!(!page.contains("A<B>"));
+    }
+
+    #[test]
+    fn history_page_newest_first() {
+        let page = history_page(&[
+            HistoryRecord {
+                url: String::from("https://old.jp/"),
+                title: String::from("古い"),
+                ts: 0,
+            },
+            HistoryRecord {
+                url: String::from("https://new.jp/"),
+                title: String::from("新しい"),
+                ts: 86_400_000,
+            },
+        ]);
+        let new_pos = page.find("新しい").unwrap();
+        let old_pos = page.find("古い").unwrap();
+        assert!(new_pos < old_pos);
+    }
+
+    #[test]
+    fn empty_pages_render_hint() {
+        assert!(bookmarks_page(&[]).contains("まだありません"));
+        assert!(history_page(&[]).contains("まだありません"));
+    }
+
+    /// ブックマークの永続化（Browser 再構築＝再起動相当でも残る）
+    #[test]
+    fn bookmark_persists_across_browser_restart() {
+        let dir = std::env::temp_dir().join("lb_shell_bm_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::env::set_var("LB_PROFILE_DIR", &dir);
+        {
+            let mut b = Browser::new().expect("browser");
+            let doc = b
+                .engine
+                .parse_html("<title>テスト頁</title>".as_bytes(), "https://t.jp/");
+            b.history.push(Entry { doc });
+            b.pos = 0;
+            b.add_bookmark();
+            let list = b.load_bookmarks();
+            assert_eq!(list.len(), 1);
+            assert_eq!(list[0].url, "https://t.jp/");
+            assert_eq!(list[0].title, "テスト頁");
+            // 重複追加は title 更新のみ
+            b.add_bookmark();
+            assert_eq!(b.load_bookmarks().len(), 1);
+        }
+        // 再起動相当
+        let b2 = Browser::new().expect("browser2");
+        assert_eq!(b2.load_bookmarks().len(), 1);
+        std::env::remove_var("LB_PROFILE_DIR");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

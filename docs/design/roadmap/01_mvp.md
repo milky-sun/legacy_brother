@@ -17,7 +17,7 @@
 | 5 | 描画（ディスプレイリスト→RGBA・fontdue・FontProvider 注入） | 4 | **完了**（2026-07-16・[`implement/06`](../../implement/06_stage5_paint.md)） |
 | 6 | 通信（hal-host 実装: ureq+rustls・file://） | 1 | **完了**（2026-07-16・[`implement/03`](../../implement/03_stage6_hal_host.md)） |
 | 7 | shell-host（winit+softbuffer・アドレスバー・戻る/進む・スクロール・リンククリック＋urlmin） | 5, 6 | **実2b**（2026-07-16 実装済・描画は目視検証 OK。対話操作の検証は MVP チェックリストで。[`implement/07`](../../implement/07_stage7_engine_shell.md)） |
-| 8 | ブックマーク・履歴（Storage 経由 JSON 永続化） | 7 | 未着手 |
+| 8 | ブックマーク・履歴（Storage 経由 JSON 永続化） | 7 | **実2b**（2026-07-17 実装済。再起動相当の永続化はテスト済・対話操作（Cmd+D 等）の検証は MVP チェックリストで。[`implement/08`](../../implement/08_stage8_bookmarks.md)） |
 
 - Stage 6 は 2〜5 と独立に進められる（HAL trait は Stage 1 で定義済み・render-pipeline に依存しない）。
 - Stage 7 の UI chrome（アドレスバー・ブックマーク一覧）は**エンジンと同じ fontdue で自前描画**する（winit+softbuffer にウィジェットは無い）。URL 入力は ASCII キーのみ・IME は対象外。HiDPI は物理ピクセル直描き（スケール無視）。blit 時に RGBA→0RGB u32（softbuffer の形式）へ変換。

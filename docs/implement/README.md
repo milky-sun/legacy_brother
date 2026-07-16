@@ -13,3 +13,4 @@
 | [05_stage4_layout.md](05_stage4_layout.md) | 実3 | Stage 4: layout（ブロック/インライン・CJK 折り返し） |
 | [06_stage5_paint.md](06_stage5_paint.md) | 実3 | Stage 5: paint（display list・RGBA・fontdue） |
 | [07_stage7_engine_shell.md](07_stage7_engine_shell.md) | 実2b | Stage 7: urlmin・engine 二段 API・shell-host |
+| [08_stage8_bookmarks.md](08_stage8_bookmarks.md) | 実2b | Stage 8: ブックマーク・履歴（JSON 永続化・about: ページ） |
