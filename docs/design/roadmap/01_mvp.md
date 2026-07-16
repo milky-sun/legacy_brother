@@ -11,7 +11,7 @@
 | Stage | 内容 | 依存 | 状態 |
 |---|---|---|---|
 | 1 | ワークスペース雛形（core 群の `#![no_std]` 骨組み・**hal trait 定義**・build/test スクリプト） | — | **完了**（2026-07-16・[`implement/01`](../../implement/01_stage1_workspace.md)） |
-| 2 | HTML サブセットパース（html+dom・文字参照デコード） | 1 | 未着手 |
+| 2 | HTML サブセットパース（html+dom・文字参照デコード） | 1 | **完了**（2026-07-16・[`implement/02`](../../implement/02_stage2_html_parse.md)） |
 | 3 | CSS サブセット＋スタイル解決（css+style・UA 既定シート・外部 CSS） | 2, 6 | 未着手 |
 | 4 | レイアウト（ブロック/インライン整形・空白正規化・Latin/CJK 混在折り返し） | 3 | 未着手 |
 | 5 | 描画（ディスプレイリスト→RGBA・fontdue・FontProvider 注入） | 4 | 未着手 |

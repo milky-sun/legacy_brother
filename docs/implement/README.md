@@ -7,3 +7,4 @@
 | doc | 状態 | 内容 |
 |---|---|---|
 | [01_stage1_workspace.md](01_stage1_workspace.md) | 実3 | Stage 1: ワークスペース雛形・hal trait・check.sh |
+| [02_stage2_html_parse.md](02_stage2_html_parse.md) | 実3 | Stage 2: dom arena・HTML トークナイザ/ツリービルダ |
