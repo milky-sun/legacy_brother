@@ -16,4 +16,6 @@
 | タブ | 複数ページの開閉・切り替え（shell 層） | architecture/00 §三層構造 or 新 doc |
 | 検索バー統合 | アドレスバー入力を検索エンジンへフォールバック | architecture/00（shell 層） |
 | doc_skew_check tool | 設計日タグ・⚠️・🔗依存 の機械チェック（kagemusha 移植） | tools/＋DEVELOPMENT §2.5.1 |
+| URL 入力の IME 対応 | 現状 ASCII のみ（Stage 7 の割り切り）。日本語 URL・検索語入力に必要 | architecture/00（shell 層） |
+| 取得の非同期化 | 現状ナビゲーション時に UI スレッドで同期 fetch（timeout 15s）。大きなページで固まる | architecture/01 §engine API |
 | CI | cargo build/test＋no_std 純度チェックの自動化 | user_guide or tools/ |
