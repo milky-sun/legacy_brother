@@ -35,7 +35,7 @@ closure＝「独立して収束させたい設計のまとまり」。名は意�
 
 | 使う | 使わない（混入しがち） | 備考 |
 |---|---|---|
-| **HAL** | OS 層 / プラットフォーム層 | エンジンが依存する OS 機能の trait 境界（crates/hal）。実装は hal-host / hal-android |
+| **HAL** | OS 層 / プラットフォーム層 | エンジンと shell が借りる OS 機能の trait 境界（crates/hal）。実装は hal-host / hal-android |
 | **core 群** | コアクレート等の揺れ | `#![no_std]` のクレート集合（dom/html/css/style/layout/paint/urlmin/hal/engine） |
 | **エンジン** | ブラウザ本体 | core 群のパイプライン統合（crates/engine）。UI・ナビ状態は持たない |
 | **shell** | UI / フロント | ウィンドウ・入力・ナビ状態（履歴スタック等）を持つ側（shell-host） |

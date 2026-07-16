@@ -40,7 +40,7 @@ flowchart TD
 
 依存方向は常に「shell → エンジン、shell/エンジン → HAL trait」の一方向（HAL 側から上への逆流なし）。HAL の具体実装は shell が起動時に注入する。
 
-## 3. クレート構成と依存方向 [2026-7-16-render-pipeline]
+## 3. クレート構成と依存方向 [2026-7-16-index]
 
 | クレート | 区分 | 責務 |
 |---|---|---|
@@ -56,7 +56,7 @@ flowchart TD
 | `hal-host` | std | ホスト HAL 実装（通信・fs・フォント供給） |
 | `shell-host` | std, bin | ウィンドウ・イベントループ・ナビゲーション |
 
-ワークスペースは `crates/` 直下に flat に置く。core 群（no_std の 9 クレート）は **OS 依存を持たない**。外部クレートへの依存は §4 の委譲表にある no_std クレート（fontdue 等）に限り、core 群内部の依存はパイプライン順の一方向（html→dom、engine→全段など）。fontdue に依存するのは layout（テキスト計測）と paint（ラスタライズ）で、計測インタフェースは両者で共有する。
+ワークスペースは `crates/` 直下に flat に置く。core 群（no_std の 9 クレート）は **OS 依存を持たない**。外部クレートへの依存は下記「自作と委譲の線引き」の委譲表にある no_std クレート（fontdue 等）に限り、core 群内部の依存はパイプライン順の一方向（html→dom、engine→全段など）。fontdue に依存するのは layout（テキスト計測）と paint（ラスタライズ）で、計測インタフェースは両者で共有する。
 
 ## 4. 自作と委譲の線引き [2026-7-16-index]
 
