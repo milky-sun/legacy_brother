@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>basic fixture</title>
+  <style>
+    body { background-color: #ffffff; }
+    h1 { color: #003366; }
+    .note { color: green; background-color: #eeffee; padding: 8px; }
+    #warn { color: red; border: 2px solid red; padding: 4px; }
+    div p { margin: 4px 0; }
+  </style>
+</head>
+<body>
+  <h1>見出しレベル1</h1>
+  <p>これは段落です。<b>太字</b>と<a href="japanese.html">相対リンク</a>を含みます。</p>
+  <p class="note">クラスセレクタの段落（緑・背景つき）。折り返しの確認のため、少し長めの文章をここに書いておきます。The quick brown fox jumps over the lazy dog. 日本語と Latin の混在テキストが正しく折り返されることを確認します。</p>
+  <div id="warn">ID セレクタ＋ボーダーの箱</div>
+  <div>
+    <p>子孫セレクタの段落 1</p>
+    <p>子孫セレクタの段落 2<br>br による改行</p>
+    <ul>
+      <li>リスト項目 いち</li>
+      <li>リスト項目 に &amp; エンティティ</li>
+    </ul>
+  </div>
+  <p><a href="https://example.com/">絶対リンク（example.com）</a></p>
+</body>
+</html>

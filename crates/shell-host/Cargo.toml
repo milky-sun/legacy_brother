@@ -6,4 +6,10 @@ license.workspace = true
 
 [dependencies]
 engine = { path = "../engine" }
+hal = { version = "0.1.0", path = "../hal" }
 hal-host = { path = "../hal-host" }
+softbuffer = "0.4.8"
+winit = "0.30.13"
+
+[dev-dependencies]
+png = "0.18.1"
