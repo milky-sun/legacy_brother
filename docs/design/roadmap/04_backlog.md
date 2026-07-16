@@ -8,6 +8,8 @@
 | ビューポート単位描画 | 全ページ RGBA から脱却し、スクロール時に必要域だけ再描画 | architecture/01 §描画 |
 | 画像表示 | `<img>`＋png/jpeg デコード（vetted crate 委譲） | architecture/01 §描画 |
 | CSS 拡張 | セレクタ・プロパティの追加（`position`・flex の一部等） | architecture/01 §CSS |
+| style 属性 | インラインスタイル（`style="…"`）の解釈 | architecture/01 §CSS |
+| ページ内リンク | fragment（`#anchor`）へのスクロール | architecture/01 §URL 解決 |
 | 禁則処理 | 行頭句読点回避等の日本語組版 | architecture/01 §レイアウト |
 | テーブルレイアウト | レガシーサイトの主構造。`<table>` の格子レイアウト | architecture/01 §レイアウト |
 | フォーム部品オーバーレイ | input/button/select を動画と同型の「プラットフォームオーバーレイ矩形」で借用 | architecture/01 §描画・02 §trait 契約 |

@@ -1,4 +1,4 @@
-# HAL 契約 — OS 依存の境界 [2026-7-16-hal-boundary]
+# HAL 契約 — OS 依存の境界 [2026-7-16-index]
 
 > 状態: 設3=実0 設計確定 · 最終更新: 2026-07-16 · SoT: このdoc
 > **核心**: エンジンが借りる OS 機能を trait に**列挙**し（＝「厳選 syscall」の実体）、実装をプラットフォームごとに差し替える。エンジンは trait の向こうを一切知らない。
@@ -8,16 +8,16 @@
 
 OS 依存は 2 種類あり、混ぜない:
 
-- **engine-facing HAL（crates/hal の trait）**: エンジンがページを作るために借りる機能。**Net / Storage / Clock / FontProvider** の 4 つ（＋将来 VideoSurface のスロット）。
-- **shell プラットフォーム層**: ウィンドウ生成・RGBA の blit・入力イベント配送。これは trait にしない——エンジンは画面を知らず RGBA を**返すだけ**であり、blit と入力はプラットフォームごとの shell 実装（ホスト=winit+softbuffer、Android=Java の SurfaceView）がそれぞれの流儀で行う。
+- **HAL trait（crates/hal）**: エンジンと shell が**共有する** OS 機能の境界。**Net / Storage / Clock / FontProvider** の 4 つ（＋将来 VideoSurface のスロット）。呼び手は分かれる——**エンジンが借りるのは Net と FontProvider**（ページを作る計算に必要な入力）、**Storage と Clock の呼び手は shell**（ブックマーク・履歴の永続化とタイムスタンプ）。
+- **shell プラットフォーム層**: ウィンドウ生成・ピクセルの blit・入力イベント配送。これは trait にしない——エンジンは画面を知らずピクセルバッファを**返すだけ**であり、blit と入力はプラットフォームごとの shell 実装（ホスト=winit+softbuffer、Android=Java の SurfaceView）がそれぞれの流儀で行う。エンジン出力は RGBA が正準で、表示先形式（softbuffer は 0RGB の u32）への変換は blit 時に shell が行う。
 
-この区別により「HAL trait を増やさない圧力」が働く。trait に載るのは**エンジンの計算に必要な入力**だけ。
+この区別により「HAL trait を増やさない圧力」が働く。trait に載るのは **OS からしか得られない機能**だけ。
 
 ## 2. trait 契約 [2026-7-16-hal-boundary]
 
 | trait | 契約 | 用途 |
 |---|---|---|
-| `Net` | `fetch(url) -> Result<Response>`。Response ＝ 本文バイト列＋**最終 URL**（リダイレクト後）＋Content-Type | ページ・CSS の取得。最終 URL は相対リンク解決の基底に必須 |
+| `Net` | `fetch(url) -> Result<Response>`。Response ＝ 本文バイト列＋**最終 URL**（リダイレクト後）＋Content-Type。Error 型は DNS/接続/TLS/timeout を区別する | ページ・外部 CSS の取得。最終 URL は相対リンク解決の基底に必須 |
 | `Storage` | key-value の `get(key) -> Option<Bytes>` / `put(key, bytes)` | ブックマーク・履歴の永続化（値は shell が JSON 化） |
 | `Clock` | `unix_millis() -> u64` | 履歴のタイムスタンプ |
 | `FontProvider` | `sans_font() -> &[u8]`（TTF/OTF バイト列） | テキスト描画。**CJK グリフを含むことが契約**（[`01 §テキストとフォント`](01_engine_pipeline.md)） |
@@ -27,20 +27,19 @@ OS 依存は 2 種類あり、混ぜない:
 
 ## 3. ホスト実装 hal-host [2026-7-16-hal-boundary]
 
-- **Net**: `ureq`+`rustls`（純 Rust TLS）。http/https のリダイレクト・gzip は ureq に委譲。`file://` はこの層で `std::fs` に振り分ける（ローカル HTML のテスト経路）。timeout 等の稼働に効く値は定数で明示宣言。
+- **Net**: `ureq` 3.x＋`rustls`（メジャーバージョンを pin）。http/https のリダイレクト・gzip は ureq に委譲。`file://` はこの層で `std::fs` に振り分ける（ローカル HTML のテスト経路）。timeout 等の稼働に効く値は定数で明示宣言。
 - **Storage**: `std::fs` の JSON ファイル（プロファイルディレクトリ配下）。
 - **Clock**: `std::time::SystemTime`。
 - **FontProvider**: CJK グリフを含むフォント（Noto Sans CJK JP 等）を同梱またはシステムから読込。
 
-## 4. Android 実装（予約） [2026-7-16-android-port]
+## 4. Android 実装（予約スロット） [2026-7-16-android-port]
 
-🔗依存: android-port（詳細設計は roadmap で育成中。確定時に本節へ吸収）
+🔗依存: android-port（SoT は roadmap 側）
 
-JNI 経由で Java 層に委譲するのは Storage（アプリ内部ストレージ）・入力・（将来）動画。**Net の TLS は system TLS でなく rustls＋CA ストア（webpki-roots）を同梱する**——Android 7.1.1 以前は ISRG Root X1 を信頼ストアに持たず Let's Encrypt 系サイトの検証が全滅し、4.x は TLS 1.2 が既定無効のため、OS の暗号スタックに依存すると現代 Web に届かない（rustls は 0.23 で no_std 対応済み）。FontProvider は**システムフォント読込**（`/system/fonts/` の CJK フォールバック）を第一候補とし、asset 同梱は fallback。方式決定の経緯（C/NDK 却下）は [`却下案`](../却下案.md)、設計の現在地は [`roadmap/02_android_port.md`](../roadmap/02_android_port.md)。
+本節は予約スロットに徹する（未 ratify の設計を契約 doc に焼き込まない——[`DEVELOPMENT §2.1`](../DEVELOPMENT.md)）。方式の決定事項（Java+JNI・rustls＋CA ストア同梱・システムフォント読込第一候補）と未設計項目の**正準は [`roadmap/02_android_port.md`](../roadmap/02_android_port.md)**。設計確定・実装・検証を経た時点で、昇格チェックリストに従い本節へ吸収する。
 
 ## 参考文献
 
-- rustls（純 Rust TLS。0.23 で no_std 対応）: <https://github.com/rustls/rustls/releases/tag/v/0.23.0>
-- Let's Encrypt 証明書の互換性（Android 7.1.1 以前は ISRG Root X1 不在）: <https://letsencrypt.org/docs/certificate-compatibility/>
+- rustls（TLS 実装は Rust・暗号 provider は要選定）: <https://github.com/rustls/rustls>
 - ureq（軽量 HTTP クライアント・rustls 対応）: <https://github.com/algesten/ureq>
 - softbuffer（CPU フレームバッファの窓表示）: <https://github.com/rust-windowing/softbuffer>

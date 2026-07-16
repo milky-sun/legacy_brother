@@ -10,6 +10,8 @@ SeaMonkey のような「簡易だが実用的な」ブラウザを、レンダ�
 
 最終ターゲットは **Android 4.x（API 14〜19）**。ここに決定的な制約がある: **Rust std の最小 Android API は 21**（Rust 1.68 の NDK r25 移行以降。文末の参考文献）。つまり std 前提のコードは Android 4 に載らない。そこで「使えるシステムコールを厳選する」という要求を「**エンジンを OS 非依存（no_std）にし、OS 依存を HAL に列挙して閉じ込める**」と読み替える。no_std のコードは std の API 制約と無関係に、最小の下回りさえ与えれば古い Android でも動く。
 
+狙いは**レガシー OS のサポート**（Android 4 世代の機体を現役の閲覧端末にする）であって、閲覧対象を古いサイトに限る意図ではない——**モダンサイトも対象に含む**。ゆえに HTTPS（現行 TLS・現行 CA）・外部 CSS・文字参照といった「現代 Web の当たり前」は MVP から契約に含める（[`01`](01_engine_pipeline.md)・[`roadmap/02`](../roadmap/02_android_port.md)）。
+
 ## 2. 三層構造 [2026-7-16-index]
 
 ```mermaid
@@ -49,11 +51,11 @@ flowchart TD
 | `paint` | no_std+alloc | layout tree → ディスプレイリスト → RGBA |
 | `urlmin` | no_std+alloc | 最小 URL 型・相対→絶対解決 |
 | `hal` | no_std | プラットフォーム trait 定義のみ |
-| `engine` | no_std+alloc | パイプライン統合。URL+Hal → RGBA+リンク領域 |
+| `engine` | no_std+alloc | パイプライン統合。二段 API: load（URL+Hal→Document）と render（Document+幅→Frame） |
 | `hal-host` | std | ホスト HAL 実装（通信・fs・フォント供給） |
 | `shell-host` | std, bin | ウィンドウ・イベントループ・ナビゲーション |
 
-ワークスペースは `crates/` 直下に flat に置く。core 群（no_std の 9 クレート）は `hal` trait 以外の下位依存を持たない。
+ワークスペースは `crates/` 直下に flat に置く。core 群（no_std の 9 クレート）は **OS 依存を持たない**。外部クレートへの依存は §4 の委譲表にある no_std クレート（fontdue 等）に限り、core 群内部の依存はパイプライン順の一方向（html→dom、engine→全段など）。fontdue に依存するのは layout（テキスト計測）と paint（ラスタライズ）で、計測インタフェースは両者で共有する。
 
 ## 4. 自作と委譲の線引き [2026-7-16-index]
 
@@ -61,7 +63,7 @@ flowchart TD
 
 | 領域 | 委譲先 | 理由 |
 |---|---|---|
-| TLS | `rustls`（ホスト・Android とも同梱） | 暗号の自作は禁じ手（[`却下案`](../却下案.md)）。旧 Android の system TLS は現代 Web に非対応のため、CA ストアごと同梱して OS から独立（[`roadmap/02`](../roadmap/02_android_port.md)） |
+| TLS | `rustls`（ホスト・Android とも同梱） | 暗号の自作は禁じ手（[`却下案`](../却下案.md)）。旧 Android の system TLS は現代 Web に非対応のため、CA ストアごと同梱して OS から独立。TLS 実装は Rust だが暗号 provider（aws-lc-rs/ring）は C/asm を含み、Android 向け選定は未決（[`roadmap/02`](../roadmap/02_android_port.md)） |
 | HTTP 実務（redirect/gzip） | `ureq` 等（hal-host 内・std 側） | エンジンの学習価値と無関係な実務 |
 | フォントラスタライズ | `fontdue`（純 Rust・no_std+alloc） | グリフ描画は巨大。学習焦点はレイアウト |
 | 画像デコード | `png` 等（後続） | 同上 |
@@ -72,7 +74,7 @@ flowchart TD
 
 🔗依存: android-port（Android 側の詳細設計は roadmap で育成中）
 
-**host-first**: 開発・テスト・検証はすべて macOS ホストで行う（hal-host + shell-host）。Android 4 移植は後続マイルストーンで、（1）`hal-android`（JNI cdylib）と（2）Java の shell アプリを追加実装する。エンジン層・HAL trait は無改変で載る想定——これが成立することが鉄律（移植性最上位）の検証そのものである。Android 側で system TLS・ストレージ・`SurfaceView` blit・入力転送・asset フォントを借りる。詳細は [`roadmap/02_android_port.md`](../roadmap/02_android_port.md)。
+**host-first**: 開発・テスト・検証はすべて macOS ホストで行う（hal-host + shell-host）。Android 4 移植は後続マイルストーンで、（1）`hal-android`（JNI cdylib）と（2）Java の shell アプリを追加実装する。エンジン層・HAL trait は無改変で載る想定——これが成立することが鉄律（移植性最上位）の検証そのものである。Android 側では rustls＋CA ストアを同梱し、ストレージ・`SurfaceView` blit・入力転送をプラットフォームから借り、フォントはシステムフォント読込（asset 同梱は fallback）とする。詳細は [`roadmap/02_android_port.md`](../roadmap/02_android_port.md)。
 
 ## 参考文献
 

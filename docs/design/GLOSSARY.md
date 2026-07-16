@@ -16,9 +16,9 @@ closure＝「独立して収束させたい設計のまとまり」。名は意�
 | `url-resolution` | [`architecture/01 §URL 解決`](architecture/01_engine_pipeline.md)・crates/urlmin | no_std の最小 URL 型・相対→絶対解決 |
 | `cjk-text` | [`architecture/01 §テキストとフォント`](architecture/01_engine_pipeline.md) | 日本語一級市民（HAL フォント注入・CJK 文字単位折り返し） |
 | `nav-shell` | [`roadmap/01`](roadmap/01_mvp.md)・crates/shell-host | ウィンドウ・ナビゲーション・ブックマーク/履歴・スクロール |
-| `android-port` | [`roadmap/02`](roadmap/02_android_port.md) | Android 4 移植（Java+JNI・system TLS/Surface） |
+| `android-port` | [`roadmap/02`](roadmap/02_android_port.md) | Android 4 移植（Java+JNI・rustls 同梱・Surface） |
 | `video-overlay` | [`roadmap/03`](roadmap/03_video.md) | 動画のプラットフォームサーフェス合成 |
-| `doc-system` | [`DEVELOPMENT.md`](DEVELOPMENT.md) | 文書体系そのもの（kagemusha 移植） |
+| `doc-system` | [`DEVELOPMENT.md`](DEVELOPMENT.md) | 文書体系そのもの（kagemusha 移植）。本体 doc はタグ運用対象外のため設計日タグには現れない |
 | `index` | —（closure でない） | 複数 closure を束ねる親見出し・概説 |
 
 **新設時**: closure を作ったら本表に 1 行追記（名・出自・一言）。廃止/統合時も本表を更新。
@@ -43,4 +43,6 @@ closure＝「独立して収束させたい設計のまとまり」。名は意�
 | **整形コンテキスト** | レイアウトモード | ブロック整形・インライン整形（CSS の formatting context） |
 | **折り返し** | 改行処理 | line breaking。Latin=単語単位・CJK=文字単位 |
 | **豆腐** | — | グリフ欠落の白四角。CJK フォント欠落の検知語 |
-| **リンク領域** | ヒットボックス等の揺れ | engine が RGBA と共に返す `<a>` のクリック判定矩形リスト |
+| **リンク領域** | ヒットボックス等の揺れ | engine が RGBA と共に返す `<a>` のクリック判定矩形リスト（ページ座標） |
+| **Document** | ページオブジェクト等の揺れ | `load` の出力（最終 URL・タイトル・DOM・スタイル入力を保持） |
+| **Frame** | 描画結果等の揺れ | `render` の出力（RGBA・描画高さ・リンク領域・truncated フラグ） |
