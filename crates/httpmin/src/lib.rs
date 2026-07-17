@@ -150,13 +150,13 @@ pub fn fetch(connector: &mut dyn Connector, url: &str) -> Result<FetchResponse, 
 }
 
 /// URL の各部が wire（request 行・Host 行）に直書きして安全か。
-/// 制御バイト（0x20 未満・0x7f）を含むなら拒否。host は空白も拒否。
+/// 制御バイト（0x20 以下・0x7f）を含むなら拒否——素の空白も request 行を壊すため
+/// 弾く（正当な URL は %20。非 ASCII UTF-8 と percent-encoding は通す）。
 fn wire_safe(url: &Url) -> bool {
-    let no_ctl = |s: &str| s.bytes().all(|b| b >= 0x20 && b != 0x7f);
-    no_ctl(&url.path)
-        && url.query.as_deref().map(no_ctl).unwrap_or(true)
-        && no_ctl(&url.host)
-        && !url.host.contains(' ')
+    let ok = |s: &str| s.bytes().all(|b| b > 0x20 && b != 0x7f);
+    ok(&url.path)
+        && url.query.as_deref().map(ok).unwrap_or(true)
+        && ok(&url.host)
         && !url.host.is_empty()
 }
 

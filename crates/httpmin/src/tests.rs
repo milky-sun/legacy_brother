@@ -382,6 +382,7 @@ fn crlf_in_url_is_rejected_before_connect() {
         "http://example.com/a\r\nX-Inject: 1",
         "http://example.com/a?q=1\r\nHost: evil",
         "http://example.com/a\u{7f}b",
+        "http://example.com/a b", // 素の空白も request 行を壊すため拒否
     ] {
         let mut c = MockConnector::new(vec![]);
         assert_eq!(fetch(&mut c, url), Err(FetchError::Io), "{url:?}");
@@ -390,15 +391,13 @@ fn crlf_in_url_is_rejected_before_connect() {
 }
 
 #[test]
-fn crlf_in_redirect_location_is_rejected() {
+fn percent_encoded_location_passes_wire_safe() {
+    // percent-encoding はデコードしないので wire 安全＝誤拒否しないこと（非誤拒否の確認）。
+    // redirect は wire_safe を通過して 2 本目の connect まで進む（応答が無いので Connect）
     let mut c = MockConnector::new(vec![resp(
-        "HTTP/1.1 302 Found\r\nLocation: /x%0d%0aX: 1\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 302 Found\r\nLocation: /x%0d%0a-inject\r\nContent-Length: 0\r\n\r\n",
     )]);
-    // percent-encoding は素通し（デコードしないので wire 安全）——これは成功してよい。
-    // 生の制御文字が Location に入るケースはヘッダ parse 段で落ちるため、
-    // resolve 後の URL に混入し得る経路（query 内の生 TAB 等）を直接確認する。
     let r = fetch(&mut c, "http://example.com/");
-    // 302 の Location は解決可能だが応答が尽きるので Connect エラー（2 本目が無い）
     assert_eq!(r, Err(FetchError::Connect));
 }
 
