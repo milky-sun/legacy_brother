@@ -1,0 +1,269 @@
+//! fetchmin — HTTP 状態層（Cookie jar・HTTP キャッシュ・合成 fetch）。
+//!
+//! 契約の正準は docs/design/roadmap/06_http_state.md。
+//! httpmin が「ワイヤ実務（1 回の GET）」、fetchmin は「fetch を跨ぐ状態と合成」。
+//! OS を知らない: 永続化は [`StateStore`] 注入・時刻は unix 秒引数。
+
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+
+pub mod cache;
+pub mod cookie;
+
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use httpmin::{Connector, FetchError, FetchOptions, FetchResponse};
+
+pub use cache::{CacheEntry, CACHE_INDEX_KEY, MAX_CACHE_ENTRY_BYTES, MAX_CACHE_TOTAL_BYTES};
+pub use cookie::Jar;
+
+/// Cookie jar blob の保存キー
+pub const COOKIES_KEY: &str = "cookies";
+
+/// 永続化の注入面（hal 実装が hal::Storage を adapter する——roadmap/06 §4）
+pub trait StateStore {
+    fn get(&self, key: &str) -> Option<Vec<u8>>;
+    fn put(&mut self, key: &str, value: &[u8]);
+    fn remove(&mut self, key: &str);
+}
+
+/// fetch のモード（ForceRevalidate＝リロード。寿命管理は shell 責務——roadmap/06 §7）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Normal,
+    ForceRevalidate,
+}
+
+/// キャッシュ・Cookie 込みの GET（roadmap/06 §7 lookup と検証）。
+///
+/// - fresh → ネットに出ずヒット
+/// - stale/no-cache/ForceRevalidate → 検証子があれば条件付き GET・304 でマージ
+/// - redirect を経た応答（final≠request）はキャッシュせず、既存エントリを削除
+/// - ネットエラー時に stale は返さない（キャッシュは結果を変えない——§7）
+pub fn fetch(
+    store: &mut dyn StateStore,
+    jar: &mut Jar,
+    connector: &mut dyn Connector,
+    now_unix: u64,
+    url: &str,
+    mode: Mode,
+) -> Result<FetchResponse, FetchError> {
+    jar.set_now(now_unix);
+    let keyed = cache::cache_key(url);
+    let mut index = load_index(store);
+    let mut index_dirty = false;
+
+    // lookup（hash 衝突は URL 照合で miss 扱い→上書きされる）
+    let mut entry: Option<CacheEntry> = None;
+    if let Some((key, norm)) = &keyed {
+        entry = store
+            .get(key)
+            .and_then(|b| CacheEntry::decode(&b))
+            .filter(|e| &e.url == norm);
+    }
+
+    // fresh ヒット（Normal のみ。no_cache エントリは is_fresh が false）
+    if mode == Mode::Normal {
+        if let (Some((key, _)), Some(e)) = (&keyed, &entry) {
+            if e.is_fresh(now_unix) {
+                touch_index(&mut index, key, e.body.len() as u64, now_unix);
+                store.put(CACHE_INDEX_KEY, &cache::encode_index(&index));
+                return Ok(entry_to_response(e));
+            }
+        }
+    }
+
+    // 条件付き GET の検証子（ETag 優先——roadmap/06 §7）
+    let mut cond: Vec<(String, String)> = Vec::new();
+    if let Some(e) = &entry {
+        if let Some(etag) = &e.etag {
+            cond.push((String::from("If-None-Match"), etag.clone()));
+        } else if let Some(lm) = &e.last_modified {
+            cond.push((String::from("If-Modified-Since"), lm.clone()));
+        }
+    }
+    let cond_refs: Vec<(&str, &str)> = cond
+        .iter()
+        .map(|(n, v)| (n.as_str(), v.as_str()))
+        .collect();
+
+    let res = httpmin::fetch_with(
+        connector,
+        url,
+        FetchOptions {
+            jar: Some(jar),
+            first_hop_headers: &cond_refs,
+        },
+    )?;
+    // ネットエラーは上で Err のまま返る（stale-if-error はしない）
+
+    // 304 → 保存 body を使い、メタを 304 の値で更新（roadmap/06 §7）
+    if res.status == 304 {
+        if let (Some((key, _)), Some(mut e)) = (&keyed, entry.take()) {
+            e.stored_at = now_unix;
+            e.initial_age = header_u64(&res, "age");
+            if let Some(cc_v) = res.header("cache-control") {
+                let cc = cache::parse_cache_control(cc_v);
+                e.no_cache = cc.no_cache;
+                e.must_revalidate = cc.must_revalidate;
+            }
+            if res.header("cache-control").is_some() || res.header("expires").is_some() {
+                let cc = cache::parse_cache_control(res.header("cache-control").unwrap_or(""));
+                e.lifetime = cache::freshness_lifetime(
+                    &cc,
+                    res.header("date"),
+                    res.header("expires"),
+                    e.last_modified.as_deref(),
+                    has_query(&e.url),
+                    now_unix,
+                );
+            }
+            if let Some(etag) = res.header("etag") {
+                e.etag = Some(String::from(etag));
+            }
+            if let Some(lm) = res.header("last-modified") {
+                e.last_modified = Some(String::from(lm));
+            }
+            store.put(key, &e.encode());
+            touch_index(&mut index, key, e.body.len() as u64, now_unix);
+            store.put(CACHE_INDEX_KEY, &cache::encode_index(&index));
+            persist_jar(store, jar);
+            return Ok(entry_to_response(&e));
+        }
+        // エントリ無しの 304（条件を送っていない＝サーバ不正）→ そのまま返す
+        persist_jar(store, jar);
+        return Ok(res);
+    }
+
+    // 通常応答: 保存判定（roadmap/06 §7 保存条件）
+    if let Some((key, norm)) = &keyed {
+        let final_norm = cache::normalize_url(&res.final_url);
+        if final_norm.as_deref() != Some(norm.as_str()) {
+            // redirect を経た→保存しない・既存エントリは無効化
+            if drop_index(&mut index, key) {
+                store.remove(key);
+                index_dirty = true;
+            }
+        } else {
+            let cc = cache::parse_cache_control(res.header("cache-control").unwrap_or(""));
+            let storable = res.status == 200
+                && !cc.no_store
+                && cache::vary_allows_store(res.header("vary"))
+                && res.body.len() <= MAX_CACHE_ENTRY_BYTES;
+            let mut stored = false;
+            if storable {
+                let lifetime = cache::freshness_lifetime(
+                    &cc,
+                    res.header("date"),
+                    res.header("expires"),
+                    res.header("last-modified"),
+                    has_query(norm),
+                    now_unix,
+                );
+                let e = CacheEntry {
+                    url: norm.clone(),
+                    stored_at: now_unix,
+                    initial_age: header_u64(&res, "age"),
+                    lifetime,
+                    no_cache: cc.no_cache,
+                    must_revalidate: cc.must_revalidate,
+                    content_type: res.header("content-type").map(String::from),
+                    etag: res.header("etag").map(String::from),
+                    last_modified: res.header("last-modified").map(String::from),
+                    body: res.body.clone(),
+                };
+                // 再利用手段が無いエントリ（lifetime 0・検証子なし・no-cache でもない）
+                // は保存しない——次回も素の GET になるだけでディスクの無駄
+                if e.lifetime > 0 || e.no_cache || e.has_validators() {
+                    store.put(key, &e.encode());
+                    touch_index(&mut index, key, e.body.len() as u64, now_unix);
+                    for victim in cache::evict_lru(&mut index, MAX_CACHE_TOTAL_BYTES) {
+                        store.remove(&victim);
+                    }
+                    index_dirty = true;
+                    stored = true;
+                }
+            }
+            if !stored && drop_index(&mut index, key) {
+                // 差し替え不可（no-store・4xx 等）なら旧エントリを消す（stale 残置しない）
+                store.remove(key);
+                index_dirty = true;
+            }
+        }
+    }
+    if index_dirty {
+        store.put(CACHE_INDEX_KEY, &cache::encode_index(&index));
+    }
+    persist_jar(store, jar);
+    Ok(res)
+}
+
+/// 起動時の jar 復元（blob 破損は空 jar——roadmap/06 §5）
+pub fn load_jar(store: &dyn StateStore, now_unix: u64) -> Jar {
+    match store.get(COOKIES_KEY) {
+        Some(blob) => Jar::deserialize(&blob, now_unix),
+        None => Jar::new(),
+    }
+}
+
+fn persist_jar(store: &mut dyn StateStore, jar: &mut Jar) {
+    if jar.is_dirty() {
+        store.put(COOKIES_KEY, &jar.serialize());
+        jar.clear_dirty();
+    }
+}
+
+fn load_index(store: &dyn StateStore) -> Vec<cache::IndexEntry> {
+    store
+        .get(CACHE_INDEX_KEY)
+        .map(|b| cache::decode_index(&b))
+        .unwrap_or_default()
+}
+
+fn touch_index(index: &mut Vec<cache::IndexEntry>, key: &str, size: u64, now: u64) {
+    match index.iter_mut().find(|e| e.key == key) {
+        Some(e) => {
+            e.size = size;
+            e.last_access = now;
+        }
+        None => index.push(cache::IndexEntry {
+            key: key.to_string(),
+            size,
+            last_access: now,
+        }),
+    }
+}
+
+fn drop_index(index: &mut Vec<cache::IndexEntry>, key: &str) -> bool {
+    let before = index.len();
+    index.retain(|e| e.key != key);
+    index.len() != before
+}
+
+fn entry_to_response(e: &CacheEntry) -> FetchResponse {
+    let mut headers: Vec<(String, String)> = Vec::new();
+    if let Some(ct) = &e.content_type {
+        headers.push((String::from("Content-Type"), ct.clone()));
+    }
+    FetchResponse {
+        status: 200,
+        headers,
+        body: e.body.clone(),
+        final_url: e.url.clone(),
+    }
+}
+
+fn header_u64(res: &FetchResponse, name: &str) -> u64 {
+    res.header(name)
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+fn has_query(url: &str) -> bool {
+    urlmin::Url::parse(url).is_some_and(|u| u.query.is_some())
+}
+
+#[cfg(test)]
+mod tests;

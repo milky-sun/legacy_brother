@@ -1,0 +1,605 @@
+//! fetchmin 単体テスト（roadmap/06 §10-1 の列挙を網羅）。
+
+use super::*;
+use crate::cache::*;
+use crate::cookie::*;
+use httpmin::{Stream, StreamError};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+use urlmin::Url;
+
+const NOW: u64 = 1_700_000_000;
+
+fn url(s: &str) -> Url {
+    Url::parse(s).unwrap()
+}
+
+fn jar_at(now: u64) -> Jar {
+    let mut j = Jar::new();
+    j.set_now(now);
+    j
+}
+
+// ==== cookie: parse・受理規則 ====
+
+#[test]
+fn cookie_basic_attributes() {
+    let mut j = jar_at(NOW);
+    j.store_from(
+        &url("https://www.example.com/a/b"),
+        "sid=abc; Max-Age=100; Path=/a; Secure; HttpOnly; SameSite=Lax",
+    );
+    assert_eq!(j.len(), 1);
+    let h = j.header_for(&url("https://www.example.com/a/x")).unwrap();
+    assert_eq!(h, "sid=abc");
+    // host_only: サブドメイン違いには送らない
+    assert!(j.header_for(&url("https://sub.www.example.com/a/")).is_none());
+    // Secure: http には送らない
+    assert!(j.header_for(&url("http://www.example.com/a/")).is_none());
+    // Path: /a の外には送らない
+    assert!(j.header_for(&url("https://www.example.com/b")).is_none());
+}
+
+#[test]
+fn cookie_domain_attribute_subdomain() {
+    let mut j = jar_at(NOW);
+    j.store_from(
+        &url("https://www.example.com/"),
+        "t=1; Domain=example.com; Max-Age=100",
+    );
+    // Domain 属性つき→サブドメインにも送る（先頭ドットは剥がす仕様）
+    assert!(j.header_for(&url("https://sub.example.com/")).is_some());
+    assert!(j.header_for(&url("https://example.com/")).is_some());
+    // 無関係ホストには送らない（サフィックス偽装 notexample.com も拒否）
+    assert!(j.header_for(&url("https://notexample.com/")).is_none());
+}
+
+#[test]
+fn cookie_rejections() {
+    let mut j = jar_at(NOW);
+    // 受信ホストと domain-match しない Domain は Cookie ごと拒否
+    j.store_from(&url("https://a.example.com/"), "x=1; Domain=other.com");
+    // TLD 直指定
+    j.store_from(&url("https://a.example.com/"), "x=1; Domain=com");
+    // IP ホストは完全一致のみ（部分一致拒否）
+    j.store_from(&url("http://192.168.0.1/"), "x=1; Domain=168.0.1");
+    // Secure 属性を平文経由で
+    j.store_from(&url("http://a.example.com/"), "x=1; Secure");
+    // name 空
+    j.store_from(&url("https://a.example.com/"), "=1");
+    // 制御文字
+    j.store_from(&url("https://a.example.com/"), "x=a\u{1}b");
+    assert!(j.is_empty());
+    // IP ホストの完全一致は受理
+    j.store_from(&url("http://192.168.0.1/"), "x=1; Domain=192.168.0.1");
+    assert_eq!(j.len(), 1);
+}
+
+#[test]
+fn cookie_oversized_rejected() {
+    let mut j = jar_at(NOW);
+    let big = "v".repeat(MAX_COOKIE_BYTES);
+    j.store_from(&url("https://e.com/"), &format!("n={big}"));
+    assert!(j.is_empty());
+}
+
+#[test]
+fn cookie_max_age_overrides_expires_and_deletes() {
+    let mut j = jar_at(NOW);
+    j.store_from(
+        &url("https://e.com/"),
+        "a=1; Expires=Sun, 06 Nov 1994 08:49:37 GMT; Max-Age=100",
+    );
+    assert_eq!(j.len(), 1, "Max-Age 優先で未失効");
+    // Max-Age=0 は削除指示
+    j.store_from(&url("https://e.com/"), "a=1; Max-Age=0");
+    assert!(j.is_empty());
+}
+
+#[test]
+fn cookie_session_vs_persistent_serialization() {
+    let mut j = jar_at(NOW);
+    j.store_from(&url("https://e.com/"), "sess=1");
+    j.store_from(&url("https://e.com/"), "persist=2; Max-Age=1000");
+    // escape 対象（%）を含む値。TAB/改行は受理規則（制御文字拒否）で jar に入らない
+    j.store_from(&url("https://e.com/"), "quirky=a%b; Max-Age=1000");
+    let blob = j.serialize();
+    let j2 = Jar::deserialize(&blob, NOW);
+    // session cookie は永続化されない
+    assert_eq!(j2.len(), 2);
+    let mut j2 = j2;
+    j2.set_now(NOW);
+    let h = j2.header_for(&url("https://e.com/")).unwrap();
+    assert!(h.contains("persist=2"));
+    assert!(h.contains("quirky=a%b"));
+    assert!(!h.contains("sess"));
+}
+
+#[test]
+fn cookie_deserialize_tolerates_corruption() {
+    let good = {
+        let mut j = jar_at(NOW);
+        j.store_from(&url("https://e.com/"), "a=1; Max-Age=1000");
+        String::from_utf8(j.serialize()).unwrap()
+    };
+    let blob = format!("{good}broken line\nx\ty\tz\n");
+    let j = Jar::deserialize(blob.as_bytes(), NOW);
+    assert_eq!(j.len(), 1, "破損行は捨てて正常行は生かす");
+    // バージョン不一致は空
+    assert!(Jar::deserialize(b"v9\nanything", NOW).is_empty());
+    // 非 UTF-8 は空
+    assert!(Jar::deserialize(&[0xff, 0xfe], NOW).is_empty());
+}
+
+#[test]
+fn cookie_send_order_path_then_created() {
+    let mut j = jar_at(NOW);
+    j.store_from(&url("https://e.com/a/b/"), "later=1; Path=/; Max-Age=100");
+    let mut j2 = jar_at(NOW + 1);
+    // created の昇順を試すため同 jar に時刻を進めて追加
+    j.set_now(NOW + 1);
+    j.store_from(&url("https://e.com/a/b/"), "deep=2; Path=/a/b; Max-Age=100");
+    j.store_from(&url("https://e.com/a/b/"), "mid=3; Path=/a; Max-Age=100");
+    let h = j.header_for(&url("https://e.com/a/b/c")).unwrap();
+    // path 長降順 → deep, mid, later（later が最古だが path 最短）
+    assert_eq!(h, "deep=2; mid=3; later=1");
+    let _ = &mut j2;
+}
+
+#[test]
+fn cookie_limits_per_domain_and_total_lru() {
+    let mut j = jar_at(NOW);
+    // per-domain: 51 個入れると LRU（最古 last_access）が消える
+    for i in 0..=MAX_COOKIES_PER_DOMAIN {
+        j.set_now(NOW + i as u64);
+        j.store_from(&url("https://d.com/"), &format!("c{i}=v; Max-Age=9999"));
+    }
+    assert_eq!(j.len(), MAX_COOKIES_PER_DOMAIN);
+    j.set_now(NOW + 1000);
+    let h = j.header_for(&url("https://d.com/")).unwrap();
+    assert!(!h.contains("c0="), "最古の c0 が evict される");
+    assert!(h.contains("c1="));
+
+    // total: ドメインを散らして 600 超え
+    let mut j = jar_at(NOW);
+    for i in 0..MAX_COOKIES_TOTAL + 10 {
+        j.set_now(NOW + i as u64);
+        j.store_from(
+            &url(&format!("https://site{i}.com/")),
+            &format!("t=v; Max-Age=9999"),
+        );
+    }
+    assert_eq!(j.len(), MAX_COOKIES_TOTAL);
+}
+
+#[test]
+fn cookie_expired_purged_on_store() {
+    let mut j = jar_at(NOW);
+    j.store_from(&url("https://e.com/"), "a=1; Max-Age=10");
+    j.set_now(NOW + 100); // a は失効済み
+    j.store_from(&url("https://e.com/"), "b=2; Max-Age=100");
+    assert_eq!(j.len(), 1);
+    assert!(j.header_for(&url("https://e.com/")).unwrap().starts_with("b="));
+}
+
+// ==== cookie: 日付 parse ====
+
+#[test]
+fn cookie_date_three_formats() {
+    // IMF-fixdate / rfc850 / asctime が同一時刻に解ける
+    let expect = parse_cookie_date("Sun, 06 Nov 1994 08:49:37 GMT").unwrap();
+    assert_eq!(expect, 784_111_777);
+    assert_eq!(
+        parse_cookie_date("Sunday, 06-Nov-94 08:49:37 GMT"),
+        Some(expect)
+    );
+    assert_eq!(parse_cookie_date("Sun Nov  6 08:49:37 1994"), Some(expect));
+}
+
+#[test]
+fn cookie_date_two_digit_years_and_invalid() {
+    // 2 桁年: 70-99→1900 台・00-69→2000 台
+    assert_eq!(
+        parse_cookie_date("01-Jan-70 00:00:00 GMT"),
+        Some(0),
+        "1970"
+    );
+    assert!(parse_cookie_date("01-Jan-69 00:00:00 GMT").unwrap() > 0); // 2069
+    assert_eq!(parse_cookie_date("garbage"), None);
+    assert_eq!(parse_cookie_date("32 Jan 2020 00:00:00"), None); // day 範囲外
+    assert_eq!(parse_cookie_date("01 Jan 1500 00:00:00"), None); // 1601 未満
+}
+
+// ==== cache: freshness・Vary・書式 ====
+
+#[test]
+fn cache_control_parse() {
+    let cc = parse_cache_control("max-age=60, no-cache, must-revalidate, private");
+    assert_eq!(cc.max_age, Some(60));
+    assert!(cc.no_cache && cc.must_revalidate && !cc.no_store);
+    let cc = parse_cache_control("No-Store, max-age=\"30\"");
+    assert!(cc.no_store);
+    assert_eq!(cc.max_age, Some(30));
+}
+
+#[test]
+fn cache_freshness_priority() {
+    let date = "Sun, 06 Nov 1994 08:49:37 GMT";
+    let date_unix = parse_http_date(date).unwrap();
+    // max-age 最優先
+    let cc = parse_cache_control("max-age=60");
+    assert_eq!(
+        freshness_lifetime(&cc, Some(date), Some("Sun, 06 Nov 1994 09:49:37 GMT"), None, false, NOW),
+        60
+    );
+    // Expires - Date
+    let none = CacheControl::default();
+    assert_eq!(
+        freshness_lifetime(&none, Some(date), Some("Sun, 06 Nov 1994 09:49:37 GMT"), None, false, NOW),
+        3600
+    );
+    // 不正 Expires は失効扱い（0）
+    assert_eq!(
+        freshness_lifetime(&none, Some(date), Some("bogus"), None, false, NOW),
+        0
+    );
+    // heuristic: (Date - LM) の 10%
+    let lm_unix = date_unix - 10_000;
+    let lm = "Sun, 06 Nov 1994 06:02:57 GMT"; // date - 10000s
+    assert_eq!(parse_http_date(lm), Some(lm_unix));
+    assert_eq!(freshness_lifetime(&none, Some(date), None, Some(lm), false, NOW), 1000);
+    // query 付きは heuristic 無効
+    assert_eq!(freshness_lifetime(&none, Some(date), None, Some(lm), true, NOW), 0);
+    // heuristic 上限 24h（LM が 14 年前 → 10% は 24h を大きく超える）
+    assert_eq!(
+        freshness_lifetime(&none, Some(date), None, Some("Thu, 06 Nov 1980 08:49:37 GMT"), false, NOW),
+        HEURISTIC_MAX_SECS
+    );
+    // epoch 前の日付は parse 不能 → heuristic 不成立で 0
+    assert_eq!(
+        freshness_lifetime(&none, Some(date), None, Some("Fri, 06 Nov 1964 08:49:37 GMT"), false, NOW),
+        0
+    );
+}
+
+#[test]
+fn cache_vary_rules() {
+    assert!(vary_allows_store(None));
+    assert!(vary_allows_store(Some("Accept-Encoding")));
+    assert!(vary_allows_store(Some(" accept-encoding ")));
+    assert!(!vary_allows_store(Some("Accept-Encoding, Cookie")));
+    assert!(!vary_allows_store(Some("*")));
+}
+
+#[test]
+fn cache_entry_roundtrip_with_binary_body() {
+    let e = CacheEntry {
+        url: String::from("https://e.com/"),
+        stored_at: NOW,
+        initial_age: 3,
+        lifetime: 60,
+        no_cache: false,
+        must_revalidate: true,
+        content_type: Some(String::from("text/html; charset=utf-8")),
+        etag: Some(String::from("W/\"abc\"")),
+        last_modified: None,
+        body: b"\n\nbinary\x00body\n\n".to_vec(), // body 内の空行が sep と衝突しない
+    };
+    let decoded = CacheEntry::decode(&e.encode()).unwrap();
+    assert_eq!(decoded, e);
+    // 破損 blob は None
+    assert_eq!(CacheEntry::decode(b"v1\nbroken"), None);
+    assert_eq!(CacheEntry::decode(b""), None);
+}
+
+#[test]
+fn cache_key_normalizes_default_port() {
+    let (k1, n1) = cache_key("http://e.com/a").unwrap();
+    let (k2, n2) = cache_key("http://e.com:80/a").unwrap();
+    assert_eq!(k1, k2);
+    assert_eq!(n1, n2);
+    let (k3, _) = cache_key("http://e.com:8080/a").unwrap();
+    assert_ne!(k1, k3, "非既定ポートは別キー");
+    assert!(cache_key("file:///x").is_none());
+    assert!(k1.starts_with("cache_"));
+}
+
+#[test]
+fn cache_index_roundtrip_and_evict() {
+    let mut idx = vec![
+        IndexEntry { key: String::from("cache_a"), size: 10, last_access: 5 },
+        IndexEntry { key: String::from("cache_b"), size: 10, last_access: 1 },
+        IndexEntry { key: String::from("cache_c"), size: 10, last_access: 3 },
+    ];
+    let decoded = decode_index(&encode_index(&idx));
+    assert_eq!(decoded, idx);
+    // 上限 15 → 合計 30 から LRU 順（b, c）で 2 件退避
+    let victims = evict_lru(&mut idx, 15);
+    assert_eq!(victims, vec![String::from("cache_b"), String::from("cache_c")]);
+    assert_eq!(idx.len(), 1);
+    // 破損は空から
+    assert!(decode_index(b"junk").is_empty());
+}
+
+// ==== 合成 fetch（モック Connector＋StateStore） ====
+
+struct MockStream {
+    input: Vec<u8>,
+    pos: usize,
+    written: Rc<RefCell<Vec<u8>>>,
+}
+
+impl Stream for MockStream {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, StreamError> {
+        if self.pos >= self.input.len() {
+            return Ok(0);
+        }
+        let n = (self.input.len() - self.pos).min(buf.len());
+        buf[..n].copy_from_slice(&self.input[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+    fn write_all(&mut self, data: &[u8]) -> Result<(), StreamError> {
+        self.written.borrow_mut().extend_from_slice(data);
+        Ok(())
+    }
+}
+
+struct MockConnector {
+    responses: VecDeque<Vec<u8>>,
+    requests: Vec<Rc<RefCell<Vec<u8>>>>,
+}
+
+impl MockConnector {
+    fn new(responses: Vec<&str>) -> Self {
+        MockConnector {
+            responses: responses.iter().map(|s| s.as_bytes().to_vec()).collect(),
+            requests: Vec::new(),
+        }
+    }
+    fn request_text(&self, i: usize) -> String {
+        String::from_utf8(self.requests[i].borrow().clone()).unwrap()
+    }
+    fn hits(&self) -> usize {
+        self.requests.len()
+    }
+}
+
+impl httpmin::Connector for MockConnector {
+    fn connect(
+        &mut self,
+        _host: &str,
+        _port: u16,
+        _tls: bool,
+    ) -> Result<Box<dyn Stream>, StreamError> {
+        let input = self.responses.pop_front().ok_or(StreamError::Connect)?;
+        let written = Rc::new(RefCell::new(Vec::new()));
+        self.requests.push(written.clone());
+        Ok(Box::new(MockStream { input, pos: 0, written }))
+    }
+}
+
+#[derive(Default)]
+struct MockStore {
+    map: Vec<(String, Vec<u8>)>,
+}
+
+impl StateStore for MockStore {
+    fn get(&self, key: &str) -> Option<Vec<u8>> {
+        self.map.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+    }
+    fn put(&mut self, key: &str, value: &[u8]) {
+        match self.map.iter_mut().find(|(k, _)| k == key) {
+            Some((_, v)) => *v = value.to_vec(),
+            None => self.map.push((String::from(key), value.to_vec())),
+        }
+    }
+    fn remove(&mut self, key: &str) {
+        self.map.retain(|(k, _)| k != key);
+    }
+}
+
+impl MockStore {
+    fn cache_entry_count(&self) -> usize {
+        self.map
+            .iter()
+            .filter(|(k, _)| k.starts_with("cache_") && k != CACHE_INDEX_KEY)
+            .count()
+    }
+}
+
+const URL_A: &str = "http://e.com/page";
+
+#[test]
+fn fresh_hit_skips_network() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nCache-Control: max-age=60\r\nContent-Type: text/html\r\nContent-Length: 2\r\n\r\nhi",
+    ]);
+    let r1 = fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal).unwrap();
+    assert_eq!(r1.body, b"hi");
+    assert_eq!(c.hits(), 1);
+    // 2 回目（30 秒後・fresh）: 応答を仕込まない＝ネットに出たら Connect エラーになる
+    let r2 = fetch(&mut store, &mut jar, &mut c, NOW + 30, URL_A, Mode::Normal).unwrap();
+    assert_eq!(r2.body, b"hi");
+    assert_eq!(r2.header("content-type"), Some("text/html"));
+    assert_eq!(r2.final_url, URL_A);
+    assert_eq!(c.hits(), 1, "fresh ヒットはネット不発");
+}
+
+#[test]
+fn stale_with_etag_revalidates_304() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nCache-Control: max-age=60\r\nETag: \"v1\"\r\nContent-Length: 2\r\n\r\nhi",
+        "HTTP/1.1 304 Not Modified\r\nCache-Control: max-age=120\r\n\r\n",
+    ]);
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal).unwrap();
+    // 100 秒後は stale → 条件付き GET → 304 で body は保存分
+    let r = fetch(&mut store, &mut jar, &mut c, NOW + 100, URL_A, Mode::Normal).unwrap();
+    assert_eq!(r.body, b"hi");
+    assert_eq!(c.hits(), 2);
+    assert!(c.request_text(1).contains("If-None-Match: \"v1\"\r\n"));
+    // 304 の max-age=120 でメタ更新→ さらに 60 秒後は fresh ヒット
+    let r3 = fetch(&mut store, &mut jar, &mut c, NOW + 160, URL_A, Mode::Normal).unwrap();
+    assert_eq!(r3.body, b"hi");
+    assert_eq!(c.hits(), 2, "304 マージ後の fresh はネット不発");
+}
+
+#[test]
+fn stale_replaced_by_200() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nCache-Control: max-age=10\r\nLast-Modified: Sun, 06 Nov 1994 08:49:37 GMT\r\nContent-Length: 3\r\n\r\nold",
+        "HTTP/1.1 200 OK\r\nCache-Control: max-age=60\r\nContent-Length: 3\r\n\r\nnew",
+    ]);
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal).unwrap();
+    let r = fetch(&mut store, &mut jar, &mut c, NOW + 100, URL_A, Mode::Normal).unwrap();
+    assert_eq!(r.body, b"new");
+    assert!(c.request_text(1).contains("If-Modified-Since:"));
+    // 差し替え後は new が fresh ヒット
+    let r3 = fetch(&mut store, &mut jar, &mut c, NOW + 130, URL_A, Mode::Normal).unwrap();
+    assert_eq!(r3.body, b"new");
+    assert_eq!(c.hits(), 2);
+}
+
+#[test]
+fn force_revalidate_hits_network_even_when_fresh() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nCache-Control: max-age=600\r\nETag: \"v1\"\r\nContent-Length: 2\r\n\r\nhi",
+        "HTTP/1.1 304 Not Modified\r\n\r\n",
+    ]);
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal).unwrap();
+    let r = fetch(&mut store, &mut jar, &mut c, NOW + 10, URL_A, Mode::ForceRevalidate).unwrap();
+    assert_eq!(r.body, b"hi");
+    assert_eq!(c.hits(), 2, "fresh でも ForceRevalidate は検証に出る");
+    assert!(c.request_text(1).contains("If-None-Match"));
+}
+
+#[test]
+fn redirect_response_not_cached_and_invalidates() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    // 1 回目: 直接 200（キャッシュされる）
+    // 2 回目: 302 → 別 URL の 200（redirect を経た＝保存しない・既存エントリ削除）
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nCache-Control: max-age=10\r\nETag: \"a\"\r\nContent-Length: 3\r\n\r\nold",
+        "HTTP/1.1 302 Found\r\nLocation: http://other.com/\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nCache-Control: max-age=600\r\nContent-Length: 5\r\n\r\nmoved",
+    ]);
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal).unwrap();
+    assert_eq!(store.cache_entry_count(), 1);
+    let r = fetch(&mut store, &mut jar, &mut c, NOW + 100, URL_A, Mode::Normal).unwrap();
+    assert_eq!(r.body, b"moved");
+    assert_eq!(r.final_url, "http://other.com/");
+    assert_eq!(store.cache_entry_count(), 0, "redirect 応答は保存せず旧エントリ削除");
+}
+
+#[test]
+fn no_store_not_cached() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nhi",
+    ]);
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal).unwrap();
+    assert_eq!(store.cache_entry_count(), 0);
+}
+
+#[test]
+fn worthless_response_not_cached() {
+    // lifetime 0・検証子なし・no-cache でもない → 保存しない（再利用手段が無い）
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi",
+    ]);
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal).unwrap();
+    assert_eq!(store.cache_entry_count(), 0);
+}
+
+#[test]
+fn vary_cookie_not_cached() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nCache-Control: max-age=60\r\nVary: Cookie\r\nContent-Length: 2\r\n\r\nhi",
+    ]);
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal).unwrap();
+    assert_eq!(store.cache_entry_count(), 0);
+}
+
+#[test]
+fn cookies_persist_via_store_and_resend() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nSet-Cookie: sid=42; Max-Age=1000\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nhi",
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nhi",
+    ]);
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal).unwrap();
+    // Set-Cookie 受理 → cookies blob が書かれている
+    assert!(store.get(COOKIES_KEY).is_some());
+    // 2 回目のリクエストに Cookie が載る
+    fetch(&mut store, &mut jar, &mut c, NOW + 1, URL_A, Mode::Normal).unwrap();
+    assert!(c.request_text(1).contains("Cookie: sid=42\r\n"));
+    // 別プロセス相当: store から復元しても送れる
+    let mut jar2 = load_jar(&store, NOW + 2);
+    let h = jar2.header_for(&url(URL_A)).unwrap();
+    assert_eq!(h, "sid=42");
+}
+
+#[test]
+fn eviction_removes_lru_entries_from_store() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    // 3MiB×6 本 ＝ 18MiB > 16MiB → 最古 1 本が消える
+    let body = "x".repeat(3 * 1024 * 1024);
+    let responses: Vec<String> = (0..6)
+        .map(|_| {
+            format!(
+                "HTTP/1.1 200 OK\r\nCache-Control: max-age=600\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            )
+        })
+        .collect();
+    let mut c = MockConnector::new(responses.iter().map(|s| s.as_str()).collect());
+    for i in 0..6u64 {
+        let u = format!("http://e.com/f{i}");
+        fetch(&mut store, &mut jar, &mut c, NOW + i, &u, Mode::Normal).unwrap();
+    }
+    assert_eq!(store.cache_entry_count(), 5, "16MiB 上限で LRU 1 本退避");
+    // index と entry の整合（index の全キーが実在する）
+    let idx = cache::decode_index(&store.get(CACHE_INDEX_KEY).unwrap());
+    assert_eq!(idx.len(), 5);
+    for e in &idx {
+        assert!(store.get(&e.key).is_some());
+    }
+}
+
+#[test]
+fn corrupted_cache_blob_self_heals() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nCache-Control: max-age=600\r\nContent-Length: 2\r\n\r\nhi",
+    ]);
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal).unwrap();
+    // entry blob を破壊 → fresh 扱いにならずネットへ（自己修復）
+    let (key, _) = cache::cache_key(URL_A).unwrap();
+    store.put(&key, b"garbage");
+    let mut c2 = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nCache-Control: max-age=600\r\nContent-Length: 3\r\n\r\nnew",
+    ]);
+    let r = fetch(&mut store, &mut jar, &mut c2, NOW + 1, URL_A, Mode::Normal).unwrap();
+    assert_eq!(r.body, b"new");
+    assert_eq!(c2.hits(), 1);
+}

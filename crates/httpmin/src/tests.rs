@@ -531,7 +531,7 @@ impl MockJar {
 }
 
 impl CookieJar for MockJar {
-    fn cookie_header(&self, url: &Url) -> Option<String> {
+    fn cookie_header(&mut self, url: &Url) -> Option<String> {
         self.send
             .iter()
             .find(|(h, _)| *h == url.host)
@@ -659,7 +659,7 @@ fn injected_header_with_crlf_is_rejected() {
     // jar の返す Cookie 値も同じガードを通る
     struct EvilJar;
     impl CookieJar for EvilJar {
-        fn cookie_header(&self, _: &Url) -> Option<String> {
+        fn cookie_header(&mut self, _: &Url) -> Option<String> {
             Some(String::from("a=1\r\nEvil: 1"))
         }
         fn store(&mut self, _: &Url, _: &str) {}

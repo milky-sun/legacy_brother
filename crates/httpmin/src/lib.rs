@@ -65,7 +65,8 @@ pub trait Connector {
 /// 現在時刻は持ち回らない: 呼び手が fetch_with の前に jar へ now を注入しておく契約。
 pub trait CookieJar {
     /// この URL へ送る `Cookie:` ヘッダ値（"a=1; b=2" 形式）。無ければ None。
-    fn cookie_header(&self, url: &Url) -> Option<String>;
+    /// &mut は送出記録（last_access＝LRU 根拠）の更新のため。
+    fn cookie_header(&mut self, url: &Url) -> Option<String>;
     /// 応答の `Set-Cookie` 1 本ぶんの受理判定・格納（fold せず 1 本ずつ渡る）。
     fn store(&mut self, url: &Url, set_cookie_value: &str);
 }
@@ -155,7 +156,7 @@ pub fn fetch_with(
         let port = current.port.unwrap_or(default_port);
         let mut stream = connector.connect(&current.host, port, tls)?;
 
-        let cookie = match &opts.jar {
+        let cookie = match opts.jar.as_mut() {
             Some(jar) => jar.cookie_header(&current),
             None => None,
         };
