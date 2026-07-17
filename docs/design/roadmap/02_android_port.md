@@ -202,8 +202,7 @@ Content-Encoding ＝ いずれも `Io`（redirect 上限超過を `Io` にする
 ### Java shell 層の詳細（デモ範囲）
 
 - 単一 Activity: 上部バー（`EditText`＝URL 入力・IME は OS 標準が使えるため host 版の ASCII 制約は無い・
-  Go ボタン）＋ `SurfaceView`。`scale` は `DisplayMetrics.density`、`cssWidthPx` は surface 幅を渡す
-  （換算は shell-host の流儀に合わせる）。
+  Go ボタン）＋ `SurfaceView`。`cssWidth`/`scale` の換算は JNI 境界節の定義に従う（設計ロジックは一箇所）。
 - 戻る: Java 側 history スタック。**リンク遷移・Go の直前に「遷移前の現在 URL」を push** し、
   BACK は pop した URL へ **push しない navigate** で移動（「成功時に現在 URL を push」だと top が
   自ページになり戻るが再読込に化ける——off-by-one 注意）。戻り先の再フェッチが失敗した場合は
@@ -221,7 +220,8 @@ Content-Encoding ＝ いずれも `Io`（redirect 上限超過を `Io` にする
 1. 実機（KYV43・7.1.2）スモーク: example.com／letsencrypt.org／Wikipedia の表示・スクロール・
    リンクタップ遷移・回転（rerender）・戻る。**logcat に navigate/fetch/render のログが出ること・
    故意の panic が FATAL ログを残すこと**（ログ機構の検証＝デモ特例の条件確認）。
-2. Android 4.4 実機/エミュレータ入手後: 同スモーク＋dlopen 実証（既存残項目の回収）。
+2. Android 4.4 実機/エミュレータ入手後: 同スモーク＋dlopen 実証（既存残項目の回収）＋**メモリ観測**
+   （フルページ Bitmap の Java heap 消費——ライフサイクル節の試算の実証）。
 3. 昇格先: [`architecture/02 §Android 実装`](../architecture/02_hal_contract.md)（doc 冒頭の予約どおり）。
 
 ## 未実測・未確定（残） [2026-7-17-android-port]
