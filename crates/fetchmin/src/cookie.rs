@@ -117,6 +117,18 @@ impl Jar {
         if parsed.secure && url.scheme != "https" {
             return;
         }
+        // 逆方向の保護: 平文（非 https）からは既存 Secure Cookie を
+        // 上書き・削除できない（RFC 6265bis の secure 保護。session fixation 防止）
+        if url.scheme != "https"
+            && self.cookies.iter().any(|c| {
+                c.secure
+                    && c.domain == parsed.domain
+                    && c.path == parsed.path
+                    && c.name == parsed.name
+            })
+        {
+            return;
+        }
         // 同一 (domain, path, name) の既存を除去（上書き・削除指示の両方）
         let existed = self.cookies.len();
         self.cookies.retain(|c| {
@@ -523,7 +535,10 @@ pub(crate) fn parse_cookie_date(s: &str) -> Option<u64> {
 
     let (h, mi, sec) = time?;
     let (day, month, year) = (day?, month?, year?);
-    if !(1..=31).contains(&day) || year < 1601 || h > 23 || mi > 59 || sec > 59 {
+    // 年は 1601..=9999 に制限（RFC の下限＋巨大年による乗算オーバーフロー防止。
+    // DEVELOPMENT §4: サーバ制御値で panic/wrap しない）
+    if !(1..=31).contains(&day) || !(1601..=9999).contains(&year) || h > 23 || mi > 59 || sec > 59
+    {
         return None;
     }
     let days = days_from_civil(year, month, day);

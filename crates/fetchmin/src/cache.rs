@@ -68,6 +68,8 @@ pub struct CacheEntry {
     /// 計算済み freshness lifetime（秒）
     pub lifetime: u64,
     pub no_cache: bool,
+    /// 予約フィールド: 現実装は全エントリで「stale＝必ず検証・ネットエラー時に
+    /// stale を返さない」ため must-revalidate は恒等（stale-if-error 導入時に参照）
     pub must_revalidate: bool,
     pub content_type: Option<String>,
     pub etag: Option<String>,

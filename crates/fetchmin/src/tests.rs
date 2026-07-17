@@ -78,6 +78,29 @@ fn cookie_rejections() {
 }
 
 #[test]
+fn secure_cookie_not_overwritable_from_plaintext() {
+    // https で入れた Secure Cookie を、平文の Set-Cookie が
+    // 上書き（注入）も削除もできない（RFC 6265bis secure 保護）
+    let mut j = jar_at(NOW);
+    j.store_from(&url("https://e.com/"), "sid=real; Secure; Max-Age=100");
+    j.store_from(&url("http://e.com/"), "sid=evil");
+    j.store_from(&url("http://e.com/"), "sid=x; Max-Age=0"); // 削除指示も無効
+    let h = j.header_for(&url("https://e.com/")).unwrap();
+    assert_eq!(h, "sid=real");
+    // https からの上書きは正当
+    j.store_from(&url("https://e.com/"), "sid=new; Secure; Max-Age=100");
+    assert_eq!(j.header_for(&url("https://e.com/")).unwrap(), "sid=new");
+}
+
+#[test]
+fn cookie_date_huge_year_no_overflow() {
+    // 巨大年はオーバーフローさせず None（debug の overflow panic も踏まない）
+    assert_eq!(parse_cookie_date("01 Jan 1000000000000 00:00:00"), None);
+    assert_eq!(parse_cookie_date("01 Jan 9999 23:59:59").is_some(), true);
+    assert_eq!(parse_cookie_date("01 Jan 10000 00:00:00"), None);
+}
+
+#[test]
 fn cookie_oversized_rejected() {
     let mut j = jar_at(NOW);
     let big = "v".repeat(MAX_COOKIE_BYTES);
