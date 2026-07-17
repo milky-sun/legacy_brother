@@ -11,6 +11,7 @@ members = [
     "crates/urlmin",
     "crates/httpmin",
     "crates/fetchmin",
+    "crates/charsetmin",
     "crates/hal",
     "crates/engine",
     "crates/hal-host",

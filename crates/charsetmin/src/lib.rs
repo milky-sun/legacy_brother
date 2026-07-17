@@ -1,0 +1,450 @@
+//! charsetmin — 入力バイト列の charset 検出と Shift_JIS/EUC-JP→UTF-8 デコード。
+//!
+//! 契約の正準は docs/design/roadmap/07_charset.md（closure: charset-decode）。
+//!
+//! - 検出: BOM(UTF-8) → HTTP `Content-Type` の charset → 先頭 1024B の `<meta>`
+//!   prescan → UTF-8 fallback（WHATWG encoding sniffing のサブセット）。
+//! - デコード: Shift_JIS(CP932)・EUC-JP は単一の index-jis0208 表（jis0208.rs・
+//!   NEC/IBM 拡張を pointer 空間に内包）を共有。半角カナ/ASCII は算術。UTF-8 は lossy。
+//! - スコープ外（roadmap/07 §5）: UTF-16・ISO-2022-JP・中韓レガシー・JIS X 0212
+//!   （EUC-JP の 0x8F 前置）・宣言なしの統計的自動判定。いずれも panic せず fallback。
+
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+
+use alloc::string::String;
+
+mod jis0208;
+use jis0208::JIS0208;
+
+/// 検出・デコードの対象エンコーディング（roadmap/07 §2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Encoding {
+    Utf8,
+    /// Shift_JIS を CP932(Windows-31J) として解釈（web 慣行）
+    ShiftJis,
+    EucJp,
+}
+
+/// 入力バイト列と（あれば）HTTP `Content-Type` から charset を検出する。
+/// 優先順: BOM(UTF-8) → Content-Type → `<meta>` prescan(先頭 1024B) → UTF-8。
+pub fn detect(bytes: &[u8], content_type: Option<&str>) -> Encoding {
+    // 1. BOM: UTF-8 のみ確定（UTF-16 はスコープ外——roadmap/07 §5）
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return Encoding::Utf8;
+    }
+    // 2. HTTP Content-Type の charset=
+    if let Some(ct) = content_type {
+        if let Some(enc) = find_charset(ct.as_bytes()) {
+            return enc;
+        }
+    }
+    // 3. <meta> prescan（先頭 1024B）
+    if let Some(enc) = prescan_meta(bytes) {
+        return enc;
+    }
+    // 4. fallback
+    Encoding::Utf8
+}
+
+/// 指定エンコーディングでバイト列を UTF-8 `String` へデコードする（lossy）。
+pub fn decode(bytes: &[u8], enc: Encoding) -> String {
+    match enc {
+        Encoding::Utf8 => decode_utf8(bytes),
+        Encoding::ShiftJis => decode_shift_jis(bytes),
+        Encoding::EucJp => decode_euc_jp(bytes),
+    }
+}
+
+/// 検出＋デコードの合成入口。engine/html から呼ぶ（roadmap/07 §2）。
+pub fn decode_document(bytes: &[u8], content_type: Option<&str>) -> String {
+    decode(bytes, detect(bytes, content_type))
+}
+
+// --- 検出の下請け ---
+
+/// バイト列中の `charset` トークンを見つけて Encoding を返す。
+/// Content-Type 値・`<meta>` タグ内容の両方に使う（`charset=<label>` を拾う）。
+fn find_charset(hay: &[u8]) -> Option<Encoding> {
+    let pos = find_ignore_case(hay, b"charset")?;
+    let mut k = pos + 7;
+    while k < hay.len() && (hay[k] == b' ' || hay[k] == b'\t') {
+        k += 1;
+    }
+    if k >= hay.len() || hay[k] != b'=' {
+        return None;
+    }
+    k += 1;
+    while k < hay.len() && (hay[k] == b' ' || hay[k] == b'\t') {
+        k += 1;
+    }
+    let quote = if k < hay.len() && (hay[k] == b'"' || hay[k] == b'\'') {
+        let q = hay[k];
+        k += 1;
+        q
+    } else {
+        0
+    };
+    let start = k;
+    while k < hay.len() {
+        let c = hay[k];
+        if quote != 0 {
+            if c == quote {
+                break;
+            }
+        } else if matches!(c, b' ' | b'\t' | b';' | b'/' | b'>' | b'"' | b'\'') {
+            // 引用符無し値の終端。`content="...; charset=euc-jp"` のように
+            // 外側引用符に囲まれた charset 値でも、閉じ引用符で正しく切る。
+            break;
+        }
+        k += 1;
+    }
+    label_to_encoding(&hay[start..k])
+}
+
+/// WHATWG Encoding Standard のラベル別名を吸収する（大小・前後空白無視）。
+fn label_to_encoding(label: &[u8]) -> Option<Encoding> {
+    let l = trim_ascii(label);
+    if eq_ignore_case(l, b"utf-8") || eq_ignore_case(l, b"utf8") {
+        Some(Encoding::Utf8)
+    } else if eq_ignore_case(l, b"shift_jis")
+        || eq_ignore_case(l, b"shift-jis")
+        || eq_ignore_case(l, b"sjis")
+        || eq_ignore_case(l, b"x-sjis")
+        || eq_ignore_case(l, b"windows-31j")
+        || eq_ignore_case(l, b"cp932")
+        || eq_ignore_case(l, b"ms932")
+    {
+        Some(Encoding::ShiftJis)
+    } else if eq_ignore_case(l, b"euc-jp")
+        || eq_ignore_case(l, b"x-euc-jp")
+        || eq_ignore_case(l, b"eucjp")
+    {
+        Some(Encoding::EucJp)
+    } else {
+        None
+    }
+}
+
+/// 先頭 1024 バイトを走査し `<meta>` の charset を探す（roadmap/07 §2）。
+/// 区切り ASCII 記号は全て <0x40 で SJIS trail(0x40–0xFC)/EUC(0x8E/0x8F/0xA1–0xFE)
+/// と非衝突のため、生バイト走査でも多バイト 2 バイト目が区切りに化けない。
+fn prescan_meta(bytes: &[u8]) -> Option<Encoding> {
+    let end = bytes.len().min(1024);
+    let win = &bytes[..end];
+    let mut i = 0;
+    while i < win.len() {
+        if win[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        // コメントはスキップ
+        if win[i..].starts_with(b"<!--") {
+            let mut j = i + 4;
+            while j + 3 <= win.len() && &win[j..j + 3] != b"-->" {
+                j += 1;
+            }
+            i = j + 3;
+            continue;
+        }
+        // <meta（直後が空白/ / / >）
+        if starts_with_ignore_case(&win[i..], b"<meta") {
+            let after = i + 5;
+            let ok = after < win.len()
+                && matches!(win[after], b' ' | b'\t' | b'\n' | b'\r' | b'/' | b'>');
+            if ok {
+                let mut j = after;
+                while j < win.len() && win[j] != b'>' {
+                    j += 1;
+                }
+                if let Some(enc) = find_charset(&win[after..j.min(win.len())]) {
+                    return Some(enc);
+                }
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+// --- デコーダ（WHATWG Encoding Standard に準拠。JIS X 0212 のみ非対応） ---
+
+fn decode_utf8(bytes: &[u8]) -> String {
+    // 先頭 UTF-8 BOM は落とす
+    let b = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        &bytes[3..]
+    } else {
+        bytes
+    };
+    String::from_utf8_lossy(b).into_owned()
+}
+
+fn decode_shift_jis(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        i += 1;
+        if b <= 0x80 {
+            // ASCII および 0x80（WHATWG: そのままのコードポイント）
+            out.push(b as char);
+        } else if (0xA1..=0xDF).contains(&b) {
+            // 半角カナ
+            out.push(halfwidth_kana(b));
+        } else if (0x81..=0x9F).contains(&b) || (0xE0..=0xFC).contains(&b) {
+            // 2 バイト lead
+            if i >= bytes.len() {
+                out.push('\u{FFFD}'); // 末尾で trail 欠落
+                break;
+            }
+            let t = bytes[i];
+            let valid = (0x40..=0x7E).contains(&t) || (0x80..=0xFC).contains(&t);
+            if !valid {
+                // 不正 trail: FFFD。trail は消費せず次で再処理（WHATWG prepend）
+                out.push('\u{FFFD}');
+                continue;
+            }
+            i += 1;
+            let lead_off = if b < 0xA0 { 0x81 } else { 0xC1 };
+            let trail_off = if t < 0x7F { 0x40 } else { 0x41 };
+            let ptr = (b as usize - lead_off) * 188 + (t as usize - trail_off);
+            out.push(jis_pointer_to_char(ptr, true));
+        } else {
+            // 0xA0, 0xFD–0xFF
+            out.push('\u{FFFD}');
+        }
+    }
+    out
+}
+
+fn decode_euc_jp(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        i += 1;
+        if b <= 0x7F {
+            out.push(b as char);
+        } else if b == 0x8E {
+            // 半角カナ（0x8E 前置）
+            if i < bytes.len() && (0xA1..=0xDF).contains(&bytes[i]) {
+                out.push(halfwidth_kana(bytes[i]));
+                i += 1;
+            } else {
+                out.push('\u{FFFD}'); // trail は消費しない
+            }
+        } else if b == 0x8F {
+            // JIS X 0212（補助漢字）はスコープ外（roadmap/07 §5）。
+            // FFFD を 1 つ出し、後続の trail 域バイトを最大 2 つ読み飛ばして再同期。
+            out.push('\u{FFFD}');
+            let mut consumed = 0;
+            while consumed < 2 && i < bytes.len() && (0xA1..=0xFE).contains(&bytes[i]) {
+                i += 1;
+                consumed += 1;
+            }
+        } else if (0xA1..=0xFE).contains(&b) {
+            if i < bytes.len() && (0xA1..=0xFE).contains(&bytes[i]) {
+                let t = bytes[i];
+                i += 1;
+                let ptr = (b as usize - 0xA1) * 94 + (t as usize - 0xA1);
+                out.push(jis_pointer_to_char(ptr, false));
+            } else {
+                out.push('\u{FFFD}'); // trail は消費しない
+            }
+        } else {
+            // 0x80–0x8D, 0x90–0xA0, 0xFF
+            out.push('\u{FFFD}');
+        }
+    }
+    out
+}
+
+/// 半角カナのバイト（0xA1–0xDF）→ U+FF61.. のコードポイント
+fn halfwidth_kana(b: u8) -> char {
+    // 0xA1..=0xDF は必ず U+FF61..=U+FF9F に収まる（unwrap 安全）
+    char::from_u32(0xFF61 + (b as u32 - 0xA1)).unwrap_or('\u{FFFD}')
+}
+
+/// index-jis0208 の pointer → 文字。`sjis` のとき EUDC(user-defined)域を PUA へ。
+fn jis_pointer_to_char(ptr: usize, sjis: bool) -> char {
+    // Shift_JIS の EUDC 域（WHATWG）: pointer 8836..=10715 は PUA へ
+    if sjis && (8836..=10715).contains(&ptr) {
+        return char::from_u32(0xE000 + (ptr as u32 - 8836)).unwrap_or('\u{FFFD}');
+    }
+    if ptr < JIS0208.len() {
+        let cp = JIS0208[ptr];
+        if cp != 0 {
+            return char::from_u32(cp as u32).unwrap_or('\u{FFFD}');
+        }
+    }
+    '\u{FFFD}'
+}
+
+// --- ASCII バイト操作の小物 ---
+
+fn trim_ascii(s: &[u8]) -> &[u8] {
+    let mut a = 0;
+    let mut b = s.len();
+    while a < b && matches!(s[a], b' ' | b'\t' | b'\n' | b'\r') {
+        a += 1;
+    }
+    while b > a && matches!(s[b - 1], b' ' | b'\t' | b'\n' | b'\r') {
+        b -= 1;
+    }
+    &s[a..b]
+}
+
+fn eq_ignore_case(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.eq_ignore_ascii_case(b)
+}
+
+fn starts_with_ignore_case(hay: &[u8], prefix: &[u8]) -> bool {
+    hay.len() >= prefix.len() && hay[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
+/// 大小無視の部分列検索（needle は小文字前提でなくてよい）
+fn find_ignore_case(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return None;
+    }
+    let last = hay.len() - needle.len();
+    let mut i = 0;
+    while i <= last {
+        if hay[i..i + needle.len()].eq_ignore_ascii_case(needle) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shift_jis_ascii_kana_kanji() {
+        // ASCII
+        assert_eq!(decode(b"abc", Encoding::ShiftJis), "abc");
+        // 半角カナ 0xB1 -> ｱ(U+FF71)
+        assert_eq!(decode(&[0xB1], Encoding::ShiftJis), "\u{FF71}");
+        // 全角スペース 0x8140 -> U+3000
+        assert_eq!(decode(&[0x81, 0x40], Encoding::ShiftJis), "\u{3000}");
+        // 亜 0x889F -> U+4E9C
+        assert_eq!(decode(&[0x88, 0x9F], Encoding::ShiftJis), "亜");
+    }
+
+    #[test]
+    fn euc_jp_ascii_kana_kanji() {
+        assert_eq!(decode(b"abc", Encoding::EucJp), "abc");
+        // 半角カナ 0x8E 0xB1 -> ｱ
+        assert_eq!(decode(&[0x8E, 0xB1], Encoding::EucJp), "\u{FF71}");
+        // 亜 0xB0A1 -> U+4E9C（Shift_JIS と同一 pointer 1410 を共有）
+        assert_eq!(decode(&[0xB0, 0xA1], Encoding::EucJp), "亜");
+    }
+
+    #[test]
+    fn shared_table_same_char() {
+        // 「亜」は SJIS 0x889F・EUC 0xB0A1 で同一 pointer(1410) を引く
+        let a = decode(&[0x88, 0x9F], Encoding::ShiftJis);
+        let b = decode(&[0xB0, 0xA1], Encoding::EucJp);
+        assert_eq!(a, b);
+        assert_eq!(a, "亜");
+    }
+
+    #[test]
+    fn wave_dash_is_fullwidth_tilde() {
+        // CP932 慣行: 0x8160 -> U+FF5E FULLWIDTH TILDE（波ダッシュ問題）
+        assert_eq!(decode(&[0x81, 0x60], Encoding::ShiftJis), "\u{FF5E}");
+    }
+
+    #[test]
+    fn broken_bytes_no_panic_fffd() {
+        // 末尾 lead 欠落
+        assert_eq!(decode(&[0x88], Encoding::ShiftJis), "\u{FFFD}");
+        // 不正 trail は FFFD を出しつつ trail を ASCII として再処理
+        assert_eq!(decode(&[0x88, 0x20], Encoding::ShiftJis), "\u{FFFD} ");
+        // EUC 単独 lead
+        assert_eq!(decode(&[0xB0], Encoding::EucJp), "\u{FFFD}");
+    }
+
+    #[test]
+    fn utf8_bom_stripped() {
+        let mut v = alloc::vec![0xEF, 0xBB, 0xBF];
+        v.extend_from_slice("あ".as_bytes());
+        assert_eq!(decode(&v, Encoding::Utf8), "あ");
+    }
+
+    #[test]
+    fn detect_bom_wins() {
+        let mut v = alloc::vec![0xEF, 0xBB, 0xBF];
+        v.extend_from_slice(b"x");
+        // Content-Type が shift_jis でも BOM が UTF-8 を確定
+        assert_eq!(detect(&v, Some("text/html; charset=shift_jis")), Encoding::Utf8);
+    }
+
+    #[test]
+    fn detect_content_type() {
+        assert_eq!(
+            detect(b"<html>", Some("text/html; charset=Shift_JIS")),
+            Encoding::ShiftJis
+        );
+        assert_eq!(
+            detect(b"<html>", Some("text/html;charset=euc-jp")),
+            Encoding::EucJp
+        );
+        // 未知ラベルは fallback(UTF-8)
+        assert_eq!(detect(b"<html>", Some("text/html; charset=big5")), Encoding::Utf8);
+    }
+
+    #[test]
+    fn detect_meta_charset() {
+        assert_eq!(
+            detect(br#"<html><head><meta charset="shift_jis"></head>"#, None),
+            Encoding::ShiftJis
+        );
+        assert_eq!(
+            detect(
+                br#"<meta http-equiv="Content-Type" content="text/html; charset=EUC-JP">"#,
+                None
+            ),
+            Encoding::EucJp
+        );
+    }
+
+    #[test]
+    fn detect_header_beats_meta() {
+        // ヘッダ(shift_jis) が meta(euc-jp) に優先
+        let html = br#"<meta charset="euc-jp">"#;
+        assert_eq!(detect(html, Some("text/html; charset=shift_jis")), Encoding::ShiftJis);
+    }
+
+    #[test]
+    fn detect_meta_after_1024_ignored() {
+        let mut v = alloc::vec![b' '; 1100];
+        v.extend_from_slice(br#"<meta charset="shift_jis">"#);
+        // 1024B を越えた meta は無視 -> fallback UTF-8
+        assert_eq!(detect(&v, None), Encoding::Utf8);
+    }
+
+    #[test]
+    fn detect_comment_meta_not_falsely_matched() {
+        // コメント内はスキップ。実 meta が無ければ fallback
+        let html = br#"<!-- <meta charset="shift_jis"> --><body>x</body>"#;
+        assert_eq!(detect(html, None), Encoding::Utf8);
+    }
+
+    #[test]
+    fn decode_document_end_to_end() {
+        // <meta charset=shift_jis> 付き SJIS 断片
+        let mut v = alloc::vec![];
+        v.extend_from_slice(br#"<meta charset="shift_jis"><p>"#);
+        v.extend_from_slice(&[0x93, 0xFA, 0x96, 0x7B]); // 日本
+        v.extend_from_slice(b"</p>");
+        let s = decode_document(&v, None);
+        assert!(s.contains("日本"), "got: {s}");
+    }
+}
