@@ -10,6 +10,12 @@
    - **エンジン 9 クレート無改変で armv7 ビルド**・実機（KYV43・Android 7.1.2 の ARM32 互換）で dlopen→HTML パース実行
    - **ring 0.17 クロスビルド成功＋実機で SHA-256 期待値一致**（aws-lc-rs もビルド可）。ring は `getauxval` 要求＝**Android 4.3+ 制約**（4.0〜4.2 は要追加調査）
    - probe 資産は `experiments/`（main workspace 外）。**残**: 4.x 実 OS での dlopen（実機確保待ち）
+   - **（同日深夜の追記）socket 経路・rustls no_std 統合も実測 go**（[`implement/12`](../implement/12_android_net_probe.md)）:
+     dlopen した no_std `.so` から libc socket 直叩き成功、**rustls 0.23 no_std＋ring＋webpki-roots＋自前
+     TimeProvider で letsencrypt.org と実 TLS ハンドシェイク成立**（証明書検証の反証テスト込み）。
+     実機は Wi-Fi 不能→ **`adb reverse` の USB トンネル**で計測（TLS はエンドツーエンドで有効）。
+     ring 乱数は API28 `getrandom` シンボル非依存（syscall＋/dev/urandom）。socket は**ネイティブ層
+     libc 直叩きを正式採用**。残 Blocker＝no_std HTTP 層・DNS 実行実測・JNI 型設計・4.x 実機
 2. **画像表示（`<img>`+png/jpeg）を設計→レビュー→実装→検証まで完了**（設計＝[`roadmap/05`](../design/roadmap/05_images.md)・実装/検証記録＝[`implement/11`](../implement/11_images_plan.md)）:
    - 新クレート **imagedec**（zune-jpeg/zune-png 委譲・no_std 実証済み）。core 群は 10 クレートに
    - load 段取得（ユニーク URL 32・64MiB ガード）・置換インライン・Image 命令・最近傍 blit
@@ -25,7 +31,7 @@
 ## 3. 次の一手（候補・user 未選択）
 
 1. **画像表示の実3 昇格 ratify**（人間レビュー→architecture/01・00 へ吸収→roadmap/05 撤去。昇格チェックリストは DEVELOPMENT §2.5.1）
-2. **Android 移植の設計続行**（[`roadmap/02`](../design/roadmap/02_android_port.md) 残 Blocker: socket 経路・no_std HTTP 層・rustls 統合・JNI 型設計。ビルドチェーンは go 済みなので設計を詰められる）
+2. **Android 移植の設計続行**（[`roadmap/02`](../design/roadmap/02_android_port.md) 残 Blocker: **no_std HTTP クライアント層**（最大の未設計）・DNS 実行実測・TimeProvider の HAL 配線・JNI 型設計。ビルドチェーン・暗号・socket・rustls 統合はすべて実測 go 済み）
 3. backlog（タブ・Shift_JIS・テーブルレイアウト・取得の非同期化等——[`roadmap/04`](../design/roadmap/04_backlog.md)）
 
 ## 4. レビュー結果（回収済み）
