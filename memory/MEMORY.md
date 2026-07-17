@@ -7,6 +7,6 @@
 - 開発・文書ルールの正典: `docs/design/DEVELOPMENT.md`（鉄律=移植性最上位・レビュー規約・進め方）
 - 設計の入口: `docs/design/architecture/00_overview.md`（**実3＝MVP 完成・検証済 2026-07-17**）
 - MVP 検証記録: `docs/implement/09_mvp_verification.md`（全 11 項目・人間検証含む）
-- 次の候補: `docs/design/roadmap/` — 02 Android 4 移植（ビルド/暗号/socket/rustls/HTTP 層＝完了 2026-07-17。残=JNI 型設計・DNS 実測・4.x 実機→**hal-android 本実装に着手可**）・05 画像表示の実3 昇格 ratify（人間）・03 動画・04 backlog（タブ・文字コード等）
+- 次の候補: `docs/design/roadmap/` — 02 Android 移植は**設計フェーズ完了**（JNI/シェル/ログ機構までレビュー済 2026-07-17。次=hal-android＋Java シェル本実装。残実測=DNS・4.4 実機）・05 画像表示の実3 昇格 ratify（人間）・03 動画・04 backlog（Cookie・キャッシュ・タブ・文字コード等）
 - 検証ツール: `cargo run -p shell-host --example render_fixture -- <URL> <out.png> [幅] [scale]`（この端末はスクリーン収録権限なし→ screencapture 不可）
 - プロジェクト目的の要点: レガシー **OS**（Android 4 機体）サポートが目的。閲覧対象はモダンサイトを含む（user 2026-07-16）

@@ -37,7 +37,7 @@
 ## 3. 次の一手（候補・user 未選択）
 
 1. **画像表示の実3 昇格 ratify**（人間レビュー→architecture/01・00 へ吸収→roadmap/05 撤去。昇格チェックリストは DEVELOPMENT §2.5.1）
-2. **Android 移植の続行**（[`roadmap/02`](../design/roadmap/02_android_port.md) 残: **JNI 型設計**（最後の大物設計）・DNS 実行実測・TimeProvider の HAL 配線・4.x 実機。ビルドチェーン・暗号・socket・rustls・HTTP 層はすべて完了——**hal-android 本実装に着手できる状態**）
+2. **hal-android＋Java シェルの本実装**（設計はすべて完了: [`roadmap/02`](../design/roadmap/02_android_port.md) §hal-android と Android シェル層——JNI 型・スレッド契約・ライフサイクル・ログ機構まで独立レビュー 2 Round 済み。**OS 下限は Android 4.4+/API19 に user 確定**。デモ特例（DEVELOPMENT §5.1・レビュー APPROVE＋ログ機構で ratify 不要）も正典化済み。残る実測は DNS と 4.4 実機のみ）
 3. backlog（タブ・Shift_JIS・テーブルレイアウト・取得の非同期化等——[`roadmap/04`](../design/roadmap/04_backlog.md)）
 
 ## 4. レビュー結果（回収済み）
