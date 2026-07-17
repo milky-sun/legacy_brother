@@ -2,7 +2,7 @@
 
 > 状態: 設2 設計議論中 · 最終更新: 2026-07-17 · SoT: このdoc
 > **昇格予約**: 設計確定・実装・検証済で [`architecture/02 §Android 実装`](../architecture/02_hal_contract.md) へ吸収し、本 doc を撤去。
-> **確定事項**: 実装層は **Java(Android SDK)+JNI**（C/NDK は却下——[`却下案`](../却下案.md)）。エンジン層・HAL trait は無改変で載せる（鉄律の検証）。
+> **確定事項**: 実装層は **Java(Android SDK)+JNI**（C/NDK は却下——[`却下案`](../却下案.md)）。エンジン層・HAL trait は **OS 非依存のまま**載せる（鉄律の検証。唯一の変更＝no_std の log facade 計装で、logger 実体は hal-android 側注入＝一方向依存を保つ）。
 > **対象 OS 下限＝Android 4.4+（API19）に確定**（user ratify 2026-07-17）: NDK r25 の下限が API19 であり、全実測（リンク・シンボル監査・実機）がこの前提。4.0〜4.3 は対象外（ring の getauxval 制約調査も不要になった）。
 
 ## 確定している方針 [2026-7-16-android-port]
@@ -107,7 +107,7 @@ Content-Encoding ＝ いずれも `Io`（redirect 上限超過を `Io` にする
 
 > **3 層構成**: Java シェル（Activity＋SurfaceView＋engine 専用 HandlerThread）／ JNI cdylib **hal-android**
 > （no_std core 群＋httpmin＋rustls＋ring を同梱・`Engine` を保持）／ OS 機能（liblog・libc socket・システムフォント）。
-> エンジン・HAL trait は無改変（鉄律）。通信は実測済み部品の組み立てのみ（socket・TLS・HTTP 層＝上の各節）。
+> エンジン・HAL trait は **OS 非依存のまま**（唯一の変更＝log facade 計装。下のログ機構節）。通信は実測済み部品の組み立てのみ（socket・TLS・HTTP 層＝上の各節）。
 > デモ特例（DEVELOPMENT §5.1）の条件を満たすため**ログ機構を必須要件**として本設計に含める。
 
 ### ログ機構（デモのデバッグ手段・必須）
@@ -116,7 +116,9 @@ Content-Encoding ＝ いずれも `Io`（redirect 上限超過を `Io` にする
   **engine（load/render の入口出口・URL・所要 ms・エラー）と hal-android（JNI 境界の全呼び出し・
   fetch 経路・TLS/DNS エラー詳細）**に置く。他 core crate への追加は必要になった箇所から。
 - **Android 側 logger**: `__android_log_write`（liblog.so・全 API に存在）を extern 宣言して直叩きする
-  `log::Log` 実装を hal-android に置く（タグ `legacy_brother`・レベルは Error→FATAL 等へ素直に写像）。
+  `log::Log` 実装を hal-android に置く（タグ `legacy_brother`）。
+  レベル写像は素直に `Error→ANDROID_LOG_ERROR`・`Warn→WARN`・`Info→INFO`・`Debug/Trace→DEBUG/VERBOSE`
+  （**FATAL は panic handler 専用**——通常ログと役割を分ける）。
   `JNI_OnLoad` で `log::set_logger`＋`set_max_level(Debug)`（デモ設定。将来 release=Info）。
   リンクに `-llog` を追加（DT_NEEDED 明示——implement/10 の教訓と同じ流儀）。
 - **panic handler**: panic メッセージ＋location を FATAL で logcat へ書いてから `abort`
@@ -133,20 +135,39 @@ Content-Encoding ＝ いずれも `Io`（redirect 上限超過を `Io` にする
   HandlerThread（engine thread）から行う**。Rust 側は同期プリミティブを持たず、Java 側で
   native メソッドを private に隠した `EngineThread` クラスだけが呼ぶ構造にして契約を機械的に守る。
   UI スレッドは Handler post で依頼（fetch が同期でも UI は固まらない。全体の非同期化は backlog 済）。
+  JNI 的根拠と不変条件: 下り呼び出しは JVM 管理スレッドから来るため **Attach/Detach 不要**。
+  ①hal-android は JNIEnv・jobject を**呼び出しを跨いで保持しない** ②Rust 側でスレッドを生成しない
+  ③JNI の上り呼び出し（callback）を持たない——この 3 つでローカル参照も自動解放の範囲に収まる。
 - **native メソッド面**（クラス `jp.legacybrother.shell.NativeEngine`）:
   - `long create(byte[] fontTtf)` — フォントは **Java 側で選定・読込**して一度だけ渡す
     （`/system/fonts/` の機種差フォールバック探索は Java の File API が適所。native 直読みは却下）。
-  - `int navigate(long h, String url, int cssWidthPx, float scale)` — load＋render。**エラーでも
+  - **文字列は方向を問わず全て生 UTF-8 の `byte[]` で渡す**（`NewStringUTF`/`GetStringUTFChars` は
+    Modified UTF-8/CESU-8 のため、非 BMP 文字（絵文字パス等）で VM abort・変換破損が起きる。urlmin は
+    percent-encode しないので URL にも非 ASCII が素で載る——title だけの特別扱いにしない）。
+    Java 側は `new String(bytes, UTF_8)` / `str.getBytes(UTF_8)` で変換する。
+  - `int navigate(long h, byte[] urlUtf8, int cssWidth, float scale)` — load＋render。**エラーでも
     エラーページを内部生成して Frame は常に有効**（hal-host/shell-host と同じ「エラーもコンテンツ」）。
-    戻り値はログ・トースト用のエラーコード（0=成功・負=NetError 系の写像）。
-  - `int rerender(long h, int cssWidthPx, float scale)` — 再フェッチせず再レイアウト（回転・幅変更）。
+    戻り値はログ・トースト用のエラーコード（下のコード表）。
+  - `int rerender(long h, int cssWidth, float scale)` — 再フェッチせず再レイアウト（回転・幅変更）。
+  - **cssWidth の定義**: `cssWidth = round(surfaceWidth / density).max(1)`・`scale = density`。
+    engine が物理幅を `cssWidth × scale` で復元する（shell-host と同型の換算）。surface の物理幅を
+    そのまま渡してはいけない（density 倍のフレームになる）。
   - Frame 受け渡し: `int frameWidth(h)`/`int frameHeight(h)`/`boolean frameTruncated(h)`/
     `int framePixels(h, ByteBuffer dst)` — **Java が direct ByteBuffer を確保し native が memcpy**
-    （所有権が Java 側で明確・Bitmap.copyPixelsFromBuffer に直結）。
-  - `String hitLink(long h, int pageX, int pageY)` — `Frame.links` のヒットテスト（ページ座標。
+    （所有権が Java 側で明確・Bitmap.copyPixelsFromBuffer に直結）。契約: 行 stride＝`width×4`
+    （パディング無し）・戻り値＝コピーしたバイト数・dst が direct でない（アドレス取得 NULL）
+    ＝-10・容量不足＝-11。**ByteBuffer と Bitmap は navigate ごとに再確保せず寸法不変なら使い回す**。
+  - `byte[] hitLink(long h, int pageX, int pageY)` — `Frame.links` のヒットテスト（ページ座標。
     スクロール加算は Java）。リンク無しは null。
-  - `byte[] currentTitleUtf8(long h)`・`String currentUrl(long h)` — title は生 UTF-8 の byte[] で返す
-    （`NewStringUTF` は Modified UTF-8 のため非 BMP 文字で壊れる——Java 側で `new String(bytes, UTF_8)`）。
+  - `byte[] currentTitleUtf8(long h)`・`byte[] currentUrlUtf8(long h)` — アドレスバー・タイトル表示用。
+  - `void destroy(long h)` — Session 解放（以後そのハンドルは無効）。
+  - **エラーコード表**（navigate/rerender の戻り値。負値は必ず Java 側で `Log.e`）:
+    0=成功／-1 Dns／-2 Connect／-3 Tls／-4 Timeout／-5 Io／-6 UnsupportedScheme／
+    -7 UnsupportedContent／-8 InvalidUrl／-9 内部状態エラー（rerender で Document 未保持等）。
+    `create` の失敗（フォント parse 不能等）はハンドル 0 を返す。
+  - シンボルは JNI 命名規約の静的解決（`Java_jp_legacybrother_shell_NativeEngine_create` 形式・
+    RegisterNatives 不使用）。`JNI_OnLoad` は `JNI_VERSION_1_6` を返す（API19 で可）。Java 側は
+    `System.loadLibrary("legacy_brother")`。
   - 例外（ThrowNew）は使わない——エラーコード＋ログで運ぶ（no_std cdylib から例外クラス解決を持ち込まない）。
 - **unsafe の扱い**: JNI・libc 呼び出しは unsafe 必須のため、**hal-android を DEVELOPMENT §4
   「unsafe 原則禁止」の明示的例外領域**とし（core 群は不変）、全箇所 `// SAFETY:` を義務付ける。
@@ -161,10 +182,18 @@ Content-Encoding ＝ いずれも `Io`（redirect 上限超過を `Io` にする
 
 - **engine thread と Session は Application スコープのシングルトン**が保持——Activity 再生成（回転）で
   破棄されない。回転時は `surfaceChanged` の新しい幅で `rerender` を post するだけ。
-- Surface: `surfaceCreated/Changed` → 幅確定・再描画。`surfaceDestroyed` → blit 停止フラグ（Session は生存）。
-- 描画経路: engine thread が `framePixels` → `Bitmap`（ARGB_8888・`copyPixelsFromBuffer`）→
+- Surface: `surfaceCreated/Changed` → 幅確定・再描画。`surfaceDestroyed` → blit 停止フラグに加え
+  **`lockCanvas` の null 戻りを必ずガード**し、destroyed 側は engine thread への post（握手）で
+  in-flight blit の完了を待ってから戻る（非 UI スレッドからの `lockCanvas` 自体は SurfaceView の正当な使い方）。
+- 描画経路: engine thread が `framePixels` → `Bitmap`（ARGB_8888・`copyPixelsFromBuffer`。実機の
+  メモリバイト順は R,G,B,A で engine の RGBA 出力と直結する。**engine 出力は不透明（A=0xFF）が契約**——
+  `setHasAlpha(false)` を設定し、将来の半透明対応時は premultiplied 変換を再設計）→
   `SurfaceHolder.lockCanvas` → `drawBitmap(0, -scrollY)` → unlock。**フルページ Bitmap を保持**して
-  スクロールは Java の scrollY 変更＋再 blit のみ（shell-host と同型。メモリは engine の描画高さ上限が守る）。
+  スクロールは Java の scrollY 変更＋再 blit のみ（shell-host と同型）。
+- **メモリ試算（描画高さ上限 8192px 時のフルページ 1 枚）**: 幅 720→約 23.6MiB・幅 1080→約 33.8MiB。
+  API19〜7.x は Bitmap ピクセルが **Java heap** に置かれる（native 移行は 8.0 から）ため、
+  `android:largeHeap="true"` を必須とし、同瞬間に Rust 側 `Frame.pixels`＋direct ByteBuffer（native 側）
+  も並ぶことを前提に **4.4 実機スモークへメモリ観測を含める**。
 - タッチ: GestureDetector——onScroll=scrollY 更新＋blit／onSingleTapUp=`pageY = y + scrollY` で
   `hitLink` → 非 null なら navigate を post。
 - プロセス kill: 最後の URL を SharedPreferences へ保存し再起動時に navigate（デモ十分）。
@@ -175,12 +204,17 @@ Content-Encoding ＝ いずれも `Io`（redirect 上限超過を `Io` にする
 - 単一 Activity: 上部バー（`EditText`＝URL 入力・IME は OS 標準が使えるため host 版の ASCII 制約は無い・
   Go ボタン）＋ `SurfaceView`。`scale` は `DisplayMetrics.density`、`cssWidthPx` は surface 幅を渡す
   （換算は shell-host の流儀に合わせる）。
-- 戻る: Java 側 history スタック（navigate 成功時に push）。BACK キー→pop→navigate。
-  **デモ簡略として再フェッチする**（shell-host の「戻るは再フェッチしない」契約からの意図的逸脱——
+- 戻る: Java 側 history スタック。**リンク遷移・Go の直前に「遷移前の現在 URL」を push** し、
+  BACK は pop した URL へ **push しない navigate** で移動（「成功時に現在 URL を push」だと top が
+  自ページになり戻るが再読込に化ける——off-by-one 注意）。戻り先の再フェッチが失敗した場合は
+  エラーページ表示のみでスタックはそれ以上触らない。
+  **戻る＝再フェッチはデモ簡略の意図的逸脱**（shell-host は履歴に Document を保持し再フェッチしない契約——
   Document キャッシュは昇格時に解消 or backlog）。
 - デモ範囲外（明示）: ブックマーク・履歴の永続化（Storage 配線ごと後続）・タブ・ズーム。
-- APK: `minSdkVersion 19`・`INTERNET` permission・`abiFilters armeabi-v7a`。`.so` は cargo ビルド→
-  `jniLibs/` 配置（Gradle は現代版で可——minSdk 19 の APK は現行 Android Studio でビルドできる）。
+- APK: `minSdkVersion 19`・`INTERNET` permission・`android:largeHeap="true"`・`abiFilters armeabi-v7a`。
+  `.so` は cargo ビルド→ `jniLibs/` 配置（Gradle は現行版で可）。**4.4 で動く条件を明示宣言**:
+  ①v1(JAR) 署名を有効（minSdk<24 の必須。AGP 既定でも明示する） ②native lib は抽出型パッケージング
+  （`extractNativeLibs=true`／`jniLibs.useLegacyPackaging=true`——minSdk<23 は非抽出型を読めない）。
 
 ### 検証計画（hal-android/シェル）
 
