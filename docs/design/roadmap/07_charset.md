@@ -1,6 +1,6 @@
 # 文字コード対応 — Shift_JIS / EUC-JP デコード [2026-7-18-charset-decode]
 
-> 状態: 設3=実0 設計確定 · 最終更新: 2026-07-18 · SoT: このdoc（独立レビュー Round2 APPROVE＝デモ特例の設計確定条件成立。コード未着手。debuggability はホスト決定的テスト＝§6 が担保。実装後 実0→実2b→検証で昇格）
+> 状態: 実3 実装・検証完了 · 最終更新: 2026-07-18 · SoT: このdoc（設計 Round2 APPROVE→実装・ホスト検証まで完了＝[`implement/15`](../../implement/15_charset_plan.md)。純 no_std core のためホスト検証＝完全検証。**残＝architecture 昇格 ratify（人間）**——昇格予約どおり 01/00 へ吸収）
 > **昇格予約**: 設計確定・実装・検証済で [`architecture/01`](../architecture/01_engine_pipeline.md) へ吸収する——①§1 パイプライン概説の「入力エンコーディングは UTF-8 前提」を「検出して UTF-8 へ正規化」に書き換え ②§2 HTML パース契約へ「入力バイト列の charset 検出とデコード」節を追記。[`architecture/00 §クレート構成`](../architecture/00_overview.md) の一覧へ `charsetmin` を追記（同表は既に httpmin/fetchmin/imagedec を欠くドリフトあり——昇格時に併せて一括是正）。[`backlog`](04_backlog.md) の「文字コード対応」行を撤去。本 doc を撤去。
 > **核心**: レガシー日本語サイトの多くは **Shift_JIS / EUC-JP** で配信され、現状の `html::parse`（`from_utf8_lossy` の UTF-8 決め打ち——`crates/html/src/lib.rs:parse`）では全バイトが U+FFFD 化して**判読不能**になる。新 core crate **`charsetmin`**（no_std）が入力バイト列の charset を **検出**（BOM → HTTP `Content-Type` → `<meta>` prescan → fallback）し、パース前に **UTF-8 へ正規化**する。エンジン内部の文字はこれまでどおり UTF-8 のまま（`String`）——変換は入口 1 箇所に閉じ、tokenizer/tree/layout/paint は無改変。
 > 前提 doc: [`architecture/01 §HTML パース契約`](../architecture/01_engine_pipeline.md)・[`architecture/00 §背景`](../architecture/00_overview.md)（閲覧対象はレガシー日本語サイトを含む）。

@@ -20,3 +20,4 @@
 | [12_android_net_probe.md](12_android_net_probe.md) | 実3 | Android net/TLS probe（libc socket・rustls no_std 実機実測） |
 | [13_httpmin_plan.md](13_httpmin_plan.md) | 実2b | httpmin（no_std HTTP/1.1。単体 37 件・実機 E2E 済） |
 | [14_http_state_plan.md](14_http_state_plan.md) | 実2b | HTTP 状態層（fetchmin・httpmin 拡張・hal-host 一本化・配線）＋検証記録 |
+| [15_charset_plan.md](15_charset_plan.md) | 実3 | 文字コード対応（charsetmin・Shift_JIS/EUC-JP デコード＋charset 検出）＋検証記録 |
