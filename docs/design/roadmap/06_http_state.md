@@ -1,6 +1,6 @@
 # Cookie と HTTP キャッシュ — HTTP 状態層 [2026-7-17-http-state]
 
-> 状態: 設2 設計議論中 · 最終更新: 2026-07-17 · SoT: このdoc
+> 状態: 設3=実0 設計確定 · 最終更新: 2026-07-18 · SoT: このdoc（独立レビュー Round1 APPROVE・Minor 5 全回収の回収確認済＝デモ特例の条件成立。配置が roadmap なのは実装・検証が残るため——昇格は冒頭予約どおり検証後）
 > **昇格予約**: 設計確定・実装・検証済で [`architecture/02`](../architecture/02_hal_contract.md) へ吸収する——①§trait 契約の表へ `Storage::remove` 追記 ②§ホスト実装の Net 行を httpmin 経路へ書き換え ③新節「HTTP 状態層（Cookie・キャッシュ）」を追加。crate 一覧（[`architecture/00 §クレート構成`](../architecture/00_overview.md)）へ `fetchmin` を追記し、本 doc を撤去。
 > **核心**: Cookie と HTTP キャッシュは「fetch の前後に挟まる HTTP の状態」であり、**エンジン外・`hal::Net` 実装の内側**に置く（trait 面・エンジンは無改変）。ロジックは新 core crate **`fetchmin`**（no_std 純粋計算）に一度だけ実装し、**hal-host の HTTP 経路を ureq から httpmin へ一本化**してホスト/Android が同一経路で同じ状態層を通る。
 > 前提 doc: [`roadmap/02 §no_std HTTP クライアント層`](02_android_port.md)（httpmin の契約）・[`architecture/02`](../architecture/02_hal_contract.md)（HAL 契約）。
@@ -41,7 +41,7 @@ Cookie を ureq 側（cookies feature）と httpmin 側（自前）で二重に�
 - **意味論の変化を 1 点宣言**: timeout が ureq の `timeout_global`（全体デッドライン）から syscall 単位のアイドルタイムアウト（15s）へ変わる——Android 経路と同じ意味論に揃う。slow-drip に切れない問題は既起票の backlog「fetch の全体デッドライン」に一本化する（本 closure では解かない。backlog 行の記述は本 doc 起票時に更新済み）。
 - リスクは挙動差の見落とし。緩和＝実サイト回帰（§10 検証計画）。MVP 検証済み経路を置き換えるため、一本化単独で commit を区切り、回帰を先に通してから状態層を載せる。
 
-## 4. crate 構成 — fetchmin と httpmin の拡張 [2026-7-17-http-state]
+## 4. crate 構成 — fetchmin と httpmin の拡張 [2026-7-18-http-state]
 
 **新 core crate `fetchmin`**（no_std＋alloc・依存＝httpmin と urlmin のみ・hal 非依存）。httpmin が「ワイヤ実務（1 回の GET）」なのに対し、fetchmin は「fetch を跨ぐ状態（Cookie・キャッシュ）と合成」を持つ:
 
@@ -58,7 +58,7 @@ Cookie を ureq 側（cookies feature）と httpmin 側（自前）で二重に�
 
 fetchmin を分離せず httpmin に統合する案は却下: httpmin は「OS も状態も知らない 1 回の GET」という小さく検証しやすい契約で APPROVE 済みであり、状態を混ぜると境界が崩れる。逆に fetchmin をさらに cookie/cache の 2 crate に割る案も却下: 両者は合成 fetch を共有し、単体テストは module 単位で独立に書けるため、crate を増やす便益がない（doc 数・crate 数最小化）。
 
-## 5. Cookie 設計（RFC 6265 サブセット） [2026-7-17-http-state]
+## 5. Cookie 設計（RFC 6265 サブセット） [2026-7-18-http-state]
 
 **受理（Set-Cookie の parse・RFC 6265 §5.2〜5.3 のサブセット）**:
 
@@ -95,7 +95,7 @@ fetchmin を分離せず httpmin に統合する案は却下: httpmin は「OS �
 - **third-party Cookie を区別しない**: 同上の理由で fetch に文脈が無く、サブリソース（他ドメインの CSS・画像）応答の Set-Cookie も受理する。実害はトラッキングされ得ること（機能は壊れない）。SameSite 判定と同じ backlog で扱う。
 - HttpOnly は JS が無いため実質常時満たされる（属性は保存し将来に備える）。
 
-## 7. HTTP キャッシュ設計（RFC 9111 サブセット・私的 UA キャッシュ） [2026-7-17-http-state]
+## 7. HTTP キャッシュ設計（RFC 9111 サブセット・私的 UA キャッシュ） [2026-7-18-http-state]
 
 **保存条件**（すべて満たす時のみ）:
 
@@ -124,7 +124,7 @@ fetchmin を分離せず httpmin に統合する案は却下: httpmin は「OS �
 - index: キー `cache/index`。1 行 1 エントリ（hash・サイズ・last_access）。eviction 判定（合計 > `MAX_CACHE_TOTAL_BYTES` で last_access 最古から `remove`）と起動時の全容把握に使う。index と entry の不整合（片方欠落・parse 不能）は該当エントリ破棄で自己修復（キャッシュは失っても正しさに影響しない）。
 - put の頻度: エントリ保存時に entry＋index を各 1 put。ヒット時の last_access 更新も index を 1 put（blob は数十 KiB 上限で軽量）。
 
-## 8. HAL への波及 [2026-7-17-http-state]
+## 8. HAL への波及 [2026-7-18-http-state]
 
 🔗依存: hal-boundary（trait 契約の変更を伴う）
 
