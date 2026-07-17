@@ -2,7 +2,7 @@
 
 > **これは何か**: fresh セッション再開用 pointer 集（前回=[`2026-07-17 深夜・Android 設計フェーズ完了版`](2026-07-17_handoff_android_design_complete.md)。環境の非自明ポイントは[`2026-07-17 昼の MVP 完成版`](2026-07-17_handoff_mvp_completion.md) §3 が正準——本 doc では繰り返さない）。
 > **必読順**: ルート `CLAUDE.md` → [`design/DEVELOPMENT.md`](../design/DEVELOPMENT.md) → [`architecture/00`](../design/architecture/00_overview.md) → 本 doc。
-> **user 方針（2026-07-18 更新）**: ①**実機（テスト・確保）以外は進んで良い**（設計・ホスト側実装とも解禁。旧「設計のみ」方針は上書き） ②デモ段階特例=独立レビュー APPROVE＋ログ機構整備で人間 ratify 不要（正典 [`DEVELOPMENT §5.1`](../design/DEVELOPMENT.md)）。
+> **user 方針（2026-07-18 更新）**: ①**実機（テスト・確保）以外は進んで良い**（旧「設計のみ」方針は上書き） ②**次セッションも実機テストは保留のまま、設計と実装を引き続き詰める**（ホスト側は完結まで可・Android 側はビルドまで可） ③デモ段階特例=独立レビュー APPROVE＋ログ機構整備で人間 ratify 不要（正典 [`DEVELOPMENT §5.1`](../design/DEVELOPMENT.md)）。
 
 ## 1. 到達点（このセッション）
 
@@ -23,7 +23,7 @@ roadmap/06 の**ホスト側実装・検証・コードレビューまで完了*
 3. **新 core crate `fetchmin`**（no_std。cookie/cache/合成 fetch・単体 31 件）。core 群 12 クレートに。
 4. **配線**: `hal::Storage::remove` 追加（writer/reader 同時）・HostNet が状態層内包・shell-host リロード=ForceRevalidate・ローカルサーバ E2E（キャッシュヒット=接続数で機械証明・Cookie redirect 往復・304）。
 5. **コードレビュー**: Round1 CONDITIONAL（Major1=Secure Cookie の平文上書き防止）→ 全件回収 → **APPROVE**。
-6. commit 列: f8a97e5→a860d60→a7ff563→d49b921→76d57db→c68626c→e978f3b→abb16aa→80d8564→c1b4d73→8401063→302eebd。
+6. commit 列: f8a97e5→a860d60→a7ff563→d49b921→76d57db→c68626c→e978f3b→abb16aa→80d8564→c1b4d73→8401063→302eebd→27699f9（以降＝本 handoff の確定 commit）。
 
 ## 3. 次の一手（候補・未選択）
 

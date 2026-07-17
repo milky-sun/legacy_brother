@@ -2,7 +2,7 @@
 
 - [デモ段階の ratify 特例](demo-phase-ratify-waiver.md) — レビュー APPROVE＋ログ機構で人間 ratify 不要（正典=DEVELOPMENT §5.1）。対象 OS 下限は Android 4.4+/API19 に user 確定（2026-07-17）
 
-- **セッション再開はまず handoff**: `docs/sessions/2026-07-18_handoff_http_state_design.md`（最新: roadmap/06=Cookie＋キャッシュを設計→**ホスト実装・検証・コードレビューまで完了（実2b）**。**user 方針 2026-07-18=実機以外は解禁**）→ 環境の非自明ポイントは `docs/sessions/2026-07-17_handoff_mvp_completion.md` §3
+- **セッション再開はまず handoff**: `docs/sessions/2026-07-18_handoff_http_state_design.md`（最新: roadmap/06=Cookie＋キャッシュを設計→**ホスト実装・検証・コードレビューまで完了（実2b）**。**user 方針 2026-07-18=実機以外は解禁・次セッションも実機保留のまま設計と実装を続行**）→ 環境の非自明ポイントは `docs/sessions/2026-07-17_handoff_mvp_completion.md` §3
 
 - 開発・文書ルールの正典: `docs/design/DEVELOPMENT.md`（鉄律=移植性最上位・レビュー規約・進め方）
 - 設計の入口: `docs/design/architecture/00_overview.md`（**実3＝MVP 完成・検証済 2026-07-17**）
