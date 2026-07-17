@@ -15,7 +15,13 @@
      TimeProvider で letsencrypt.org と実 TLS ハンドシェイク成立**（証明書検証の反証テスト込み）。
      実機は Wi-Fi 不能→ **`adb reverse` の USB トンネル**で計測（TLS はエンドツーエンドで有効）。
      ring 乱数は API28 `getrandom` シンボル非依存（syscall＋/dev/urandom）。socket は**ネイティブ層
-     libc 直叩きを正式採用**。残 Blocker＝no_std HTTP 層・DNS 実行実測・JNI 型設計・4.x 実機
+     libc 直叩きを正式採用**。
+   - **（同日さらに追記）no_std HTTP 層も設計→実装→実機 E2E まで完了**: 設計は roadmap/02
+     §no_std HTTP クライアント層（独立レビュー 2 Round APPROVE）、実装は新 core crate
+     **`crates/httpmin`**（単体 37 件・コードレビュー APPROVE・CR/LF 注入ガード込み）。
+     実機 E2E＝implement/12 N5（letsencrypt.org を CL framing＋gzip 伸長込み取得。rustls unbuffered の
+     `httpmin::Stream` ラッパ＝hal-android の雛形も実証）。core 群は 11 クレートに。
+     残 Blocker＝DNS 実行実測・JNI 型設計・TimeProvider の HAL 配線・4.x 実機
 2. **画像表示（`<img>`+png/jpeg）を設計→レビュー→実装→検証まで完了**（設計＝[`roadmap/05`](../design/roadmap/05_images.md)・実装/検証記録＝[`implement/11`](../implement/11_images_plan.md)）:
    - 新クレート **imagedec**（zune-jpeg/zune-png 委譲・no_std 実証済み）。core 群は 10 クレートに
    - load 段取得（ユニーク URL 32・64MiB ガード）・置換インライン・Image 命令・最近傍 blit
@@ -31,7 +37,7 @@
 ## 3. 次の一手（候補・user 未選択）
 
 1. **画像表示の実3 昇格 ratify**（人間レビュー→architecture/01・00 へ吸収→roadmap/05 撤去。昇格チェックリストは DEVELOPMENT §2.5.1）
-2. **Android 移植の設計続行**（[`roadmap/02`](../design/roadmap/02_android_port.md) 残 Blocker: **no_std HTTP クライアント層**（最大の未設計）・DNS 実行実測・TimeProvider の HAL 配線・JNI 型設計。ビルドチェーン・暗号・socket・rustls 統合はすべて実測 go 済み）
+2. **Android 移植の続行**（[`roadmap/02`](../design/roadmap/02_android_port.md) 残: **JNI 型設計**（最後の大物設計）・DNS 実行実測・TimeProvider の HAL 配線・4.x 実機。ビルドチェーン・暗号・socket・rustls・HTTP 層はすべて完了——**hal-android 本実装に着手できる状態**）
 3. backlog（タブ・Shift_JIS・テーブルレイアウト・取得の非同期化等——[`roadmap/04`](../design/roadmap/04_backlog.md)）
 
 ## 4. レビュー結果（回収済み）
