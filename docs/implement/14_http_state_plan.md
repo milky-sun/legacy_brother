@@ -1,16 +1,18 @@
 # HTTP 状態層の実装 Plan（fetchmin＋hal-host 一本化） [2026-7-18-http-state]
 
-> 状態: 実1 Plan済 · 最終更新: 2026-07-18 · SoT: 設計は [`roadmap/06`](../design/roadmap/06_http_state.md)（設3=実0・レビュー APPROVE 済）
-> **これは何か**: roadmap/06 を実装へ落とすコード列挙・配線・commit 区切り。設計判断はここに書かない（roadmap/06 が正準）。
-> 進行: 本 doc の「commit 区切り」順に実装し、済んだ区切りへ ✅ を付ける。
+> 状態: 実2b 実装済・検証要 · 最終更新: 2026-07-18 · SoT: 設計は [`roadmap/06`](../design/roadmap/06_http_state.md)
+> **これは何か**: roadmap/06 を実装へ落とすコード列挙・配線・commit 区切り＋検証記録。設計判断はここに書かない（roadmap/06 が正準）。
+> ホスト側は実装・検証・コードレビュー回収まで完了（下の検証記録）。残＝hal-android 配線・実機（Android 本実装フェーズ・user 保留）。
 
 ## commit 区切り（設計 §3 の順序どおり・各区切りでテスト green）
 
-1. **一本化**: hal-host の http(s) を httpmin 経路へ置換（ureq 除去）→ 実サイト回帰
-2. **httpmin 拡張**: `fetch_with`・`CookieJar` hook・`first_hop_headers`（既存 fetch 挙動保存）
-3. **fetchmin crate**: cookie module → cache module → 合成 fetch（module ごとに commit 可）
-4. **配線**: `hal::Storage::remove`＋HostNet の状態層切替＋shell-host（リロード＝ForceRevalidate）
-5. **E2E＋docs 整理**（roadmap/06 → 実2b・本 doc へ検証記録）
+1. ✅ **一本化**: hal-host の http(s) を httpmin 経路へ置換（ureq 除去）→ 実サイト回帰（c68626c）
+2. ✅ **httpmin 拡張**: `fetch_with`・`CookieJar` hook・`first_hop_headers`（既存 fetch 挙動保存）（e978f3b）
+3. ✅ **fetchmin crate**: cookie module → cache module → 合成 fetch（abb16aa）
+4. ✅ **配線**: `hal::Storage::remove`＋HostNet の状態層切替＋shell-host（リロード＝ForceRevalidate）（80d8564）
+5. ✅ **E2E＋docs 整理**（c1b4d73・コードレビュー回収=8401063）
+
+**Plan からの実装時逸脱（記録）**: ①`CookieJar::cookie_header` は `&mut self`（送出時の last_access＝LRU 根拠更新のため） ②E2E は httpbin.org でなく**テスト内ローカル HTTP サーバ**（外部依存なし・接続数カウントで「ネット不発」を機械証明・常時実行に格上げ） ③キャッシュキーは `cache_<hex>`（`/` 不可＝Storage キー字種制限。roadmap/06 に反映済み）。
 
 ## 1. 一本化（hal-host）
 
@@ -45,8 +47,10 @@
 - `HostNet`: `new(state: HostStorage)` へ変更（`RefCell` 内包・`SystemTime` で now）。`set_force_revalidate(bool)` を追加。`fetch` は fetchmin::fetch 経由へ。
 - `shell-host/src/main.rs`: `Browser::new` で Net 用の `HostStorage` を注入（`crates/shell-host/src/main.rs:88`）・`reload`（`:231`）で set→navigate 完了後に解除。
 
-## 5. 検証記録（実施時に追記）
+## 5. 検証記録（2026-07-18 実施）
 
-- [ ] 全ワークスペーステスト green・`cargo build -p fetchmin` 単体（no_std 純度）・`cargo tree -p fetchmin` で std 混入なし
-- [ ] 一本化回帰（render_fixture 3 サイト）
-- [ ] httpbin.org Cookie 往復・キャッシュ再訪ヒット（ログで 2 回目ネット不発）
+- [x] 全ワークスペーステスト green（27 suite。fetchmin 31・httpmin 42・hal-host 11）・`cargo build -p fetchmin` 単体 OK・`cargo tree -p fetchmin` は httpmin/httparse/miniz_oxide/adler2/urlmin のみ（std 混入なし）
+- [x] 一本化回帰: `render_fixture` で example.com（190px/リンク1）・letsencrypt.org（5594px/リンク178・画像/CJK 込み目視確認）・ja.wikipedia.org（4370px/リンク136）——TLS・gzip・chunked・redirect を実サイトで確認。実ネット ignored テスト 2 件も green
+- [x] Cookie 往復・キャッシュヒット・ForceRevalidate: テスト内ローカル HTTP サーバで決定的に検証（`crates/hal-host/src/net.rs:e2e_cache_second_fetch_skips_network` ほか 3 件——キャッシュヒットは**接続数が増えない**ことで機械証明）
+- [x] 独立コードレビュー: Round1 CONDITIONAL（Major1=Secure Cookie の平文上書き・Minor2）→ 全件回収（8401063）→ 回収確認 APPROVE
+- [ ] Android 実機（hal-android 本実装フェーズに合流・user 保留）

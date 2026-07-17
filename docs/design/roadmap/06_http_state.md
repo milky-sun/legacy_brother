@@ -1,6 +1,6 @@
 # Cookie と HTTP キャッシュ — HTTP 状態層 [2026-7-17-http-state]
 
-> 状態: 設3=実0 設計確定 · 最終更新: 2026-07-18 · SoT: このdoc（独立レビュー Round1 APPROVE・Minor 5 全回収の回収確認済＝デモ特例の条件成立。配置が roadmap なのは実装・検証が残るため——昇格は冒頭予約どおり検証後）
+> 状態: 実2b 実装済・検証要 · 最終更新: 2026-07-18 · SoT: このdoc（設計レビュー APPROVE→ホスト側は実装・検証・コードレビュー回収まで完了＝[`implement/14`](../../implement/14_http_state_plan.md)。**残＝hal-android 配線（§8）と実機**——Android 本実装フェーズに合流。昇格は冒頭予約どおり全検証後）
 > **昇格予約**: 設計確定・実装・検証済で [`architecture/02`](../architecture/02_hal_contract.md) へ吸収する——①§trait 契約の表へ `Storage::remove` 追記 ②§ホスト実装の Net 行を httpmin 経路へ書き換え ③新節「HTTP 状態層（Cookie・キャッシュ）」を追加。crate 一覧（[`architecture/00 §クレート構成`](../architecture/00_overview.md)）へ `fetchmin` を追記し、本 doc を撤去。
 > **核心**: Cookie と HTTP キャッシュは「fetch の前後に挟まる HTTP の状態」であり、**エンジン外・`hal::Net` 実装の内側**に置く（trait 面・エンジンは無改変）。ロジックは新 core crate **`fetchmin`**（no_std 純粋計算）に一度だけ実装し、**hal-host の HTTP 経路を ureq から httpmin へ一本化**してホスト/Android が同一経路で同じ状態層を通る。
 > 前提 doc: [`roadmap/02 §no_std HTTP クライアント層`](02_android_port.md)（httpmin の契約）・[`architecture/02`](../architecture/02_hal_contract.md)（HAL 契約）。

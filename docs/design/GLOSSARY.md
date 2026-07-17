@@ -19,7 +19,7 @@ closure＝「独立して収束させたい設計のまとまり」。名は意�
 | `android-port` | [`roadmap/02`](roadmap/02_android_port.md) | Android 4 移植（Java+JNI・rustls 同梱・Surface） |
 | `video-overlay` | [`roadmap/03`](roadmap/03_video.md) | 動画のプラットフォームサーフェス合成 |
 | `images` | [`roadmap/05`](roadmap/05_images.md)・crates/imagedec | `<img>` 表示（load 段取得・zune 委譲デコード・置換インライン） |
-| `http-state` | [`roadmap/06`](roadmap/06_http_state.md) | Cookie＋HTTP キャッシュの状態層（fetchmin・hal-host の httpmin 一本化を含む） |
+| `http-state` | [`roadmap/06`](roadmap/06_http_state.md)・crates/fetchmin | Cookie＋HTTP キャッシュの状態層（fetchmin・hal-host の httpmin 一本化を含む） |
 | `doc-system` | [`DEVELOPMENT.md`](DEVELOPMENT.md) | 文書体系そのもの（kagemusha 移植）。本体 doc はタグ運用対象外のため設計日タグには現れない |
 | `index` | —（closure でない） | 複数 closure を束ねる親見出し・概説 |
 
