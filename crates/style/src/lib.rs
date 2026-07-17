@@ -127,8 +127,16 @@ fn compute_element(
 ) -> ComputedStyle {
     let mut style = ComputedStyle::inherited_from(parent);
 
+    // インラインスタイル（`style` 属性）は関数スコープで先に確保し、matched が
+    // 借用しても生存させる（roadmap/08 inline-style）。属性値は html tokenizer で
+    // 文字参照デコード済み・parse_declarations は非デコードのため二重処理はない。
+    let inline_decls: Vec<css::Declaration> = el
+        .attr("style")
+        .map(css::parse_declarations)
+        .unwrap_or_default();
+
     // マッチする宣言を (origin, 詳細度, 出現順) で収集して安定ソート
-    // origin: UA=0（sheets[0]）・author=1（以降）
+    // origin: UA=0（sheets[0]）・author=1（以降）・inline=2（最優先）
     let mut matched: Vec<((u8, (u32, u32, u32), u32), &css::Declaration)> =
         Vec::new();
     let mut order: u32 = 0;
@@ -145,6 +153,13 @@ fn compute_element(
             }
             order += 1;
         }
+    }
+    // インライン宣言を origin=2 で注入。順序値 order を各宣言に振り、key 自体で
+    // ソース左→右を保証する（安定ソートの副作用に依存しない——例
+    // `style="margin:0;margin-left:5px"` は左 5px）。詳細度は origin が支配。
+    for d in &inline_decls {
+        matched.push(((2, (0, 0, 0), order), d));
+        order += 1;
     }
     matched.sort_by(|a, b| a.0.cmp(&b.0));
 
@@ -261,6 +276,71 @@ mod tests {
     fn later_rule_wins_same_specificity() {
         let (d, s) = styled("<p>x</p>", "p { color: red } p { color: blue }");
         assert_eq!(style_of(&d, &s, "p").color, Color::rgb(0, 0, 0xFF));
+    }
+
+    #[test]
+    fn inline_style_beats_selector_and_ua() {
+        // inline(origin=2) が author セレクタ(origin=1) に勝つ
+        let (d, s) = styled(
+            r#"<p style="color:red">x</p>"#,
+            "p { color: blue }",
+        );
+        assert_eq!(style_of(&d, &s, "p").color, Color::rgb(0xFF, 0, 0));
+        // inline が UA(origin=0) にも勝つ（UA: a{color:#00EE}）
+        let (d2, s2) = styled(r#"<a href=y style="color:black">z</a>"#, "");
+        assert_eq!(style_of(&d2, &s2, "a").color, Color::rgb(0, 0, 0));
+    }
+
+    #[test]
+    fn inline_display_none() {
+        let (d, s) = styled(r#"<p style="display:none">x</p>"#, "");
+        assert_eq!(style_of(&d, &s, "p").display, Display::None);
+    }
+
+    #[test]
+    fn inline_font_size_percent_on_parent() {
+        // 親 div の font-size 20px に対し inline 150% → 30px（em 基準 2 パス）
+        let (d, s) = styled(
+            r#"<div style="font-size:20px"><p style="font-size:150%">x</p></div>"#,
+            "",
+        );
+        assert_eq!(style_of(&d, &s, "p").font_size, 30.0);
+    }
+
+    #[test]
+    fn inline_same_property_last_wins() {
+        // 同一プロパティ二重指定はソース後方が勝つ（M1: order で保証）
+        let (d, s) = styled(r#"<p style="color:red;color:blue">x</p>"#, "");
+        assert_eq!(style_of(&d, &s, "p").color, Color::rgb(0, 0, 0xFF));
+    }
+
+    #[test]
+    fn inline_shorthand_then_longhand_order() {
+        // margin ショートハンド → margin-left ロングハンドの順で左 5px（M1）
+        let (d, s) = styled(r#"<p style="margin:0;margin-left:5px">x</p>"#, "");
+        let p = style_of(&d, &s, "p");
+        assert_eq!(p.margin.left, 5.0);
+        assert_eq!(p.margin.top, 0.0);
+    }
+
+    #[test]
+    fn inline_multiple_and_unknown_ignored() {
+        let (d, s) = styled(
+            r#"<p style="color:red;background-color:silver;position:absolute">x</p>"#,
+            "",
+        );
+        let p = style_of(&d, &s, "p");
+        assert_eq!(p.color, Color::rgb(0xFF, 0, 0));
+        assert_eq!(p.background, Some(Color::rgb(0xC0, 0xC0, 0xC0)));
+        // position は未対応で無視（panic せず・display 既定 block のまま）
+        assert_eq!(p.display, Display::Block);
+    }
+
+    #[test]
+    fn no_style_attr_unchanged() {
+        // style 無し要素は従来どおり（selector 由来のみ）
+        let (d, s) = styled("<p>x</p>", "p { color: green }");
+        assert_eq!(style_of(&d, &s, "p").color, Color::rgb(0, 0x80, 0));
     }
 
     #[test]

@@ -240,7 +240,10 @@ fn read_ident(part: &str, from: usize) -> Option<(String, usize)> {
     Some((String::from(&part[from..i]), i))
 }
 
-fn parse_declarations(text: &str) -> Vec<Declaration> {
+/// 宣言ブロック（`name:value;…`・中括弧無し）をパースする。
+/// `parse_stylesheet` のルール本体と、`style` 属性（インラインスタイル
+/// ——roadmap/08 inline-style）の両方から使う公開入口。
+pub fn parse_declarations(text: &str) -> Vec<Declaration> {
     let mut out = Vec::new();
     for piece in text.split(';') {
         let piece = piece.trim();
