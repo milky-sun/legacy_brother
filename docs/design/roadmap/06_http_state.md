@@ -120,8 +120,8 @@ fetchmin を分離せず httpmin に統合する案は却下: httpmin は「OS �
 
 **格納（StateStore 上のレイアウト）**:
 
-- entry: キー `cache/<url の FNV-1a 64bit hex>`。ハッシュは**既定ポート（http:80／https:443）を剥がした正規化 URL** に対して取る（urlmin は明示 `:80` を保持して表示するため、正規化しないと同一リソースが重複エントリになる）。値＝テキストヘッダ部（書式バージョン・完全 URL（hash 衝突照合用。不一致なら miss 扱いで上書き）・stored_at・initial_age・status・content_type・etag・last_modified・計算済み lifetime）＋空行＋body バイト列。
-- index: キー `cache/index`。1 行 1 エントリ（hash・サイズ・last_access）。eviction 判定（合計 > `MAX_CACHE_TOTAL_BYTES` で last_access 最古から `remove`）と起動時の全容把握に使う。index と entry の不整合（片方欠落・parse 不能）は該当エントリ破棄で自己修復（キャッシュは失っても正しさに影響しない）。
+- entry: キー `cache_<url の FNV-1a 64bit hex>`（区切りに `/` を使わないのは hal-host Storage のキー字種制限 `[A-Za-z0-9_-]`＝パストラバーサル防止に合わせるため——`crates/hal-host/src/storage.rs:path_for`）。ハッシュは**既定ポート（http:80／https:443）を剥がした正規化 URL** に対して取る（urlmin は明示 `:80` を保持して表示するため、正規化しないと同一リソースが重複エントリになる）。値＝テキストヘッダ部（書式バージョン・完全 URL（hash 衝突照合用。不一致なら miss 扱いで上書き）・stored_at・initial_age・status・content_type・etag・last_modified・計算済み lifetime）＋空行＋body バイト列。
+- index: キー `cache_index`。1 行 1 エントリ（hash・サイズ・last_access）。eviction 判定（合計 > `MAX_CACHE_TOTAL_BYTES` で last_access 最古から `remove`）と起動時の全容把握に使う。index と entry の不整合（片方欠落・parse 不能）は該当エントリ破棄で自己修復（キャッシュは失っても正しさに影響しない）。
 - put の頻度: エントリ保存時に entry＋index を各 1 put。ヒット時の last_access 更新も index を 1 put（blob は数十 KiB 上限で軽量）。
 
 ## 8. HAL への波及 [2026-7-18-http-state]

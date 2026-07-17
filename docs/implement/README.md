@@ -17,3 +17,6 @@
 | [09_mvp_verification.md](09_mvp_verification.md) | 実3 | MVP 検証記録（全 11 項目クリア・2026-07-17 完成判定） |
 | [10_android_blocker_probe.md](10_android_blocker_probe.md) | 実3 | Android blocker 実測（API19 ビルド go・ring 実機実行 go） |
 | [11_images_plan.md](11_images_plan.md) | 実2b | 画像表示（imagedec・置換インライン・Image 命令）＋検証記録 |
+| [12_android_net_probe.md](12_android_net_probe.md) | 実3 | Android net/TLS probe（libc socket・rustls no_std 実機実測） |
+| [13_httpmin_plan.md](13_httpmin_plan.md) | 実2b | httpmin（no_std HTTP/1.1。単体 37 件・実機 E2E 済） |
+| [14_http_state_plan.md](14_http_state_plan.md) | 実1 | HTTP 状態層（fetchmin・httpmin 拡張・hal-host 一本化・配線） |
