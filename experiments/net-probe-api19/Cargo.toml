@@ -1,0 +1,21 @@
+[package]
+name = "net-probe-api19"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+# socket 経路＋rustls no_std の実機実測 probe（implement/12・N1/N2）。
+# no_std cdylib から libc socket 直叩き・rustls unbuffered ハンドシェイクを実行する。
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+libc = { version = "0.2", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+webpki-roots = "0.26"
+
+[profile.release]
+panic = "abort"
+opt-level = "z"
+
+[workspace]

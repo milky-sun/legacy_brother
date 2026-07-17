@@ -2,5 +2,6 @@
 experiments/*/target
 experiments/*/Cargo.lock
 experiments/loader/loader
+experiments/loader/net_loader
 .DS_Store
 .claude/scheduled_tasks.lock
