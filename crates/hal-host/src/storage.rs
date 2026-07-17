@@ -63,6 +63,29 @@ impl Storage for HostStorage {
             eprintln!("storage put rejected: invalid key {key:?}");
         }
     }
+
+    fn remove(&mut self, key: &str) {
+        if let Some(path) = self.path_for(key) {
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => eprintln!("storage remove failed: {}: {e}", path.display()),
+            }
+        }
+    }
+}
+
+/// fetchmin の永続化面は hal::Storage をそのまま adapter する（roadmap/06 §4）
+impl fetchmin::StateStore for HostStorage {
+    fn get(&self, key: &str) -> Option<Vec<u8>> {
+        Storage::get(self, key)
+    }
+    fn put(&mut self, key: &str, value: &[u8]) {
+        Storage::put(self, key, value);
+    }
+    fn remove(&mut self, key: &str) {
+        Storage::remove(self, key);
+    }
 }
 
 #[cfg(test)]
@@ -80,6 +103,16 @@ mod tests {
         s.put("bookmarks", b"[1,2,3]");
         assert_eq!(s.get("bookmarks").as_deref(), Some(&b"[1,2,3]"[..]));
         assert_eq!(s.get("nothing"), None);
+    }
+
+    #[test]
+    fn remove_deletes_and_tolerates_missing() {
+        let mut s = temp_storage("rm");
+        s.put("cache_x", b"data");
+        s.remove("cache_x");
+        assert_eq!(s.get("cache_x"), None);
+        s.remove("cache_x"); // 無いキーは何もしない（panic しない）
+        s.remove("../evil"); // 不正キーも無害
     }
 
     #[test]

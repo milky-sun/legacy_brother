@@ -10,5 +10,6 @@ license.workspace = true
 [dependencies]
 hal = { path = "../hal" }
 httpmin = { path = "../httpmin" }
+fetchmin = { path = "../fetchmin" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "0.26"

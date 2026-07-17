@@ -21,7 +21,15 @@ fn main() {
     let mut eng = engine::Engine::new();
     let font = hal_host::HostFontProvider::new().expect("font");
     eng.ensure_font(&font).expect("font ctx");
-    let net = hal_host::HostNet::new();
+    // 検証ツールは使い捨ての状態層（プロファイルのキャッシュ/Cookie と
+    // 干渉させず、実行ごとに素の取得を再現する）
+    let state_dir = std::env::temp_dir().join(format!(
+        "lb_fixture_state_{}",
+        std::process::id()
+    ));
+    let net = hal_host::HostNet::new(
+        hal_host::HostStorage::with_dir(state_dir).expect("state dir"),
+    );
     // Net trait の可視化（dyn 化のため）
     let _: &dyn Net = &net;
 

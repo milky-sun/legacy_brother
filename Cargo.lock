@@ -564,6 +564,7 @@ version = "0.1.0"
 name = "hal-host"
 version = "0.1.0"
 dependencies = [
+ "fetchmin",
  "hal",
  "httpmin",
  "rustls",

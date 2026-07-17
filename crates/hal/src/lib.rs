@@ -36,10 +36,13 @@ pub trait Net {
     fn fetch(&self, url: &str) -> Result<Response, NetError>;
 }
 
-/// key-value 永続化（ブックマーク・履歴）。呼び手は shell。
+/// key-value 永続化（ブックマーク・履歴・Cookie/キャッシュ）。
+/// 呼び手は shell と Net 実装（HTTP 状態層——roadmap/06）。
 pub trait Storage {
     fn get(&self, key: &str) -> Option<Vec<u8>>;
     fn put(&mut self, key: &str, value: &[u8]);
+    /// キーごと削除（キャッシュ eviction に必須）。無いキーは何もしない
+    fn remove(&mut self, key: &str);
 }
 
 /// 現在時刻（履歴タイムスタンプ）。呼び手は shell。

@@ -92,9 +92,13 @@ impl Browser {
         engine.ensure_font(&font).map_err(|e| e.to_string())?;
         let storage = hal_host::HostStorage::new()
             .map_err(|e| format!("ストレージ初期化失敗: {e}"))?;
+        // Net の状態層（Cookie/キャッシュ）用に同じプロファイルの Storage を注入
+        // （キーは分離: bookmarks/history と cookies/cache_*——roadmap/06 §8）
+        let net_state = hal_host::HostStorage::new()
+            .map_err(|e| format!("ストレージ初期化失敗: {e}"))?;
         Ok(Browser {
             engine,
-            net: hal_host::HostNet::new(),
+            net: hal_host::HostNet::new(net_state),
             storage,
             clock: hal_host::HostClock,
             address: String::new(),
@@ -236,6 +240,9 @@ impl Browser {
         if url.is_empty() {
             return;
         }
+        // リロード＝fresh でもキャッシュ検証を強制（寿命はこのナビゲーション
+        // 単位・解除は shell 責務——roadmap/06 §7）
+        self.net.set_force_revalidate(true);
         // リロードは履歴位置を保って差し替え
         match self.load_or_internal(&url) {
             Ok(doc) => {
@@ -258,6 +265,8 @@ impl Browser {
                 self.overlay = Some(doc);
             }
         }
+        // navigate 完了（Frame 確定）＝ForceRevalidate の寿命ここまで
+        self.net.set_force_revalidate(false);
     }
 
     fn back(&mut self, width: u32) {
