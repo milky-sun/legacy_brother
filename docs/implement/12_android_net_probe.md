@@ -35,7 +35,7 @@
 | N2 | ✅ go | `probe_tls` が **letsencrypt.org と実 TLS ハンドシェイク成立**、HTTPS GET で平文 91,328 byte（`HTTP/1.0 200 OK`）受信。rustls 0.23.42 no_std（unbuffered）＋ring＋webpki-roots＋libc `time()` の TimeProvider がすべて実機側で動作 |
 | N2 反証 | ✅ 期待通り失敗 | `probe_tls_badhost`（検証名だけ `wrong-host.example.com` に変更）は `InvalidCertificate(NotValidForNameContext …)` で **-24 拒否**——証明書検証が実際に効いている証拠 |
 | N3 | ✅ go | 未定義シンボル 20 種（socket 系・`syscall`・`open/read/poll`・`time`・`getauxval` 等）は **API19 スタブ libc/libdl にすべて存在**（照合時は `@@LIBC` 版サフィックスを剥がすこと） |
-| N4 | ✅ go | httparse 1.9・miniz_oxide 0.8（いずれも `default-features = false`）が armv7 no_std ビルド通過・**新規の未解決シンボルゼロ**・実機で `probe_http_parse` が期待値 205（ヘッダ 2 件 parse＋"hello" の zlib 伸長）を返却 |
+| N4 | ✅ go | httparse 1.x（実測解決 **1.10.1**）・miniz_oxide 0.8.9（いずれも `default-features = false`）が armv7 no_std ビルド通過・**新規の未解決シンボルゼロ**・実機で `probe_http_parse` が期待値 205（ヘッダ 2 件 parse＋"hello" の zlib 伸長）を返却 |
 
 **実行環境**: KYV43（Android 7.1.2・armeabi-v7a 互換モード）＋ `adb reverse tcp:8080/8443`。host 側は
 `python3 -m http.server 8080` と `host/tls_relay.py`（letsencrypt.org:443 素通し）。

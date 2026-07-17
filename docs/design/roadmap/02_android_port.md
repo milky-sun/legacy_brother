@@ -41,42 +41,59 @@
 
 ### 境界（httpmin は OS・socket・TLS・DNS を知らない）
 
+- `StreamError`（httpmin 定義）: `Dns / Connect / Tls / Timeout / Io` の 5 種。発生源は Connector/Stream
+  実装側で、httpmin はこれを**機械的に** `hal::NetError` へ写像する（下のエラー写像節）。
 - `Stream` trait（httpmin 定義・no_std）: `read(&mut [u8]) -> Result<usize, StreamError>` /
-  `write_all(&[u8]) -> Result<(), StreamError>`。**タイムアウトの実計時は Stream 実装側の責務**
+  `write_all(&[u8]) -> Result<(), StreamError>`。**`read` の `Ok(0)` ＝ 対向クローズ（EOF）**——EOF 終端
+  framing と途中切断の区別はこの契約に立つ。**タイムアウトの実計時は Stream 実装側の責務**
   （httpmin は no_std で時刻を持たない）——期限超過は `StreamError::Timeout` として返る契約。
-- `Connector` trait（httpmin 定義）: `connect(host, port, tls) -> Result<Stream 実装, StreamError>`。
-  リダイレクトがホスト・スキームを跨ぐため接続の張り直しは httpmin が指示し、実際の確立は注入側が行う。
+- `Connector` trait（httpmin 定義）: `connect(host, port, tls) -> Result<Box<dyn Stream>, StreamError>`
+  （no_std＋alloc のため `Box<dyn Stream>` で返す）。リダイレクトがホスト・スキームを跨ぐため
+  接続の張り直しは httpmin が指示し、実際の確立は注入側が行う。
 - **hal-android 側の実装**: libc socket 直叩き＋`SO_RCVTIMEO`/`SO_SNDTIMEO`（TCP）、rustls unbuffered を
   `Stream` に包んだ TLS 版（駆動パターンは implement/12 実測済み）。DNS は `getaddrinfo`（実行実測は残項目）。
 - **hal-host は当面 ureq のまま**（挙動保存・MVP 検証済みの経路を壊さない）。httpmin へ寄せて経路を一本化する
-  選択は [`roadmap/04`](04_backlog.md) 行き。
+  選択は [`roadmap/04`](04_backlog.md) 行き（起票済み）。
+
+### 公開 API（httpmin → hal::Response の写像）
+
+httpmin の成功戻りは **status・ヘッダ（生値）・body・final_url** を持つ応答型。
+**final_url ＝ リダイレクト確定後に最後に fetch した絶対 URL**（urlmin `Url` の文字列表現）——
+hal 契約「最終 URL は相対リンク解決の基底」（[`architecture/02`](../architecture/02_hal_contract.md)）の要。
+hal-android はこれを `hal::Response` へ写像する: Content-Type は**ヘッダ名の大文字小文字を無視して**取り出し、
+値は加工せずそのまま渡す（hal-host が生値を渡すのと同じ——`crates/hal-host/src/net.rs:fetch`）。
 
 ### 機能スコープ（hal-host の ureq 経路とパリティ・稼働に効く値は定数明示）
 
 | 項目 | 仕様 |
 |---|---|
 | メソッド | GET のみ（エンジンの呼び口が fetch のみ。POST はフォーム対応時に拡張） |
-| プロトコル | リクエストは HTTP/1.1（Host 必須）＋ `Connection: close`。keep-alive は backlog |
-| 応答 parse | httparse（ステータス行＋ヘッダ・ヘッダ上限 8KiB） |
-| body framing | Content-Length ／ chunked（`httparse::parse_chunk_size` 委譲）／ EOF 終端（HTTP/1.0 応答）の 3 種 |
-| 圧縮 | `Accept-Encoding: gzip, deflate` を明示送出。伸長は miniz_oxide（gzip コンテナヘッダ RFC 1952 の parse のみ自作） |
-| リダイレクト | 301/302/303/307/308・**上限 5**・Location は urlmin `resolve` で相対解決（`crates/urlmin/src/lib.rs:resolve`）・http↔https 跨ぎ可 |
+| プロトコル | リクエストは HTTP/1.1（Host 必須）＋ `Connection: close`。keep-alive は backlog（起票済み） |
+| 応答 parse | httparse（ステータス行＋ヘッダ）。**ヘッダ総量上限 64KiB**（ureq 既定＝hal-host 実効値とパリティ）・ヘッダ本数上限 `MAX_HEADERS = 64`（httparse の固定配列・超過は `Io`） |
+| 中間応答・no-body | **1xx（100/103 Early Hints 等）は読み捨てて次のステータス行を再 parse**（ループ）。204/304 は body 無しとして扱う |
+| body framing | ヘッダで決まる（応答の HTTP バージョンでは決めない・RFC 9112 §6.3）: **優先順位 chunked ＞ Content-Length ＞ EOF 終端**。両方出現時は chunked を採用し CL は無視（smuggling 対策）。EOF 終端＝CL も chunked も無い応答（HTTP/1.0 を含む）で `read`=`Ok(0)` まで |
+| chunked 詳細 | サイズ行 parse は `httparse::parse_chunk_size` 委譲（`Partial` は追加受信で再試行）。**チャンクデータ後の CRLF・0 チャンク後の trailer は読み捨て**（自作範囲） |
+| 圧縮 | **`Accept-Encoding: gzip` のみ**明示送出（ureq 既定とパリティ。deflate は送らない）。伸長は miniz_oxide の raw DEFLATE（`decompress_to_vec_with_limit`）＋ **gzip コンテナ（RFC 1952）の parse は自作**: FLG の optional フィールド（FEXTRA/FNAME/FCOMMENT/FHCRC）を skip、**フッタ CRC32/ISIZE は検証せず読み捨て**（伸長成功＋上限ガードで足りる）。`Content-Encoding` が gzip/identity 以外＝`Io` |
+| リダイレクト | 301/302/303/307/308・**上限 10**（ureq 既定とパリティ・超過は `Io`）・Location は urlmin `resolve` で相対解決（`crates/urlmin/src/lib.rs:resolve`）・http↔https 跨ぎ可。**Location 欠落 or resolve 不能＝その 3xx 応答をそのまま返す**（body 返却）。非 http(s) スキームへの redirect＝`UnsupportedScheme`。注記: urlmin は userinfo・IPv6 ブラケットを扱わない（レガシー閲覧では実害稀・必要になったら urlmin 側に起票） |
 | ステータス | 4xx/5xx もボディを返す（hal 契約: コンテンツとして描画） |
-| 上限 | `MAX_BODY_BYTES = 32MiB`（hal-host と同値）。伸長後サイズにも適用（圧縮爆弾ガード） |
-| timeout | httpmin は計時しない。hal-android の socket timeout（15s・hal-host と同値）が実体 |
+| 上限 | `MAX_BODY_BYTES = 32MiB`——**値は hal-host と同値・適用点は強化**: wire バイトに加え**伸長後サイズにも適用**（`_with_limit` 変種で機械的に切る。hal-host の ureq は伸長前のみで gzip 爆弾に無防備——backlog に起票済み） |
+| timeout | httpmin は計時しない。hal-android の `SO_RCVTIMEO`/`SO_SNDTIMEO`（15s）が実体。**意味論差に注意**: hal-host の `timeout_global` は全体デッドライン、こちらは syscall 単位のアイドルタイムアウト（slow-drip には切れない）——全体デッドラインは backlog |
 
 ### エラー写像（httpmin → hal::NetError）
 
-DNS 失敗=`Dns`・connect 失敗=`Connect`・TLS 失敗=`Tls`（いずれも Connector/Stream 実装側で発生）、
-`StreamError::Timeout`=`Timeout`、parse 不能・framing 破綻・上限超過=`Io`、
-`http`/`https` 以外=`UnsupportedScheme`（`file://` の分岐は hal 実装層——hal-host 踏襲）。
+`StreamError` の `Dns/Connect/Tls/Timeout/Io` は**同名の `NetError` へ機械写像**。httpmin 自身が生むのは:
+parse 不能・framing 破綻・上限超過（ヘッダ/body/伸長後）・redirect 上限超過・gzip/identity 以外の
+Content-Encoding ＝ いずれも `Io`（redirect 上限超過を `Io` にするのは hal-host の実効挙動とパリティ）、
+`http`/`https` 以外＝`UnsupportedScheme`（`file://` の分岐は hal 実装層——hal-host 踏襲）。
 
 ### 検証計画
 
-1. httpmin 単体テスト（ホスト std・モック Stream）: framing 3 種・gzip/deflate・リダイレクト（上限・相対解決・
-   ループ）・4xx ボディ返却・上限ガード・不正応答の寛容回復。
+1. httpmin 単体テスト（ホスト std・モック Stream）: framing 3 種と優先順位（CL+chunked 同時）・
+   **1xx（103）読み捨て**・204/304・gzip（optional フィールド付きヘッダ含む）・リダイレクト（上限・相対解決・
+   Location 欠落・非 http(s) 跨ぎ・ループ）・4xx ボディ返却・上限ガード（伸長後含む）・不正応答の寛容回復・
+   `read`=`Ok(0)` の EOF 終端と途中切断の区別。
 2. 実機 probe: net-probe に httpmin を組み込み、letsencrypt.org を fetch して hal-host（ureq）の応答と
-   スポット一致（status・Content-Type・本文先頭）。
+   スポット一致（status・Content-Type・本文先頭・final_url）。
 3. 昇格時は architecture/01（クレート一覧へ httpmin 追加）と architecture/02 §hal-android 実装へ吸収。
 
 ## 未設計（Blocker 候補） [2026-7-17-android-port]

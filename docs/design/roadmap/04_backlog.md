@@ -17,4 +17,8 @@
 | doc_skew_check tool | 設計日タグ・⚠️・🔗依存 の機械チェック（kagemusha 移植） | tools/＋DEVELOPMENT §2.5.1 |
 | URL 入力の IME 対応 | 現状 ASCII のみ（Stage 7 の割り切り）。日本語 URL・検索語入力に必要 | architecture/00（shell 層） |
 | 取得の非同期化 | 現状ナビゲーション時に UI スレッドで同期 fetch（timeout 15s）。大きなページで固まる | architecture/01 §engine API |
+| HTTP keep-alive | httpmin は Connection: close 固定（roadmap/02）。接続再利用で多資源ページを高速化 | architecture/02 §Net |
+| HTTP 経路の一本化 | hal-host（ureq）を httpmin へ寄せ、host/android で同一経路にする | architecture/02 §Net |
+| hal-host の伸長後ガード | ureq の 32MiB 制限は伸長前のみ＝gzip 爆弾に無防備（httpmin は伸長後も制限） | architecture/02 §Net |
+| fetch の全体デッドライン | socket 単位 timeout では slow-drip サーバに切れない（httpmin/hal-android） | architecture/02 §Net |
 | CI | cargo build/test＋no_std 純度チェックの自動化 | user_guide or tools/ |
