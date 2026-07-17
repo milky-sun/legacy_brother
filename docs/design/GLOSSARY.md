@@ -22,6 +22,7 @@ closure＝「独立して収束させたい設計のまとまり」。名は意�
 | `http-state` | [`roadmap/06`](roadmap/06_http_state.md)・crates/fetchmin | Cookie＋HTTP キャッシュの状態層（fetchmin・hal-host の httpmin 一本化を含む） |
 | `charset-decode` | [`roadmap/07`](roadmap/07_charset.md)・crates/charsetmin | 入力バイト列の charset 検出（BOM/ヘッダ/meta）と Shift_JIS/EUC-JP→UTF-8 デコード |
 | `inline-style` | [`roadmap/08`](roadmap/08_inline_style.md)・crates/{css,style} | `style` 属性を author 最優先（origin=2）でカスケードに注入 |
+| `table-layout` | [`roadmap/09`](roadmap/09_table_layout.md)・crates/layout | `<table>` の格子配置（行×列・fixed 風列幅・colspan・セル箱） |
 | `doc-system` | [`DEVELOPMENT.md`](DEVELOPMENT.md) | 文書体系そのもの（kagemusha 移植）。本体 doc はタグ運用対象外のため設計日タグには現れない |
 | `index` | —（closure でない） | 複数 closure を束ねる親見出し・概説 |
 
