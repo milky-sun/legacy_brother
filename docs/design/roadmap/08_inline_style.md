@@ -18,9 +18,12 @@
 **決定: css に宣言ブロック単体パーサを公開し、style の `compute_element` が要素の `style` 属性を origin=2 で注入する。**
 
 - **css**: 既存の内部関数 `crates/css/src/lib.rs:parse_declarations`（宣言ブロックのパーサ・`parse_stylesheet` が使用中）を**公開**する（`pub fn parse_declarations(&str) -> Vec<Declaration>`、または意味名 `parse_inline_style`）。インラインは中括弧無しの `name:value;…` 列なので、この関数がそのまま使える。
-- **style**: `compute_element`（`crates/style/src/lib.rs:compute_element`）で、セレクタ由来宣言を集めた後に **`el.attr("style")` があれば `parse_declarations` でパースし、各宣言を `matched` へ origin=2 で push** する。既存の `(origin, 詳細度, 出現順)` 安定ソートで inline（origin=2）が UA(0)/author(1) の上に来る。詳細度・順序値は origin が支配するため任意（例 `(2, (0,0,0), 0)`）。
+- **style**: `compute_element`（`crates/style/src/lib.rs:compute_element`）で、セレクタ由来宣言を集めた後に **`el.attr("style")` があれば `parse_declarations` でパースし、各宣言を `matched` へ key `(2, (0,0,0), order)` で push**（`order` は既存カウンタを継続してインクリメント）する。origin=2 が UA(0)/author(1) の上に来る。詳細度は origin が支配するため `(0,0,0)` でよい。
+- **inline 宣言どうしの適用順＝ソース左→右を key で保証する**（順序値を全宣言同一にしない）。理由: `style="margin:0;margin-left:5px"` のようなショートハンド→ロングハンド合成では、適用順（後勝ち・`apply_declaration` ループ）が結果を左右する（順序が逆なら `margin:0` が `margin-left:5px` を潰して左 0px の誤り）。各 inline 宣言に増加する `order` を振れば key が一意になり、**安定ソートの副作用に依存せず key 自体でソース順が決まる**（fresh Agent が unstable sort や dedup へ差し替えても壊れない）。
+- **借用寿命**: パースした inline 宣言 `Vec<Declaration>` は `compute_element` スコープに束縛し `matched` へ借用させる（sort→適用まで生存・早期 drop しない）。
+- **属性値のデコード**: `style` 属性値は HTML tokenizer で文字参照デコード済み（`crates/html/src/tokenizer.rs` の属性値経路）。`parse_declarations` は追加デコードしないため**二重処理は起きない**（`<style>` 要素の rawtext とは別経路）。
 - **font-size の 2 パス**: 既存実装は `matched` を 2 度走査（font-size 先行確定→全適用）。inline 宣言も `matched` に入るため、`style="font-size:..."` も em 基準解決に正しく乗る（追加処理不要）。
-- **無改変**: dom（`style` 属性は既に汎用属性として保持）・layout・paint・値適用は無改変。変更は css の可視性 1 箇所＋style の注入数行のみ。
+- **無改変**: dom（`style` 属性は既に汎用属性として保持・`el.attr("style")`）・layout・paint・値適用は無改変。変更は css の可視性 1 箇所＋style の注入数行のみ。
 
 ```mermaid
 flowchart LR
@@ -30,16 +33,16 @@ flowchart LR
     SORT --> AP["font-size 2パス→ apply_declaration"]
 ```
 
-## 3. 意図的逸脱と backlog 予約 [2026-7-18-index]
+## 3. 意図的逸脱と backlog 予約 [2026-7-18-inline-style]
 
-- **`!important` 非対応**: origin/詳細度と直交する優先度軸で、現カスケードに無い。稀なので **backlog 起票**（「CSS `!important` の優先度」）。inline の `!important` 表記は値文字列に残るが `apply_declaration` が解釈せず実質無視。
+- **`!important` 非対応**: origin/詳細度と直交する優先度軸で、現カスケードに無い。稀なので **backlog 起票**（「CSS `!important` の優先度」）。`parse_declarations` は `!important` を剥がして通常宣言化する（`crates/css/src/lib.rs`）ため、inline 側の `!important` は無視され、**author セレクタ側の `!important` も通常宣言に落ちて inline(origin=2) に劣後する**（本来 CSS では author-important が inline に勝つ）。`!important` 軸を持たないモデルとしては一貫だが、この二重の逸脱を明示する。
 - **未対応プロパティ**: `style` 内の MVP 外プロパティ（`position` 等）は従来どおり無視（別 closure「CSS 拡張」）。
 
 ## 4. 検証方針 [2026-7-18-index]
 
 ホスト決定的:
 
-- **単体（style crate）**: `<p style="color:red">` が selector 由来の `p{color:blue}` を上書き（inline 優先）・`style="display:none"` が要素を消す・`style="font-size:200%"` が em 基準で効く・複数宣言（`color:red;background-color:#eee`）・未対応プロパティ無視・`style` 無し要素は不変。
+- **単体（style crate）**: `<p style="color:red">` が selector 由来の `p{color:blue}` を上書き（inline 優先）・`style="display:none"` が要素を消す・`style="font-size:200%"` が em 基準で効く・複数宣言（`color:red;background-color:#eee`）・未対応プロパティ無視・`style` 無し要素は不変。**順序依存（M1）**: 同一プロパティ二重指定 `style="color:red;color:blue"` は後者(blue)勝ち・ショートハンド→ロングハンド `style="margin:0;margin-left:5px"` は左 5px（ソース順が保たれる）。
 - **単体（css crate）**: `parse_declarations` 公開 API が `name:value;…` を正しく分解（末尾セミコロン有無・空白・空値）。
 - **結合/視覚**: `style` 装飾入り HTML を `render_fixture` で描画し反映を確認（回帰: 既存 UTF-8/外部 CSS ページが不変）。
 
