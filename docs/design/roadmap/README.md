@@ -11,5 +11,6 @@
 | [05_images.md](05_images.md) | 設2 | 画像表示（`<img>`＋png/jpeg。zune 委譲・置換インライン） |
 | [06_http_state.md](06_http_state.md) | 実2b | Cookie＋HTTP キャッシュ（fetchmin 実装済・ホスト検証済。残=hal-android 配線・実機） |
 | [07_charset.md](07_charset.md) | 実3 | 文字コード対応（Shift_JIS/EUC-JP デコード＋charset 検出。charsetmin 実装・ホスト検証済。残=架昇格 ratify） |
+| [08_inline_style.md](08_inline_style.md) | 設2 | インラインスタイル（`style` 属性を origin=2 でカスケード注入） |
 
 > 2026-07-17: MVP（旧 01_mvp.md）は完成・検証済で撤去。検証記録は [`implement/09`](../../implement/09_mvp_verification.md)、契約は architecture/00〜02（実3）。
