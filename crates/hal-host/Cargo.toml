@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+# TLS は rustls＋webpki-roots（Android 経路と同一部品・一本化=roadmap/06 §3）。
+# rustls は vetted（TLS 実装は Rust・provider=ring は C/asm を含むが実測済み部品——
+# roadmap/02）。メジャーバージョン pin（DEVELOPMENT §4）。
 [dependencies]
 hal = { path = "../hal" }
-ureq = "3.3.0"
+httpmin = { path = "../httpmin" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "0.26"

@@ -1,29 +1,25 @@
-//! Net 実装 — ureq 3.x（rustls・gzip・redirect）＋ file://。
+//! Net 実装 — httpmin（redirect/gzip/上限は httpmin 契約）＋ file://。
 //!
-//! 4xx/5xx もボディを返す（契約: コンテンツとして描画）。
+//! 経路は Android（hal-android 予定）と同一: httpmin＋rustls＋webpki-roots
+//! （一本化——docs/design/roadmap/06_http_state.md §3）。
+//! 4xx/5xx もボディを返す（契約: コンテンツとして描画）。timeout・上限の
+//! 実効値は connector.rs と httpmin の定数が正準。
 
 use std::path::Path;
-use std::time::Duration;
+use std::sync::Arc;
 
 use hal::{Net, NetError, Response};
-use ureq::ResponseExt;
 
-/// 稼働に効く値は定数で明示宣言（DEVELOPMENT §4）
-const TIMEOUT_SECS: u64 = 15;
-const MAX_BODY_BYTES: u64 = 32 * 1024 * 1024;
+use crate::connector::{build_tls_config, HostConnector};
 
 pub struct HostNet {
-    agent: ureq::Agent,
+    tls_config: Arc<rustls::ClientConfig>,
 }
 
 impl HostNet {
     pub fn new() -> Self {
-        let config = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(TIMEOUT_SECS)))
-            .http_status_as_error(false)
-            .build();
         HostNet {
-            agent: config.new_agent(),
+            tls_config: build_tls_config(),
         }
     }
 }
@@ -39,25 +35,12 @@ impl Net for HostNet {
         if let Some(path) = url.strip_prefix("file://") {
             return fetch_file(path);
         }
-        if !url.starts_with("http://") && !url.starts_with("https://") {
-            return Err(NetError::UnsupportedScheme);
-        }
-        let mut res = self.agent.get(url).call().map_err(map_err)?;
-        let final_url = res.get_uri().to_string();
-        let content_type = res
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .map(String::from);
-        let body = res
-            .body_mut()
-            .with_config()
-            .limit(MAX_BODY_BYTES)
-            .read_to_vec()
-            .map_err(|_| NetError::Io)?;
+        let mut connector = HostConnector::new(self.tls_config.clone());
+        let res = httpmin::fetch(&mut connector, url).map_err(map_err)?;
+        let content_type = res.header("content-type").map(String::from);
         Ok(Response {
-            body,
-            final_url,
+            body: res.body,
+            final_url: res.final_url,
             content_type,
         })
     }
@@ -87,14 +70,15 @@ fn guess_content_type(path: &str) -> Option<String> {
     Some(String::from(ct))
 }
 
-fn map_err(e: ureq::Error) -> NetError {
+/// FetchError → NetError の機械写像（roadmap/02 §エラー写像）
+fn map_err(e: httpmin::FetchError) -> NetError {
     match e {
-        ureq::Error::Timeout(_) => NetError::Timeout,
-        ureq::Error::HostNotFound => NetError::Dns,
-        ureq::Error::Tls(_) | ureq::Error::TlsRequired => NetError::Tls,
-        ureq::Error::ConnectionFailed => NetError::Connect,
-        ureq::Error::Io(_) => NetError::Io,
-        _ => NetError::Io,
+        httpmin::FetchError::Dns => NetError::Dns,
+        httpmin::FetchError::Connect => NetError::Connect,
+        httpmin::FetchError::Tls => NetError::Tls,
+        httpmin::FetchError::Timeout => NetError::Timeout,
+        httpmin::FetchError::Io => NetError::Io,
+        httpmin::FetchError::UnsupportedScheme => NetError::UnsupportedScheme,
     }
 }
 

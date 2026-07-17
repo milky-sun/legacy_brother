@@ -4,6 +4,7 @@
 //! 実装 Plan は docs/implement/03_stage6_hal_host.md。
 
 mod clock;
+mod connector;
 mod font;
 mod net;
 mod storage;
