@@ -178,6 +178,11 @@ pub fn parse_color(value: &str) -> Option<Color> {
 
 fn parse_hex(hex: &str) -> Option<Color> {
     let h = hex.trim();
+    // マルチバイト文字での byte slice panic を防ぐ（`#あ` 等の敵対的入力。
+    // ASCII 保証で len()==文字数となりスライス境界が安全——DEVELOPMENT §4.1）
+    if !h.is_ascii() {
+        return None;
+    }
     match h.len() {
         3 => {
             let r = u8::from_str_radix(&h[0..1], 16).ok()?;
@@ -218,4 +223,26 @@ fn named_color(name: &str) -> Option<Color> {
         _ => return None,
     };
     Some(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_color_hex_and_named() {
+        assert_eq!(parse_color("#fff"), Some(Color::rgb(0xFF, 0xFF, 0xFF)));
+        assert_eq!(parse_color("#334488"), Some(Color::rgb(0x33, 0x44, 0x88)));
+        assert_eq!(parse_color("red"), Some(Color::rgb(0xFF, 0, 0)));
+        assert_eq!(parse_color("nosuch"), None);
+    }
+
+    #[test]
+    fn parse_color_multibyte_no_panic() {
+        // マルチバイト入力で panic しない（byte slice 境界バグの回帰）
+        assert_eq!(parse_color("#あ"), None); // 3 バイト・len()==3
+        assert_eq!(parse_color("#ああ"), None); // 6 バイト・len()==6
+        assert_eq!(parse_color("あいう"), None);
+        assert_eq!(parse_color("#gg"), None);
+    }
 }
