@@ -55,6 +55,9 @@
   `Stream` に包んだ TLS 版（駆動パターンは implement/12 実測済み）。DNS は `getaddrinfo`（実行実測は残項目）。
   TLS 版 Stream は **close_notify（`PeerClosed`）のみ `Ok(0)` に写像し、それ以外の切断は `Io`**
   （EOF 終端 framing での truncation 改ざんを検出可能にする。異常切断時の rustls API 面は実装時に要確認）。
+  雛形（`experiments/net-probe-api19` の `tls_stream`・実機 E2E 済み）からの本実装時の注意 2 点
+  （コードレビュー指摘）: ①encode/encrypt の `InsufficientSize` はバッファ拡張で再試行する（雛形は固定
+  16KiB で一律エラー） ②read ループに進捗ゼロ検出を入れる（空ペイロードレコード連発への防御）。
 - **hal-host は当面 ureq のまま**（挙動保存・MVP 検証済みの経路を壊さない）。httpmin へ寄せて経路を一本化する
   選択は [`roadmap/04`](04_backlog.md) 行き（起票済み）。
 

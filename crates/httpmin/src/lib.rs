@@ -111,6 +111,12 @@ impl FetchResponse {
 pub fn fetch(connector: &mut dyn Connector, url: &str) -> Result<FetchResponse, FetchError> {
     let mut current = Url::parse(url).ok_or(FetchError::Io)?;
     for _hop in 0..=MAX_REDIRECTS {
+        // request 行・Host 行への注入ガード（CR/LF・制御文字。ureq は http::Uri の
+        // parse で暗黙に弾いている——wire 直書きの本実装は明示ガード。redirect の
+        // Location 経由もここを通る）
+        if !wire_safe(&current) {
+            return Err(FetchError::Io);
+        }
         let tls = match current.scheme.as_str() {
             "http" => false,
             "https" => true,
@@ -141,6 +147,17 @@ pub fn fetch(connector: &mut dyn Connector, url: &str) -> Result<FetchResponse, 
         });
     }
     Err(FetchError::Io) // リダイレクト上限超過（hal-host の実効挙動とパリティ）
+}
+
+/// URL の各部が wire（request 行・Host 行）に直書きして安全か。
+/// 制御バイト（0x20 未満・0x7f）を含むなら拒否。host は空白も拒否。
+fn wire_safe(url: &Url) -> bool {
+    let no_ctl = |s: &str| s.bytes().all(|b| b >= 0x20 && b != 0x7f);
+    no_ctl(&url.path)
+        && url.query.as_deref().map(no_ctl).unwrap_or(true)
+        && no_ctl(&url.host)
+        && !url.host.contains(' ')
+        && !url.host.is_empty()
 }
 
 /// parse 済み応答ヘッダ（httparse の借用を切ってオーナー化したもの）
@@ -279,9 +296,11 @@ fn read_body(
     if head.status == 204 || head.status == 304 {
         return Ok(Vec::new()); // CL/chunked があっても body を読まない（設計表）
     }
+    // chunked は最終エンコーディングでなければならない（RFC 9112）——末尾トークンで判定
     let chunked = head
         .header("Transfer-Encoding")
-        .map(|v| v.to_ascii_lowercase().contains("chunked"))
+        .and_then(|v| v.split(',').next_back())
+        .map(|t| t.trim().eq_ignore_ascii_case("chunked"))
         .unwrap_or(false);
     if chunked {
         return read_body_chunked(stream, leftover);
@@ -361,15 +380,16 @@ fn read_body_chunked(
         if body.len().saturating_add(size) > MAX_BODY_BYTES {
             return Err(FetchError::Io);
         }
-        // チャンクデータ＋直後の CRLF
-        while buf.len() < size + 2 {
+        // チャンクデータ＋直後の CRLF（size ≤ 32MiB は上のガードで保証済みだが飽和で書く）
+        let end = size.saturating_add(2);
+        while buf.len() < end {
             fill(stream, &mut buf)?;
         }
         body.extend_from_slice(&buf[..size]);
-        if &buf[size..size + 2] != b"\r\n" {
+        if &buf[size..end] != b"\r\n" {
             return Err(FetchError::Io);
         }
-        buf.drain(..size + 2);
+        buf.drain(..end);
     }
 }
 

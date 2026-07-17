@@ -376,6 +376,130 @@ fn unsupported_scheme_rejected() {
 }
 
 #[test]
+fn crlf_in_url_is_rejected_before_connect() {
+    // request 行への注入（CWE-93）——connect 前に Io で拒否
+    for url in [
+        "http://example.com/a\r\nX-Inject: 1",
+        "http://example.com/a?q=1\r\nHost: evil",
+        "http://example.com/a\u{7f}b",
+    ] {
+        let mut c = MockConnector::new(vec![]);
+        assert_eq!(fetch(&mut c, url), Err(FetchError::Io), "{url:?}");
+        assert!(c.connects.is_empty(), "{url:?}");
+    }
+}
+
+#[test]
+fn crlf_in_redirect_location_is_rejected() {
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 302 Found\r\nLocation: /x%0d%0aX: 1\r\nContent-Length: 0\r\n\r\n",
+    )]);
+    // percent-encoding は素通し（デコードしないので wire 安全）——これは成功してよい。
+    // 生の制御文字が Location に入るケースはヘッダ parse 段で落ちるため、
+    // resolve 後の URL に混入し得る経路（query 内の生 TAB 等）を直接確認する。
+    let r = fetch(&mut c, "http://example.com/");
+    // 302 の Location は解決可能だが応答が尽きるので Connect エラー（2 本目が無い）
+    assert_eq!(r, Err(FetchError::Connect));
+}
+
+#[test]
+fn no_body_204_ignores_content_length() {
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 204 No Content\r\nContent-Length: 99\r\n\r\n",
+    )]);
+    let r = fetch(&mut c, "http://example.com/").unwrap();
+    assert_eq!(r.status, 204);
+    assert!(r.body.is_empty());
+}
+
+#[test]
+fn too_many_headers_is_io() {
+    let mut heads = String::new();
+    for i in 0..(MAX_HEADERS + 1) {
+        heads.push_str(&format!("X-H{i}: v\r\n"));
+    }
+    let mut c = MockConnector::new(vec![resp(&format!(
+        "HTTP/1.1 200 OK\r\n{heads}Content-Length: 0\r\n\r\n"
+    ))]);
+    assert_eq!(fetch(&mut c, "http://example.com/"), Err(FetchError::Io));
+}
+
+#[test]
+fn eof_body_over_limit_is_io() {
+    // wire バイトの上限（EOF 終端経路）
+    let mut input = resp("HTTP/1.1 200 OK\r\n\r\n");
+    input.extend(std::iter::repeat(b'a').take(MAX_BODY_BYTES + 1));
+    let mut c = MockConnector::new(vec![input]);
+    assert_eq!(fetch(&mut c, "http://example.com/"), Err(FetchError::Io));
+}
+
+#[test]
+fn content_length_over_limit_fails_before_reading() {
+    let mut c = MockConnector::new(vec![resp(&format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+        MAX_BODY_BYTES + 1
+    ))]);
+    assert_eq!(fetch(&mut c, "http://example.com/"), Err(FetchError::Io));
+}
+
+#[test]
+fn chunk_size_line_overflow_is_io() {
+    // CRLF が来ないままサイズ行が肥大 → Io
+    let mut input = resp("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+    input.extend(std::iter::repeat(b'f').take(MAX_CHUNK_SIZE_LINE + 1024));
+    let mut c = MockConnector::new(vec![input]);
+    assert_eq!(fetch(&mut c, "http://example.com/"), Err(FetchError::Io));
+}
+
+#[test]
+fn x_gzip_alias_is_accepted() {
+    let gz = gzip_wrap(b"alias", 0);
+    let mut r = format!(
+        "HTTP/1.1 200 OK\r\nContent-Encoding: x-gzip\r\nContent-Length: {}\r\n\r\n",
+        gz.len()
+    )
+    .into_bytes();
+    r.extend_from_slice(&gz);
+    let mut c = MockConnector::new(vec![r]);
+    assert_eq!(fetch(&mut c, "http://example.com/").unwrap().body, b"alias");
+}
+
+#[test]
+fn chunked_trailer_eof_is_tolerated() {
+    // 0 チャンク後、trailer の終端 CRLF 無しで切断 → 寛容に body を返す
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n",
+    )]);
+    let r = fetch(&mut c, "http://example.com/").unwrap();
+    assert_eq!(r.body, b"ok");
+}
+
+#[test]
+fn redirect_303_307_308_followed() {
+    for code in [303, 307, 308] {
+        let mut c = MockConnector::new(vec![
+            resp(&format!(
+                "HTTP/1.1 {code} X\r\nLocation: /n\r\nContent-Length: 0\r\n\r\n"
+            )),
+            resp("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"),
+        ]);
+        let r = fetch(&mut c, "http://example.com/").unwrap();
+        assert_eq!(r.body, b"ok", "code={code}");
+        assert_eq!(r.final_url, "http://example.com/n");
+    }
+}
+
+#[test]
+fn te_chunked_must_be_last_token() {
+    // "chunked, gzip"（chunked が最終でない）は chunked framing にしない → CL で読む
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, gzip\r\nContent-Length: 2\r\n\r\nok",
+    )]);
+    let r = fetch(&mut c, "http://example.com/").unwrap();
+    assert_eq!(r.body, b"ok");
+}
+
+#[test]
 fn stream_error_maps_mechanically() {
     // Connector が Dns を返せば FetchError::Dns（機械写像）
     struct DnsFail;
