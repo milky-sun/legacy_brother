@@ -103,15 +103,98 @@ Content-Encoding ＝ いずれも `Io`（redirect 上限超過を `Io` にする
    スポット一致（status・Content-Type・本文先頭・final_url）。
 3. 昇格時は architecture/01（クレート一覧へ httpmin 追加）と architecture/02 §hal-android 実装へ吸収。
 
-## 未設計（Blocker 候補） [2026-7-17-android-port]
+## hal-android と Android シェル層（設計） [2026-7-17-android-port]
 
-- **DNS 解決**: `getaddrinfo`（ネイティブ層）か Java `InetAddress`（JNI）か。socket 経路は libc 直叩きで確定（上の実測節）したため getaddrinfo が第一候補だが、**実行実測が未了**（Wi-Fi 可能な実機/エミュレータ確保待ち。4.x では resolv 経路が propertyベースに変わる点も要確認）。
-- **rustls TimeProvider の HAL 配線**: 時刻源そのもの（libc `time()`）は実測 go（上の実測節）。HAL Clock trait とどう共有するかの配線設計のみ残る。
-- JNI 境界の型設計（バイト列・エラーの受け渡し・スレッドモデル）。
-- **Android アプリのライフサイクル**: onPause/プロセス kill/画面回転で engine 状態・描画バッファをどう扱うか（Surface の生成破棄との関係含む）。
-- **Java shell 層の詳細設計**: アドレスバー・戻る/進む・スクロール・タップ→リンク遷移を Android UI でどう構成するか（host 版 shell の再構成）。
-- **ログ機構**: デモのデバッグ手段（user 要求 2026-07-17）。no_std core からのログ出力と logcat/ファイルへの配線。
-- 実機テスト手段（Android 4.x エミュレータ or 実機の確保）。
+> **3 層構成**: Java シェル（Activity＋SurfaceView＋engine 専用 HandlerThread）／ JNI cdylib **hal-android**
+> （no_std core 群＋httpmin＋rustls＋ring を同梱・`Engine` を保持）／ OS 機能（liblog・libc socket・システムフォント）。
+> エンジン・HAL trait は無改変（鉄律）。通信は実測済み部品の組み立てのみ（socket・TLS・HTTP 層＝上の各節）。
+> デモ特例（DEVELOPMENT §5.1）の条件を満たすため**ログ機構を必須要件**として本設計に含める。
+
+### ログ機構（デモのデバッグ手段・必須）
+
+- **facade は vetted 標準の `log` crate**（no_std・default-features 無効）。初期配線は需要ベースで
+  **engine（load/render の入口出口・URL・所要 ms・エラー）と hal-android（JNI 境界の全呼び出し・
+  fetch 経路・TLS/DNS エラー詳細）**に置く。他 core crate への追加は必要になった箇所から。
+- **Android 側 logger**: `__android_log_write`（liblog.so・全 API に存在）を extern 宣言して直叩きする
+  `log::Log` 実装を hal-android に置く（タグ `legacy_brother`・レベルは Error→FATAL 等へ素直に写像）。
+  `JNI_OnLoad` で `log::set_logger`＋`set_max_level(Debug)`（デモ設定。将来 release=Info）。
+  リンクに `-llog` を追加（DT_NEEDED 明示——implement/10 の教訓と同じ流儀）。
+- **panic handler**: panic メッセージ＋location を FATAL で logcat へ書いてから `abort`
+  （黙って落ちない——デバッグ可能性の要）。
+- Java 側は `android.util.Log` 標準。**JNI からエラーコードを受けたら必ず `Log.e`**（握り潰し禁止）。
+- host 側（shell-host）への logger 追加は任意（本設計の必須は Android のみ）。
+
+### JNI 境界の型設計
+
+- **ハンドル方式・グローバル状態なし**: `create` が Session（`Engine`＋`AndroidNet`＋現在の
+  `Document`/`Frame`）を heap 化して生ポインタを `long` で返し、全 native メソッドが第一引数に取る。
+  `destroy` で解放。static 可変状態を持たない。
+- **スレッド契約（最重要）**: Session は Send/Sync でない。**全 JNI 呼び出しは Java 側の単一
+  HandlerThread（engine thread）から行う**。Rust 側は同期プリミティブを持たず、Java 側で
+  native メソッドを private に隠した `EngineThread` クラスだけが呼ぶ構造にして契約を機械的に守る。
+  UI スレッドは Handler post で依頼（fetch が同期でも UI は固まらない。全体の非同期化は backlog 済）。
+- **native メソッド面**（クラス `jp.legacybrother.shell.NativeEngine`）:
+  - `long create(byte[] fontTtf)` — フォントは **Java 側で選定・読込**して一度だけ渡す
+    （`/system/fonts/` の機種差フォールバック探索は Java の File API が適所。native 直読みは却下）。
+  - `int navigate(long h, String url, int cssWidthPx, float scale)` — load＋render。**エラーでも
+    エラーページを内部生成して Frame は常に有効**（hal-host/shell-host と同じ「エラーもコンテンツ」）。
+    戻り値はログ・トースト用のエラーコード（0=成功・負=NetError 系の写像）。
+  - `int rerender(long h, int cssWidthPx, float scale)` — 再フェッチせず再レイアウト（回転・幅変更）。
+  - Frame 受け渡し: `int frameWidth(h)`/`int frameHeight(h)`/`boolean frameTruncated(h)`/
+    `int framePixels(h, ByteBuffer dst)` — **Java が direct ByteBuffer を確保し native が memcpy**
+    （所有権が Java 側で明確・Bitmap.copyPixelsFromBuffer に直結）。
+  - `String hitLink(long h, int pageX, int pageY)` — `Frame.links` のヒットテスト（ページ座標。
+    スクロール加算は Java）。リンク無しは null。
+  - `byte[] currentTitleUtf8(long h)`・`String currentUrl(long h)` — title は生 UTF-8 の byte[] で返す
+    （`NewStringUTF` は Modified UTF-8 のため非 BMP 文字で壊れる——Java 側で `new String(bytes, UTF_8)`）。
+  - 例外（ThrowNew）は使わない——エラーコード＋ログで運ぶ（no_std cdylib から例外クラス解決を持ち込まない）。
+- **unsafe の扱い**: JNI・libc 呼び出しは unsafe 必須のため、**hal-android を DEVELOPMENT §4
+  「unsafe 原則禁止」の明示的例外領域**とし（core 群は不変）、全箇所 `// SAFETY:` を義務付ける。
+- **AndroidNet（hal::Net 実装）**: DNS＝`getaddrinfo`（実行実測は残・下の未実測節）→ libc TCP
+  （`SO_RCVTIMEO`/`SO_SNDTIMEO` 15s）→ TLS は rustls 版 Stream（実測済み雛形＋レビュー注意 2 点を反映）
+  → httpmin::fetch → `hal::Response` 組み立て。`FetchError`→`NetError` は機械写像。`file://` は
+  Android では非対応（`UnsupportedScheme`。about: 系は engine.parse_html 経由なので Net を通らない）。
+- **rustls TimeProvider は hal-android 内で libc `time()` を直接使う**（HAL `Clock` は shell 向け契約。
+  hal-android は OS adapter そのものなので OS 直依存は逆流でない——これで残設計 1 件を閉じる）。
+
+### Android アプリのライフサイクル
+
+- **engine thread と Session は Application スコープのシングルトン**が保持——Activity 再生成（回転）で
+  破棄されない。回転時は `surfaceChanged` の新しい幅で `rerender` を post するだけ。
+- Surface: `surfaceCreated/Changed` → 幅確定・再描画。`surfaceDestroyed` → blit 停止フラグ（Session は生存）。
+- 描画経路: engine thread が `framePixels` → `Bitmap`（ARGB_8888・`copyPixelsFromBuffer`）→
+  `SurfaceHolder.lockCanvas` → `drawBitmap(0, -scrollY)` → unlock。**フルページ Bitmap を保持**して
+  スクロールは Java の scrollY 変更＋再 blit のみ（shell-host と同型。メモリは engine の描画高さ上限が守る）。
+- タッチ: GestureDetector——onScroll=scrollY 更新＋blit／onSingleTapUp=`pageY = y + scrollY` で
+  `hitLink` → 非 null なら navigate を post。
+- プロセス kill: 最後の URL を SharedPreferences へ保存し再起動時に navigate（デモ十分）。
+  アプリ終了時の destroy はプロセス終了に任せる（Android が回収）。
+
+### Java shell 層の詳細（デモ範囲）
+
+- 単一 Activity: 上部バー（`EditText`＝URL 入力・IME は OS 標準が使えるため host 版の ASCII 制約は無い・
+  Go ボタン）＋ `SurfaceView`。`scale` は `DisplayMetrics.density`、`cssWidthPx` は surface 幅を渡す
+  （換算は shell-host の流儀に合わせる）。
+- 戻る: Java 側 history スタック（navigate 成功時に push）。BACK キー→pop→navigate。
+  **デモ簡略として再フェッチする**（shell-host の「戻るは再フェッチしない」契約からの意図的逸脱——
+  Document キャッシュは昇格時に解消 or backlog）。
+- デモ範囲外（明示）: ブックマーク・履歴の永続化（Storage 配線ごと後続）・タブ・ズーム。
+- APK: `minSdkVersion 19`・`INTERNET` permission・`abiFilters armeabi-v7a`。`.so` は cargo ビルド→
+  `jniLibs/` 配置（Gradle は現代版で可——minSdk 19 の APK は現行 Android Studio でビルドできる）。
+
+### 検証計画（hal-android/シェル）
+
+1. 実機（KYV43・7.1.2）スモーク: example.com／letsencrypt.org／Wikipedia の表示・スクロール・
+   リンクタップ遷移・回転（rerender）・戻る。**logcat に navigate/fetch/render のログが出ること・
+   故意の panic が FATAL ログを残すこと**（ログ機構の検証＝デモ特例の条件確認）。
+2. Android 4.4 実機/エミュレータ入手後: 同スモーク＋dlopen 実証（既存残項目の回収）。
+3. 昇格先: [`architecture/02 §Android 実装`](../architecture/02_hal_contract.md)（doc 冒頭の予約どおり）。
+
+## 未実測・未確定（残） [2026-7-17-android-port]
+
+- **DNS 解決の実行実測**: 方式は `getaddrinfo`（ネイティブ層）で設計確定。Wi-Fi 可能な実機/エミュレータ
+  確保待ち（4.x 系は resolv 経路が property ベースに変わる点も確認する）。
+- **Android 4.4 実機（or エミュレータ）の確保**: API19 実 OS での dlopen・スモーク実証。
 
 ## 参考文献
 
