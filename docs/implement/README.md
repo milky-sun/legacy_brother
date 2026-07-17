@@ -22,3 +22,4 @@
 | [14_http_state_plan.md](14_http_state_plan.md) | 実2b | HTTP 状態層（fetchmin・httpmin 拡張・hal-host 一本化・配線）＋検証記録 |
 | [15_charset_plan.md](15_charset_plan.md) | 実3 | 文字コード対応（charsetmin・Shift_JIS/EUC-JP デコード＋charset 検出）＋検証記録 |
 | [16_inline_style_plan.md](16_inline_style_plan.md) | 実3 | インラインスタイル（`style` 属性を origin=2 でカスケード注入）＋検証記録 |
+| [17_table_layout_plan.md](17_table_layout_plan.md) | 実3 | テーブルレイアウト（`<table>` 格子・fixed 風列幅・colspan・presentational hint）＋検証記録 |

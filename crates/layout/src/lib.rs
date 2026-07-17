@@ -114,6 +114,10 @@ pub struct LayoutTree {
 /// 再帰深さ上限（敵対的入れ子でのスタックオーバーフロー予防）
 const MAX_DEPTH: usize = 256;
 
+/// table の列数上限（敵対的 colspan 合計でのメモリ増幅を防ぐ。実レイアウト
+/// table で 1024 列超は非現実的——roadmap/09 §4）
+const MAX_TABLE_COLS: usize = 1024;
+
 pub(crate) struct Ctx<'a> {
     pub dom: &'a Dom,
     pub styles: &'a [ComputedStyle],
@@ -316,8 +320,13 @@ fn layout_table(
     let mut ncols = 0usize;
     for &r in &rows {
         let cells = collect_cells(ctx.dom, r);
-        let cols: usize = cells.iter().map(|(_, cs)| *cs).sum();
-        ncols = ncols.max(cols);
+        // saturating で 32bit usize でも合計オーバーフローしない・毎回 cap で
+        // ncols が MAX_TABLE_COLS を超えて増幅しない（M1: 敵対的 colspan 対策）
+        let cols = cells
+            .iter()
+            .map(|(_, cs)| *cs)
+            .fold(0usize, |a, b| a.saturating_add(b));
+        ncols = ncols.max(cols).min(MAX_TABLE_COLS);
         row_cells.push(cells);
     }
 
@@ -756,6 +765,22 @@ mod tests {
         );
         // tbody を潜って 2 行 2 セルが配置される
         assert_eq!(t.runs.len(), 2);
+    }
+
+    #[test]
+    fn table_hostile_colspan_capped() {
+        // 巨大 colspan 合計でも列数は MAX_TABLE_COLS で頭打ち（OOM/overflow 防止）
+        let (d, t) = lay(
+            "<body><table><tr>\
+             <td colspan=100000>a</td><td colspan=100000>b</td>\
+             </tr></table></body>",
+            TCSS,
+            100.0,
+        );
+        // panic せず配置される・セルは 2 個
+        let rects = cell_rects(&d, &t);
+        assert_eq!(rects.len(), 2);
+        assert!(t.height.is_finite());
     }
 
     #[test]
