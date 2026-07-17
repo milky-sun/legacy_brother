@@ -1,0 +1,13 @@
+[package]
+name = "httpmin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# no_std HTTP/1.1 クライアント（設計: docs/design/roadmap/02_android_port.md）。
+# 危険部分は vetted no_std crate へ委譲（httparse=parse・miniz_oxide=伸長。
+# armv7/API19 実機実測済み——docs/implement/12 N4）、自作は組み立てとステートのみ。
+[dependencies]
+httparse = { version = "1.10", default-features = false }
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+urlmin = { path = "../urlmin" }

@@ -1,0 +1,391 @@
+//! httpmin 単体テスト（モック Stream・roadmap/02 §検証計画 1 の全項目）。
+
+use super::*;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+// ---- モック ----
+
+struct MockStream {
+    input: Vec<u8>,
+    pos: usize,
+    /// 1 回の read で返す最大バイト数（分割受信の再現）
+    read_size: usize,
+    written: Rc<RefCell<Vec<u8>>>,
+}
+
+impl Stream for MockStream {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, StreamError> {
+        if self.pos >= self.input.len() {
+            return Ok(0); // EOF
+        }
+        let n = (self.input.len() - self.pos)
+            .min(self.read_size)
+            .min(buf.len());
+        buf[..n].copy_from_slice(&self.input[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+    fn write_all(&mut self, data: &[u8]) -> Result<(), StreamError> {
+        self.written.borrow_mut().extend_from_slice(data);
+        Ok(())
+    }
+}
+
+struct MockConnector {
+    /// connect のたびに先頭から払い出す応答バイト列
+    responses: VecDeque<Vec<u8>>,
+    read_size: usize,
+    /// 記録: (host, port, tls)
+    connects: Vec<(String, u16, bool)>,
+    /// 記録: 各接続で書かれたリクエスト
+    requests: Vec<Rc<RefCell<Vec<u8>>>>,
+}
+
+impl MockConnector {
+    fn new(responses: Vec<Vec<u8>>) -> Self {
+        MockConnector {
+            responses: responses.into(),
+            read_size: 4096,
+            connects: Vec::new(),
+            requests: Vec::new(),
+        }
+    }
+    fn request_text(&self, i: usize) -> String {
+        String::from_utf8(self.requests[i].borrow().clone()).unwrap()
+    }
+}
+
+impl Connector for MockConnector {
+    fn connect(
+        &mut self,
+        host: &str,
+        port: u16,
+        tls: bool,
+    ) -> Result<Box<dyn Stream>, StreamError> {
+        self.connects.push((String::from(host), port, tls));
+        let input = self.responses.pop_front().ok_or(StreamError::Connect)?;
+        let written = Rc::new(RefCell::new(Vec::new()));
+        self.requests.push(written.clone());
+        Ok(Box::new(MockStream {
+            input,
+            pos: 0,
+            read_size: self.read_size,
+            written,
+        }))
+    }
+}
+
+fn resp(s: &str) -> Vec<u8> {
+    s.as_bytes().to_vec()
+}
+
+/// gzip コンテナを組む（flg で optional フィールドを付ける）
+fn gzip_wrap(raw: &[u8], flg: u8) -> Vec<u8> {
+    let mut out = vec![0x1f, 0x8b, 8, flg, 0, 0, 0, 0, 0, 0xff];
+    if flg & 0x04 != 0 {
+        out.extend_from_slice(&3u16.to_le_bytes()); // FEXTRA len=3
+        out.extend_from_slice(b"ext");
+    }
+    if flg & 0x08 != 0 {
+        out.extend_from_slice(b"name.txt\0"); // FNAME
+    }
+    if flg & 0x10 != 0 {
+        out.extend_from_slice(b"comment\0"); // FCOMMENT
+    }
+    if flg & 0x02 != 0 {
+        out.extend_from_slice(&[0xab, 0xcd]); // FHCRC（検証しない契約なので値は任意）
+    }
+    out.extend_from_slice(&miniz_oxide::deflate::compress_to_vec(raw, 6));
+    out.extend_from_slice(&[0u8; 8]); // CRC32+ISIZE（読み捨て契約なのでゼロ）
+    out
+}
+
+fn gzip_response(raw: &[u8], flg: u8) -> Vec<u8> {
+    let gz = gzip_wrap(raw, flg);
+    let mut r = format!(
+        "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+        gz.len()
+    )
+    .into_bytes();
+    r.extend_from_slice(&gz);
+    r
+}
+
+// ---- framing ----
+
+#[test]
+fn content_length_basic() {
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\n\r\nhello",
+    )]);
+    let r = fetch(&mut c, "http://example.com/").unwrap();
+    assert_eq!(r.status, 200);
+    assert_eq!(r.body, b"hello");
+    assert_eq!(r.final_url, "http://example.com/");
+    // 大小無視のヘッダ取り出し
+    assert_eq!(r.header("content-TYPE"), Some("text/html"));
+    assert_eq!(c.connects[0], ("example.com".into(), 80, false));
+}
+
+#[test]
+fn request_line_and_host_header() {
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+    )]);
+    fetch(&mut c, "https://Example.com:8443/a/b?x=1#frag").unwrap();
+    let req = c.request_text(0);
+    assert!(req.starts_with("GET /a/b?x=1 HTTP/1.1\r\n"), "{req}");
+    assert!(req.contains("Host: example.com:8443\r\n"), "{req}");
+    assert!(req.contains("Connection: close\r\n"));
+    assert!(req.contains("Accept-Encoding: gzip\r\n"));
+    assert_eq!(c.connects[0], ("example.com".into(), 8443, true));
+}
+
+#[test]
+fn default_port_host_has_no_port() {
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+    )]);
+    fetch(&mut c, "https://example.com/").unwrap();
+    assert!(c.request_text(0).contains("Host: example.com\r\n"));
+    assert_eq!(c.connects[0].1, 443);
+}
+
+#[test]
+fn chunked_with_trailer() {
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
+         5\r\nhello\r\n6\r\n world\r\n0\r\nX-Trailer: 1\r\n\r\n",
+    )]);
+    let r = fetch(&mut c, "http://example.com/").unwrap();
+    assert_eq!(r.body, b"hello world");
+}
+
+#[test]
+fn chunked_partial_reads() {
+    // 3 byte ずつの分割受信でもサイズ行の Partial 再試行で通る
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
+         5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n",
+    )]);
+    c.read_size = 3;
+    let r = fetch(&mut c, "http://example.com/").unwrap();
+    assert_eq!(r.body, b"hello world");
+}
+
+#[test]
+fn chunked_wins_over_content_length() {
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 200 OK\r\nContent-Length: 999\r\nTransfer-Encoding: chunked\r\n\r\n\
+         2\r\nok\r\n0\r\n\r\n",
+    )]);
+    let r = fetch(&mut c, "http://example.com/").unwrap();
+    assert_eq!(r.body, b"ok");
+}
+
+#[test]
+fn eof_terminated_body() {
+    // HTTP/1.0 と、CL/chunked 無しの 1.1 の両方が EOF 終端
+    for head in ["HTTP/1.0 200 OK", "HTTP/1.1 200 OK"] {
+        let mut c = MockConnector::new(vec![resp(&format!("{head}\r\n\r\nstreamed"))]);
+        let r = fetch(&mut c, "http://example.com/").unwrap();
+        assert_eq!(r.body, b"streamed", "{head}");
+    }
+}
+
+#[test]
+fn content_length_truncation_is_io() {
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhello",
+    )]);
+    assert_eq!(fetch(&mut c, "http://example.com/"), Err(FetchError::Io));
+}
+
+#[test]
+fn mid_header_eof_is_io() {
+    let mut c = MockConnector::new(vec![resp("HTTP/1.1 200 OK\r\nContent-")]);
+    assert_eq!(fetch(&mut c, "http://example.com/"), Err(FetchError::Io));
+}
+
+// ---- 中間応答・no-body ----
+
+#[test]
+fn interim_103_is_skipped() {
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 103 Early Hints\r\nLink: </s.css>; rel=preload\r\n\r\n\
+         HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    )]);
+    let r = fetch(&mut c, "http://example.com/").unwrap();
+    assert_eq!(r.status, 200);
+    assert_eq!(r.body, b"ok");
+}
+
+#[test]
+fn endless_1xx_is_io() {
+    let mut s = String::new();
+    for _ in 0..12 {
+        s.push_str("HTTP/1.1 100 Continue\r\n\r\n");
+    }
+    let mut c = MockConnector::new(vec![resp(&s)]);
+    assert_eq!(fetch(&mut c, "http://example.com/"), Err(FetchError::Io));
+}
+
+#[test]
+fn no_body_304_ignores_content_length() {
+    // 実サーバの 304 は元 entity の CL を付けたまま返す——body を待たない
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 304 Not Modified\r\nContent-Length: 12345\r\n\r\n",
+    )]);
+    let r = fetch(&mut c, "http://example.com/").unwrap();
+    assert_eq!(r.status, 304);
+    assert!(r.body.is_empty());
+}
+
+// ---- 圧縮 ----
+
+#[test]
+fn gzip_plain_and_optional_fields() {
+    // FLG=0 と、FEXTRA+FNAME+FCOMMENT+FHCRC 全部載せの両方
+    for flg in [0u8, 0x02 | 0x04 | 0x08 | 0x10] {
+        let mut c = MockConnector::new(vec![gzip_response(b"hello gzip", flg)]);
+        let r = fetch(&mut c, "http://example.com/").unwrap();
+        assert_eq!(r.body, b"hello gzip", "flg={flg:#x}");
+    }
+}
+
+#[test]
+fn gzip_bomb_is_limited() {
+    // 伸長後 32MiB 超 → Io（wire は小さくても切る）
+    let raw = vec![0u8; MAX_BODY_BYTES + 1];
+    let mut c = MockConnector::new(vec![gzip_response(&raw, 0)]);
+    assert_eq!(fetch(&mut c, "http://example.com/"), Err(FetchError::Io));
+}
+
+#[test]
+fn broken_gzip_is_io() {
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 3\r\n\r\nabc",
+    )]);
+    assert_eq!(fetch(&mut c, "http://example.com/"), Err(FetchError::Io));
+}
+
+#[test]
+fn unknown_content_encoding_is_io() {
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nContent-Length: 2\r\n\r\nxx",
+    )]);
+    assert_eq!(fetch(&mut c, "http://example.com/"), Err(FetchError::Io));
+}
+
+#[test]
+fn identity_encoding_passes_through() {
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 200 OK\r\nContent-Encoding: identity\r\nContent-Length: 2\r\n\r\nok",
+    )]);
+    assert_eq!(fetch(&mut c, "http://example.com/").unwrap().body, b"ok");
+}
+
+// ---- リダイレクト ----
+
+#[test]
+fn redirect_relative_location_and_final_url() {
+    let mut c = MockConnector::new(vec![
+        resp("HTTP/1.1 302 Found\r\nLocation: /next?p=1\r\nContent-Length: 0\r\n\r\n"),
+        resp("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone"),
+    ]);
+    let r = fetch(&mut c, "https://example.com/start").unwrap();
+    assert_eq!(r.body, b"done");
+    assert_eq!(r.final_url, "https://example.com/next?p=1");
+    assert_eq!(c.connects.len(), 2);
+    assert!(c.request_text(1).starts_with("GET /next?p=1 "));
+}
+
+#[test]
+fn redirect_cross_host_and_scheme() {
+    // https → http 跨ぎ・絶対 URL の Location
+    let mut c = MockConnector::new(vec![
+        resp("HTTP/1.1 301 Moved\r\nLocation: http://other.jp/x\r\nContent-Length: 0\r\n\r\n"),
+        resp("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"),
+    ]);
+    let r = fetch(&mut c, "https://example.com/").unwrap();
+    assert_eq!(c.connects[1], ("other.jp".into(), 80, false));
+    assert_eq!(r.final_url, "http://other.jp/x");
+}
+
+#[test]
+fn redirect_limit_is_io() {
+    let loops = (0..12)
+        .map(|_| resp("HTTP/1.1 301 Moved\r\nLocation: /again\r\nContent-Length: 0\r\n\r\n"))
+        .collect();
+    let mut c = MockConnector::new(loops);
+    assert_eq!(fetch(&mut c, "http://example.com/"), Err(FetchError::Io));
+}
+
+#[test]
+fn redirect_without_location_returns_response() {
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 301 Moved\r\nContent-Length: 4\r\n\r\nbody",
+    )]);
+    let r = fetch(&mut c, "http://example.com/").unwrap();
+    assert_eq!(r.status, 301);
+    assert_eq!(r.body, b"body");
+}
+
+#[test]
+fn redirect_to_non_http_is_unsupported() {
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 302 Found\r\nLocation: ftp://example.com/f\r\nContent-Length: 0\r\n\r\n",
+    )]);
+    assert_eq!(
+        fetch(&mut c, "http://example.com/"),
+        Err(FetchError::UnsupportedScheme)
+    );
+}
+
+// ---- ステータス・上限・スキーム ----
+
+#[test]
+fn status_4xx_returns_body() {
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nnot found",
+    )]);
+    let r = fetch(&mut c, "http://example.com/").unwrap();
+    assert_eq!(r.status, 404);
+    assert_eq!(r.body, b"not found");
+}
+
+#[test]
+fn header_overflow_is_io() {
+    let big = "x".repeat(MAX_HEADER_BYTES + 1024);
+    let mut c = MockConnector::new(vec![resp(&format!(
+        "HTTP/1.1 200 OK\r\nX-Big: {big}\r\nContent-Length: 0\r\n\r\n"
+    ))]);
+    assert_eq!(fetch(&mut c, "http://example.com/"), Err(FetchError::Io));
+}
+
+#[test]
+fn unsupported_scheme_rejected() {
+    let mut c = MockConnector::new(vec![]);
+    assert_eq!(
+        fetch(&mut c, "gopher://example.com/"),
+        Err(FetchError::UnsupportedScheme)
+    );
+    assert!(c.connects.is_empty());
+}
+
+#[test]
+fn stream_error_maps_mechanically() {
+    // Connector が Dns を返せば FetchError::Dns（機械写像）
+    struct DnsFail;
+    impl Connector for DnsFail {
+        fn connect(&mut self, _: &str, _: u16, _: bool) -> Result<Box<dyn Stream>, StreamError> {
+            Err(StreamError::Dns)
+        }
+    }
+    assert_eq!(
+        fetch(&mut DnsFail, "http://example.com/"),
+        Err(FetchError::Dns)
+    );
+}

@@ -9,6 +9,7 @@ members = [
     "crates/paint",
     "crates/imagedec",
     "crates/urlmin",
+    "crates/httpmin",
     "crates/hal",
     "crates/engine",
     "crates/hal-host",
