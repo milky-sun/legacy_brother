@@ -1,6 +1,6 @@
 # Android 4 移植 [2026-7-17-android-port]
 
-> 状態: 設1 理論議論中 · 最終更新: 2026-07-17 · SoT: このdoc
+> 状態: 設2 設計議論中 · 最終更新: 2026-07-17 · SoT: このdoc
 > **昇格予約**: 設計確定・実装・検証済で [`architecture/02 §Android 実装`](../architecture/02_hal_contract.md) へ吸収し、本 doc を撤去。
 > **確定事項**: 実装層は **Java(Android SDK)+JNI**（C/NDK は却下——[`却下案`](../却下案.md)）。エンジン層・HAL trait は無改変で載せる（鉄律の検証）。
 
@@ -22,9 +22,65 @@
 - **socket 経路: go（libc 直叩き採用・2026-07-17 実測）**。dlopen された no_std `.so` から libc `socket/connect/send/recv` 直叩きで TCP 通信成立（実施記録＝[`implement/12`](../../implement/12_android_net_probe.md)）。**ネイティブ層 libc socket を正式採用**とし、Java `Socket` 経由の JNI 案は捨てる（アプリ実行時は manifest の `INTERNET` permission が前提）。**残**: DNS 解決（`getaddrinfo`）の実行実測——実機が Wi-Fi 不能で計測不可（シンボル解決は静的担保済み）。
 - **rustls no_std 統合: go（2026-07-17 実測）**。rustls 0.23 no_std（unbuffered API）＋ring＋webpki-roots＋**libc `time()` を包む自前 TimeProvider** の統合形が armv7/API19 ビルドを通り、**実機で letsencrypt.org と本物の証明書チェーン検証込みハンドシェイク成立**（HTTPS GET で平文 91KB 受信）。反証テスト（検証名不一致→ `InvalidCertificate` で拒否）で検証が有効なことも確認。ring の乱数は `syscall`＋`/dev/urandom` fallback で構成され **API28 の `getrandom` シンボル非依存**（旧 OS で自足）。unbuffered 状態機械の駆動パターン・`.so` 実測サイズ（903KB）は implement/12 参照。
 
+## no_std HTTP クライアント層（設計） [2026-7-17-android-port]
+
+> ureq は std 依存で hal-android に載らないため、**新 core crate `httpmin`**（no_std＋alloc の純粋計算）として
+> HTTP/1.1 クライアント実務を実装する。危険・巨大なパーツは vetted no_std crate へ委譲し
+> （httparse＝応答ヘッダ/チャンクサイズの parse、miniz_oxide＝gzip/deflate 伸長）、
+> 自作は「組み立てとステート」（リクエスト直列化・body framing 制御・リダイレクト追従）に限定する。
+> 委譲候補は armv7/API19 no_std でビルド・実機動作を**実測済み**（[`implement/12`](../../implement/12_android_net_probe.md) N4）。
+
+### 方式選定（既製 no_std クライアントの却下理由）
+
+- **reqwless**（組込み向け no_std HTTP クライアント）: async 前提（embedded-io-async / embedded-nal 結合）で、
+  hal-android の同期ブロッキング JNI モデルに載せるには executor を持ち込む必要がある——過剰装備で却下。
+- **ureq を no_std 化**: upstream が std 前提（std::net / std::io に癒着）で現実的でない。
+- 設計原則「HTTP 実務は委譲」との整合: 完全一体の委譲先が no_std に存在しないため、**parse・伸長という
+  「危険部分」を vetted crate に委譲**し、残り（数百行規模の組み立て）のみ自作する——原則の趣旨（危険 or 巨大を
+  抱えない）は保たれる。
+
+### 境界（httpmin は OS・socket・TLS・DNS を知らない）
+
+- `Stream` trait（httpmin 定義・no_std）: `read(&mut [u8]) -> Result<usize, StreamError>` /
+  `write_all(&[u8]) -> Result<(), StreamError>`。**タイムアウトの実計時は Stream 実装側の責務**
+  （httpmin は no_std で時刻を持たない）——期限超過は `StreamError::Timeout` として返る契約。
+- `Connector` trait（httpmin 定義）: `connect(host, port, tls) -> Result<Stream 実装, StreamError>`。
+  リダイレクトがホスト・スキームを跨ぐため接続の張り直しは httpmin が指示し、実際の確立は注入側が行う。
+- **hal-android 側の実装**: libc socket 直叩き＋`SO_RCVTIMEO`/`SO_SNDTIMEO`（TCP）、rustls unbuffered を
+  `Stream` に包んだ TLS 版（駆動パターンは implement/12 実測済み）。DNS は `getaddrinfo`（実行実測は残項目）。
+- **hal-host は当面 ureq のまま**（挙動保存・MVP 検証済みの経路を壊さない）。httpmin へ寄せて経路を一本化する
+  選択は [`roadmap/04`](04_backlog.md) 行き。
+
+### 機能スコープ（hal-host の ureq 経路とパリティ・稼働に効く値は定数明示）
+
+| 項目 | 仕様 |
+|---|---|
+| メソッド | GET のみ（エンジンの呼び口が fetch のみ。POST はフォーム対応時に拡張） |
+| プロトコル | リクエストは HTTP/1.1（Host 必須）＋ `Connection: close`。keep-alive は backlog |
+| 応答 parse | httparse（ステータス行＋ヘッダ・ヘッダ上限 8KiB） |
+| body framing | Content-Length ／ chunked（`httparse::parse_chunk_size` 委譲）／ EOF 終端（HTTP/1.0 応答）の 3 種 |
+| 圧縮 | `Accept-Encoding: gzip, deflate` を明示送出。伸長は miniz_oxide（gzip コンテナヘッダ RFC 1952 の parse のみ自作） |
+| リダイレクト | 301/302/303/307/308・**上限 5**・Location は urlmin `resolve` で相対解決（`crates/urlmin/src/lib.rs:resolve`）・http↔https 跨ぎ可 |
+| ステータス | 4xx/5xx もボディを返す（hal 契約: コンテンツとして描画） |
+| 上限 | `MAX_BODY_BYTES = 32MiB`（hal-host と同値）。伸長後サイズにも適用（圧縮爆弾ガード） |
+| timeout | httpmin は計時しない。hal-android の socket timeout（15s・hal-host と同値）が実体 |
+
+### エラー写像（httpmin → hal::NetError）
+
+DNS 失敗=`Dns`・connect 失敗=`Connect`・TLS 失敗=`Tls`（いずれも Connector/Stream 実装側で発生）、
+`StreamError::Timeout`=`Timeout`、parse 不能・framing 破綻・上限超過=`Io`、
+`http`/`https` 以外=`UnsupportedScheme`（`file://` の分岐は hal 実装層——hal-host 踏襲）。
+
+### 検証計画
+
+1. httpmin 単体テスト（ホスト std・モック Stream）: framing 3 種・gzip/deflate・リダイレクト（上限・相対解決・
+   ループ）・4xx ボディ返却・上限ガード・不正応答の寛容回復。
+2. 実機 probe: net-probe に httpmin を組み込み、letsencrypt.org を fetch して hal-host（ureq）の応答と
+   スポット一致（status・Content-Type・本文先頭）。
+3. 昇格時は architecture/01（クレート一覧へ httpmin 追加）と architecture/02 §hal-android 実装へ吸収。
+
 ## 未設計（Blocker 候補） [2026-7-17-android-port]
 
-- **no_std HTTP クライアント層**: ureq は std 依存で hal-android に載らない。ステータス行・ヘッダ・チャンク転送・gzip・リダイレクト追従を自作するか、no_std で使える委譲先を調査する。
 - **DNS 解決**: `getaddrinfo`（ネイティブ層）か Java `InetAddress`（JNI）か。socket 経路は libc 直叩きで確定（上の実測節）したため getaddrinfo が第一候補だが、**実行実測が未了**（Wi-Fi 可能な実機/エミュレータ確保待ち。4.x では resolv 経路が propertyベースに変わる点も要確認）。
 - **rustls TimeProvider の HAL 配線**: 時刻源そのもの（libc `time()`）は実測 go（上の実測節）。HAL Clock trait とどう共有するかの配線設計のみ残る。
 - JNI 境界の型設計（バイト列・エラーの受け渡し・スレッドモデル）。

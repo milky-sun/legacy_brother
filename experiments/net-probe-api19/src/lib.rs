@@ -137,6 +137,36 @@ pub extern "C" fn probe_http(out: *mut u8, cap: i32) -> i32 {
     resp.len() as i32
 }
 
+// ---- N4: no_std HTTP 層の委譲候補（httparse・miniz_oxide）のリンク・動作確認 ----
+
+/// httparse でヘッダ parse・miniz_oxide で deflate 伸長が no_std/API19 で動くか。
+/// 戻り値: 100*ヘッダ数 + 伸長バイト数（期待値 205 = 2 ヘッダ・5 byte）。負値=失敗段階。
+#[no_mangle]
+pub extern "C" fn probe_http_parse(out: *mut u8, cap: i32) -> i32 {
+    let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Encoding: deflate\r\n\r\n";
+    let mut headers = [httparse::EMPTY_HEADER; 8];
+    let mut resp = httparse::Response::new(&mut headers);
+    match resp.parse(raw) {
+        Ok(httparse::Status::Complete(_)) => {}
+        _ => return -41,
+    }
+    if resp.code != Some(200) {
+        return -42;
+    }
+    let header_count = resp.headers.len() as i32;
+    // "hello" を zlib 圧縮したバイト列（ホストで事前計算）
+    let deflated: &[u8] = &[0x78, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x06, 0x2c, 0x02, 0x15];
+    let plain = match miniz_oxide::inflate::decompress_to_vec_zlib(deflated) {
+        Ok(v) => v,
+        Err(_) => return -43,
+    };
+    if plain != b"hello" {
+        return -44;
+    }
+    copy_out(out, cap, &plain);
+    100 * header_count + plain.len() as i32
+}
+
 // ---- N2: rustls no_std ハンドシェイク＋HTTPS GET ----
 
 use rustls::client::UnbufferedClientConnection;
