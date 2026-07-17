@@ -60,6 +60,26 @@ pub trait Connector {
         -> Result<Box<dyn Stream>, StreamError>;
 }
 
+/// Cookie jar の注入面（実装は fetchmin 側——docs/design/roadmap/06_http_state.md §4）。
+/// redirect の hop ごとに送出（cookie_header）・回収（store）の両方が呼ばれる。
+/// 現在時刻は持ち回らない: 呼び手が fetch_with の前に jar へ now を注入しておく契約。
+pub trait CookieJar {
+    /// この URL へ送る `Cookie:` ヘッダ値（"a=1; b=2" 形式）。無ければ None。
+    fn cookie_header(&self, url: &Url) -> Option<String>;
+    /// 応答の `Set-Cookie` 1 本ぶんの受理判定・格納（fold せず 1 本ずつ渡る）。
+    fn store(&mut self, url: &Url, set_cookie_value: &str);
+}
+
+/// fetch_with の注入オプション。
+#[derive(Default)]
+pub struct FetchOptions<'a> {
+    /// Cookie jar（None なら Cookie 送受なし＝既存 fetch と同挙動）
+    pub jar: Option<&'a mut dyn CookieJar>,
+    /// 最初の hop のみに付与する追加ヘッダ（条件付き GET の If-None-Match 等。
+    /// redirect 先は別リソースであり、検証子を持ち回ると誤 304 を招くため）
+    pub first_hop_headers: &'a [(&'a str, &'a str)],
+}
+
 // ---- 結果型 ----
 
 /// fetch の失敗。hal::NetError と同型（httpmin は hal に依存しない——写像は hal 実装層）。
@@ -107,10 +127,19 @@ impl FetchResponse {
 
 // ---- 本体 ----
 
-/// GET を 1 回実行する（リダイレクト追従込み）。
+/// GET を 1 回実行する（リダイレクト追従込み・Cookie/追加ヘッダなし）。
 pub fn fetch(connector: &mut dyn Connector, url: &str) -> Result<FetchResponse, FetchError> {
+    fetch_with(connector, url, FetchOptions::default())
+}
+
+/// GET を 1 回実行する（リダイレクト追従込み・jar/追加ヘッダ注入つき）。
+pub fn fetch_with(
+    connector: &mut dyn Connector,
+    url: &str,
+    mut opts: FetchOptions<'_>,
+) -> Result<FetchResponse, FetchError> {
     let mut current = Url::parse(url).ok_or(FetchError::Io)?;
-    for _hop in 0..=MAX_REDIRECTS {
+    for hop in 0..=MAX_REDIRECTS {
         // request 行・Host 行への注入ガード（CR/LF・制御文字。ureq は http::Uri の
         // parse で暗黙に弾いている——wire 直書きの本実装は明示ガード。redirect の
         // Location 経由もここを通る）
@@ -126,11 +155,33 @@ pub fn fetch(connector: &mut dyn Connector, url: &str) -> Result<FetchResponse, 
         let port = current.port.unwrap_or(default_port);
         let mut stream = connector.connect(&current.host, port, tls)?;
 
-        send_request(stream.as_mut(), &current, port, default_port)?;
+        let cookie = match &opts.jar {
+            Some(jar) => jar.cookie_header(&current),
+            None => None,
+        };
+        let extra: &[(&str, &str)] = if hop == 0 { opts.first_hop_headers } else { &[] };
+        send_request(
+            stream.as_mut(),
+            &current,
+            port,
+            default_port,
+            cookie.as_deref(),
+            extra,
+        )?;
         let (head, mut leftover) = read_head(stream.as_mut())?;
         let head = skip_interim(stream.as_mut(), head, &mut leftover)?;
 
         let body_wire = read_body(stream.as_mut(), &head, leftover)?;
+
+        // Set-Cookie の回収は redirect 判定の前（ログイン後 302 の取りこぼし防止）。
+        // fold しない特例ヘッダのため 1 本ずつ渡す（roadmap/06 §4）
+        if let Some(jar) = opts.jar.as_mut() {
+            for (n, v) in &head.headers {
+                if n.eq_ignore_ascii_case("set-cookie") {
+                    jar.store(&current, v);
+                }
+            }
+        }
 
         // リダイレクトは body のデコード前に判定（3xx の body は使わない）
         if let Some(next) = redirect_target(&head, &current)? {
@@ -180,6 +231,8 @@ fn send_request(
     url: &Url,
     port: u16,
     default_port: u16,
+    cookie: Option<&str>,
+    extra: &[(&str, &str)],
 ) -> Result<(), FetchError> {
     let mut target = String::from(url.path.as_str());
     if let Some(q) = &url.query {
@@ -191,12 +244,42 @@ fn send_request(
     } else {
         format!("{}:{}", url.host, port)
     };
-    let req = format!(
+    let mut req = format!(
         "GET {target} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n\
-         Accept-Encoding: gzip\r\nUser-Agent: {USER_AGENT}\r\n\r\n"
+         Accept-Encoding: gzip\r\nUser-Agent: {USER_AGENT}\r\n"
     );
+    // 注入ヘッダの wire ガード（値は jar/検証子由来＝原則安全だが、ヘッダ行を
+    // 壊す CR/LF・制御文字は機械的に拒否する——wire_safe と同じ流儀）
+    if let Some(c) = cookie {
+        if !header_value_safe(c) {
+            return Err(FetchError::Io);
+        }
+        req.push_str("Cookie: ");
+        req.push_str(c);
+        req.push_str("\r\n");
+    }
+    for (name, value) in extra {
+        if !header_name_safe(name) || !header_value_safe(value) {
+            return Err(FetchError::Io);
+        }
+        req.push_str(name);
+        req.push_str(": ");
+        req.push_str(value);
+        req.push_str("\r\n");
+    }
+    req.push_str("\r\n");
     stream.write_all(req.as_bytes())?;
     Ok(())
+}
+
+/// ヘッダ値として行を壊さないか（空白は可・CR/LF/制御バイトは拒否）
+fn header_value_safe(s: &str) -> bool {
+    s.bytes().all(|b| b >= 0x20 && b != 0x7f)
+}
+
+/// ヘッダ名として安全か（token 相当の最小判定: 制御・空白・コロンを拒否）
+fn header_name_safe(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b > 0x20 && b != 0x7f && b != b':')
 }
 
 /// ヘッダ部を `\r\n\r\n` まで読み、parse してオーナー化する。戻りは (Head, body の先読み分)。

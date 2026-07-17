@@ -512,3 +512,168 @@ fn stream_error_maps_mechanically() {
         Err(FetchError::Dns)
     );
 }
+
+// ---- fetch_with（CookieJar hook・first_hop_headers）——roadmap/06 §4 ----
+
+/// host ごとの送出値を返し、store 呼び出しを記録する jar
+struct MockJar {
+    send: Vec<(&'static str, &'static str)>,
+    stored: Vec<(String, String)>,
+}
+
+impl MockJar {
+    fn new(send: Vec<(&'static str, &'static str)>) -> Self {
+        MockJar {
+            send,
+            stored: Vec::new(),
+        }
+    }
+}
+
+impl CookieJar for MockJar {
+    fn cookie_header(&self, url: &Url) -> Option<String> {
+        self.send
+            .iter()
+            .find(|(h, _)| *h == url.host)
+            .map(|(_, v)| String::from(*v))
+    }
+    fn store(&mut self, url: &Url, set_cookie_value: &str) {
+        self.stored
+            .push((format!("{url}"), String::from(set_cookie_value)));
+    }
+}
+
+#[test]
+fn jar_sends_and_collects_per_hop() {
+    // ログイン 302 型: a.example が Set-Cookie 付き 302 → b.example が 200。
+    // 送出は hop ごとに送出先ホストで引き直し、回収は redirect 応答からも行う
+    let mut c = MockConnector::new(vec![
+        resp(
+            "HTTP/1.1 302 Found\r\nSet-Cookie: sid=1; Path=/\r\n\
+             Location: http://b.example/next\r\nContent-Length: 0\r\n\r\n",
+        ),
+        resp("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"),
+    ]);
+    let mut jar = MockJar::new(vec![("a.example", "sid=1"), ("b.example", "tok=9")]);
+    let r = fetch_with(
+        &mut c,
+        "http://a.example/login",
+        FetchOptions {
+            jar: Some(&mut jar),
+            ..FetchOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(r.body, b"ok");
+    // hop0 には a.example の値、hop1 には b.example の値が載る
+    assert!(c.request_text(0).contains("Cookie: sid=1\r\n"));
+    assert!(c.request_text(1).contains("Cookie: tok=9\r\n"));
+    // 302 応答の Set-Cookie も回収済み（取りこぼさない）
+    assert_eq!(
+        jar.stored,
+        vec![(
+            String::from("http://a.example/login"),
+            String::from("sid=1; Path=/")
+        )]
+    );
+}
+
+#[test]
+fn jar_absent_host_sends_no_cookie_header() {
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    )]);
+    let mut jar = MockJar::new(vec![]);
+    fetch_with(
+        &mut c,
+        "http://example.com/",
+        FetchOptions {
+            jar: Some(&mut jar),
+            ..FetchOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(!c.request_text(0).contains("Cookie:"));
+}
+
+#[test]
+fn set_cookie_lines_are_not_folded() {
+    // Set-Cookie 2 本は 1 本ずつ store に渡る（comma-fold 禁止の特例ヘッダ）
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 200 OK\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2; Secure\r\n\
+         Content-Length: 2\r\n\r\nok",
+    )]);
+    let mut jar = MockJar::new(vec![]);
+    fetch_with(
+        &mut c,
+        "http://example.com/",
+        FetchOptions {
+            jar: Some(&mut jar),
+            ..FetchOptions::default()
+        },
+    )
+    .unwrap();
+    let vals: Vec<&str> = jar.stored.iter().map(|(_, v)| v.as_str()).collect();
+    assert_eq!(vals, vec!["a=1", "b=2; Secure"]);
+}
+
+#[test]
+fn first_hop_headers_not_carried_to_redirect() {
+    let mut c = MockConnector::new(vec![
+        resp(
+            "HTTP/1.1 302 Found\r\nLocation: http://example.com/next\r\n\
+             Content-Length: 0\r\n\r\n",
+        ),
+        resp("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"),
+    ]);
+    let r = fetch_with(
+        &mut c,
+        "http://example.com/",
+        FetchOptions {
+            jar: None,
+            first_hop_headers: &[("If-None-Match", "\"etag1\"")],
+        },
+    )
+    .unwrap();
+    assert_eq!(r.status, 200);
+    assert!(c.request_text(0).contains("If-None-Match: \"etag1\"\r\n"));
+    assert!(!c.request_text(1).contains("If-None-Match"));
+}
+
+#[test]
+fn injected_header_with_crlf_is_rejected() {
+    // 値の CR/LF はヘッダ行を壊す＝注入ガードで Io（wire_safe と同じ流儀）
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    )]);
+    let r = fetch_with(
+        &mut c,
+        "http://example.com/",
+        FetchOptions {
+            jar: None,
+            first_hop_headers: &[("If-None-Match", "x\r\nEvil: 1")],
+        },
+    );
+    assert_eq!(r, Err(FetchError::Io));
+
+    // jar の返す Cookie 値も同じガードを通る
+    struct EvilJar;
+    impl CookieJar for EvilJar {
+        fn cookie_header(&self, _: &Url) -> Option<String> {
+            Some(String::from("a=1\r\nEvil: 1"))
+        }
+        fn store(&mut self, _: &Url, _: &str) {}
+    }
+    let mut c2 = MockConnector::new(vec![resp(
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    )]);
+    let r2 = fetch_with(
+        &mut c2,
+        "http://example.com/",
+        FetchOptions {
+            jar: Some(&mut EvilJar),
+            ..FetchOptions::default()
+        },
+    );
+    assert_eq!(r2, Err(FetchError::Io));
+}
