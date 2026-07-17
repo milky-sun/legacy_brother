@@ -1,5 +1,7 @@
 # memory index（薄い pointer のみ——教訓の正典は docs/design/DEVELOPMENT.md）
 
+- [デモ段階の ratify 特例](demo-phase-ratify-waiver.md) — レビュー APPROVE＋ログ機構で人間 ratify 不要（正典=DEVELOPMENT §5.1）。対象 OS 下限は Android 4.4+/API19 に user 確定（2026-07-17）
+
 - **セッション再開はまず handoff**: `docs/sessions/2026-07-17_handoff_android_go_images.md`（最新・深夜追記: socket/rustls go＋**httpmin 完成**（設計レビュー APPROVE→実装 37 tests→実機 E2E）＝残は JNI 型設計・DNS 実測・4.x 実機）→ 環境の非自明ポイントは `docs/sessions/2026-07-17_handoff_mvp_completion.md` §3
 
 - 開発・文書ルールの正典: `docs/design/DEVELOPMENT.md`（鉄律=移植性最上位・レビュー規約・進め方）

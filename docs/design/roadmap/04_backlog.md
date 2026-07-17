@@ -22,4 +22,6 @@
 | hal-host の伸長後ガード | ureq の 32MiB 制限は伸長前のみ＝gzip 爆弾に無防備（httpmin は伸長後も制限） | architecture/02 §Net |
 | fetch の全体デッドライン | socket 単位 timeout では slow-drip サーバに切れない（httpmin/hal-android） | architecture/02 §Net |
 | urlmin の入力衛生 | 制御文字を reject/percent-encode しない（httpmin 側の wire ガードで防御中——責務の正筋は urlmin） | architecture/01 §URL 解決 |
+| Cookie | 現状ゼロ設計。モダンサイトのログイン・同意状態に必須。置き場所（Net 層 or エンジン）と Storage 永続化の設計が要る | architecture/02 §Net＋新節 |
+| HTTP キャッシュ | 現状ゼロ設計（毎回フル取得）。レガシー機の遅い回線で効く。Cookie と同時に設計するのが効率的 | architecture/02 §Net |
 | CI | cargo build/test＋no_std 純度チェックの自動化 | user_guide or tools/ |

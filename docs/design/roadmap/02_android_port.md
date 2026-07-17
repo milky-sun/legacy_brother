@@ -3,6 +3,7 @@
 > 状態: 設2 設計議論中 · 最終更新: 2026-07-17 · SoT: このdoc
 > **昇格予約**: 設計確定・実装・検証済で [`architecture/02 §Android 実装`](../architecture/02_hal_contract.md) へ吸収し、本 doc を撤去。
 > **確定事項**: 実装層は **Java(Android SDK)+JNI**（C/NDK は却下——[`却下案`](../却下案.md)）。エンジン層・HAL trait は無改変で載せる（鉄律の検証）。
+> **対象 OS 下限＝Android 4.4+（API19）に確定**（user ratify 2026-07-17）: NDK r25 の下限が API19 であり、全実測（リンク・シンボル監査・実機）がこの前提。4.0〜4.3 は対象外（ring の getauxval 制約調査も不要になった）。
 
 ## 確定している方針 [2026-7-16-android-port]
 
@@ -107,6 +108,9 @@ Content-Encoding ＝ いずれも `Io`（redirect 上限超過を `Io` にする
 - **DNS 解決**: `getaddrinfo`（ネイティブ層）か Java `InetAddress`（JNI）か。socket 経路は libc 直叩きで確定（上の実測節）したため getaddrinfo が第一候補だが、**実行実測が未了**（Wi-Fi 可能な実機/エミュレータ確保待ち。4.x では resolv 経路が propertyベースに変わる点も要確認）。
 - **rustls TimeProvider の HAL 配線**: 時刻源そのもの（libc `time()`）は実測 go（上の実測節）。HAL Clock trait とどう共有するかの配線設計のみ残る。
 - JNI 境界の型設計（バイト列・エラーの受け渡し・スレッドモデル）。
+- **Android アプリのライフサイクル**: onPause/プロセス kill/画面回転で engine 状態・描画バッファをどう扱うか（Surface の生成破棄との関係含む）。
+- **Java shell 層の詳細設計**: アドレスバー・戻る/進む・スクロール・タップ→リンク遷移を Android UI でどう構成するか（host 版 shell の再構成）。
+- **ログ機構**: デモのデバッグ手段（user 要求 2026-07-17）。no_std core からのログ出力と logcat/ファイルへの配線。
 - 実機テスト手段（Android 4.x エミュレータ or 実機の確保）。
 
 ## 参考文献
