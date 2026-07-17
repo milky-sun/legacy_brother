@@ -168,8 +168,20 @@ fn layout_children(
                 // （img{display:block} reset で画像が消えない——roadmap/05 の
                 // 意図的簡略。ブロック画像の正式対応は将来）
                 let force_inline = el.name == "img";
+                let is_table = el.name == "table";
                 match ctx.styles[child.index()].display {
                     Display::None => {}
+                    // table は display:none 以外は格子配置へ委譲（roadmap/09）。
+                    // None の後に置くことで table{display:none} は隠れる。
+                    _ if is_table => {
+                        cur_y = inline::flush_group(
+                            ctx, tree, &group, x, cur_y, width,
+                        );
+                        group.clear();
+                        cur_y = layout_table(
+                            ctx, tree, child, x, cur_y, width, depth + 1,
+                        );
+                    }
                     _ if force_inline => group.push(child),
                     Display::Inline => group.push(child),
                     Display::Block => {
@@ -248,6 +260,232 @@ fn layout_block(
     border_y + border_h + margin.bottom
 }
 
+/// `<table>` の格子レイアウト（roadmap/09 table-layout）。行×列に配置し、
+/// 列幅は fixed 風（明示 CSS width を尊重し残りを未指定列へ均等配分）。
+/// セルはブロック整形・行高はセル最大高で揃える。戻り値は margin 込みの次の y。
+fn layout_table(
+    ctx: &mut Ctx,
+    tree: &mut LayoutTree,
+    node: NodeId,
+    container_x: f32,
+    y: f32,
+    container_width: f32,
+    depth: usize,
+) -> f32 {
+    if depth > MAX_DEPTH {
+        return y;
+    }
+    let st = ctx.styles[node.index()].clone();
+    let margin = st.margin;
+    let border = st.border_width;
+    let padding = st.padding;
+
+    // table 自身のボックス幾何（layout_block と同じ規約）
+    let content_width = match st.width {
+        Width::Auto => (container_width
+            - margin.left - margin.right
+            - border.left - border.right
+            - padding.left - padding.right)
+            .max(0.0),
+        Width::Px(w) => w.max(0.0),
+        Width::Percent(p) => (container_width * p / 100.0).max(0.0),
+    };
+    let border_x = container_x + margin.left;
+    let border_y = y + margin.top;
+    let content_x = border_x + border.left + padding.left;
+    let content_y = border_y + border.top + padding.top;
+
+    // table の BlockBox を先に予約（子セルより背面に描く）
+    let table_index = tree.blocks.len();
+    tree.blocks.push(BlockBox {
+        node: node.index(),
+        border_rect: Rect::default(),
+        background: st.background,
+        border_width: border,
+        border_color: st.border_color,
+    });
+
+    // 行（thead/tbody/tfoot を 1 段 flatten）とセルを収集
+    let rows = collect_rows(ctx.dom, node);
+    let mut row_cells: Vec<Vec<(NodeId, usize)>> = Vec::new();
+    let mut ncols = 0usize;
+    for &r in &rows {
+        let cells = collect_cells(ctx.dom, r);
+        let cols: usize = cells.iter().map(|(_, cs)| *cs).sum();
+        ncols = ncols.max(cols);
+        row_cells.push(cells);
+    }
+
+    if ncols == 0 {
+        // セル無し: table 箱だけ確定
+        let bw = border.left + padding.left + content_width + padding.right
+            + border.right;
+        let bh = border.top + padding.top + padding.bottom + border.bottom;
+        tree.blocks[table_index].border_rect = Rect {
+            x: border_x, y: border_y, w: bw, h: bh,
+        };
+        return border_y + bh + margin.bottom;
+    }
+
+    let col_w = compute_col_widths(ctx, &row_cells, ncols, content_width);
+    // 列 x の開始位置（content_x からの累積）
+    let mut col_x: Vec<f32> = Vec::with_capacity(ncols + 1);
+    let mut acc = content_x;
+    col_x.push(acc);
+    for &w in &col_w {
+        acc += w;
+        col_x.push(acc);
+    }
+
+    let mut cur_y = content_y;
+    for cells in &row_cells {
+        let row_y = cur_y;
+        let mut cc = 0usize;
+        let mut cell_boxes: Vec<usize> = Vec::new();
+        let mut row_h = 0.0f32;
+        for &(cell, span) in cells {
+            if cc >= ncols {
+                break;
+            }
+            let span = span.max(1);
+            let end = (cc + span).min(ncols);
+            let cell_bw: f32 = col_w[cc..end].iter().sum();
+            let cx = col_x[cc];
+            let cst = ctx.styles[cell.index()].clone();
+            let cb = cst.border_width;
+            let cp = cst.padding;
+            let cell_content_w =
+                (cell_bw - cb.left - cb.right - cp.left - cp.right).max(0.0);
+            let ccontent_x = cx + cb.left + cp.left;
+            let ccontent_y = row_y + cb.top + cp.top;
+            // セル BlockBox を予約（背景・ボーダー）
+            let bi = tree.blocks.len();
+            tree.blocks.push(BlockBox {
+                node: cell.index(),
+                border_rect: Rect::default(),
+                background: cst.background,
+                border_width: cb,
+                border_color: cst.border_color,
+            });
+            let after = layout_children(
+                ctx, tree, cell, ccontent_x, ccontent_y, cell_content_w,
+                depth + 1,
+            );
+            let cell_content_h = (after - ccontent_y).max(0.0);
+            let cell_bh =
+                cb.top + cp.top + cell_content_h + cp.bottom + cb.bottom;
+            tree.blocks[bi].border_rect = Rect {
+                x: cx, y: row_y, w: cell_bw, h: cell_bh,
+            };
+            cell_boxes.push(bi);
+            row_h = row_h.max(cell_bh);
+            cc = end;
+        }
+        // 行高で各セルを伸長（背景・ボーダーが行高で揃う。内容は上寄せ）
+        for &bi in &cell_boxes {
+            tree.blocks[bi].border_rect.h = row_h;
+        }
+        cur_y = row_y + row_h;
+    }
+
+    let content_height = (cur_y - content_y).max(0.0);
+    let bw = border.left + padding.left + content_width + padding.right
+        + border.right;
+    let bh = border.top + padding.top + content_height + padding.bottom
+        + border.bottom;
+    tree.blocks[table_index].border_rect = Rect {
+        x: border_x, y: border_y, w: bw, h: bh,
+    };
+    border_y + bh + margin.bottom
+}
+
+/// table の子から `<tr>` を収集（thead/tbody/tfoot は 1 段潜って中の tr も拾う）
+fn collect_rows(dom: &Dom, table: NodeId) -> Vec<NodeId> {
+    let mut rows = Vec::new();
+    for &c in dom.children(table) {
+        if let NodeKind::Element(el) = &dom.node(c).kind {
+            match el.name.as_str() {
+                "tr" => rows.push(c),
+                "thead" | "tbody" | "tfoot" => {
+                    for &g in dom.children(c) {
+                        if let NodeKind::Element(ge) = &dom.node(g).kind {
+                            if ge.name == "tr" {
+                                rows.push(g);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    rows
+}
+
+/// `<tr>` の子から td/th を (NodeId, colspan) で収集
+fn collect_cells(dom: &Dom, row: NodeId) -> Vec<(NodeId, usize)> {
+    let mut cells = Vec::new();
+    for &c in dom.children(row) {
+        if let NodeKind::Element(el) = &dom.node(c).kind {
+            if el.name == "td" || el.name == "th" {
+                let span = el
+                    .attr("colspan")
+                    .and_then(|s| s.trim().parse::<usize>().ok())
+                    .filter(|&n| n >= 1)
+                    .unwrap_or(1)
+                    .min(1000); // 敵対的巨大 colspan ガード
+                cells.push((c, span));
+            }
+        }
+    }
+    cells
+}
+
+/// 列幅（fixed 風）: 明示 CSS width を列へ配り、残りを未指定列に均等配分。
+/// colspan セルの明示幅は跨る列へ均等按分（未指定列のみ・first wins）。
+fn compute_col_widths(
+    ctx: &Ctx,
+    row_cells: &[Vec<(NodeId, usize)>],
+    ncols: usize,
+    content_width: f32,
+) -> Vec<f32> {
+    let mut hint: Vec<Option<f32>> = Vec::new();
+    hint.resize(ncols, None);
+    for cells in row_cells {
+        let mut cc = 0usize;
+        for &(cell, span) in cells {
+            if cc >= ncols {
+                break;
+            }
+            let span = span.max(1);
+            let end = (cc + span).min(ncols);
+            let w = match ctx.styles[cell.index()].width {
+                Width::Px(w) => Some(w.max(0.0)),
+                Width::Percent(p) => Some((content_width * p / 100.0).max(0.0)),
+                Width::Auto => None,
+            };
+            if let Some(w) = w {
+                let per = w / (end - cc) as f32;
+                for c in cc..end {
+                    if hint[c].is_none() {
+                        hint[c] = Some(per);
+                    }
+                }
+            }
+            cc = end;
+        }
+    }
+    let explicit_total: f32 = hint.iter().filter_map(|h| *h).sum();
+    let unspecified = hint.iter().filter(|h| h.is_none()).count();
+    let remaining = (content_width - explicit_total).max(0.0);
+    let per_unspec = if unspecified > 0 {
+        remaining / unspecified as f32
+    } else {
+        0.0
+    };
+    hint.iter().map(|h| h.unwrap_or(per_unspec)).collect()
+}
+
 /// CJK 判定（文字単位で折り返してよい文字か）。
 /// CJK 統合漢字・かな・CJK 記号・全角形のコードポイント範囲。
 pub fn is_cjk(c: char) -> bool {
@@ -315,6 +553,139 @@ mod tests {
         assert!(close(runs[0].rect.y, 5.0), "y0={}", runs[0].rect.y);
         assert!(close(runs[1].rect.y, 27.0), "y1={}", runs[1].rect.y);
         assert!(close(t.height, 44.0), "h={}", t.height);
+    }
+
+    // table セルの padding/border を 0 にして幾何を予測可能にする
+    const TCSS: &str = "body{margin:0;font-size:10px} \
+        table,tr,td,th{margin:0;padding:0;border:0}";
+
+    /// arena index → 要素名（BlockBox.node から要素名を引くため）
+    fn name_map(dom: &Dom) -> alloc::collections::BTreeMap<usize, String> {
+        let mut m = alloc::collections::BTreeMap::new();
+        let mut stack = alloc::vec![dom.root()];
+        while let Some(id) = stack.pop() {
+            if let NodeKind::Element(el) = &dom.node(id).kind {
+                m.insert(id.index(), el.name.clone());
+            }
+            for &c in dom.children(id).iter().rev() {
+                stack.push(c);
+            }
+        }
+        m
+    }
+
+    /// td/th セルの border_rect を文書順で返す
+    fn cell_rects(dom: &Dom, t: &LayoutTree) -> Vec<Rect> {
+        let m = name_map(dom);
+        t.blocks
+            .iter()
+            .filter(|b| {
+                matches!(m.get(&b.node).map(|s| s.as_str()), Some("td") | Some("th"))
+            })
+            .map(|b| b.border_rect)
+            .collect()
+    }
+
+    #[test]
+    fn table_2x2_grid_positions() {
+        let (_, t) = lay(
+            "<body><table><tr><td>a</td><td>b</td></tr>\
+             <tr><td>c</td><td>d</td></tr></table></body>",
+            TCSS,
+            100.0,
+        );
+        // 4 セル分のテキスト run
+        assert_eq!(t.runs.len(), 4);
+        let by = |s: &str| t.runs.iter().find(|r| r.text == s).unwrap().rect;
+        // 列: a/c は x≈0、b/d は x≈50（幅 100 を 2 列均等）
+        assert!(close(by("a").x, 0.0), "a.x={}", by("a").x);
+        assert!(close(by("b").x, 50.0), "b.x={}", by("b").x);
+        assert!(close(by("c").x, 0.0));
+        assert!(close(by("d").x, 50.0));
+        // 行: a と b は同じ y、c/d は下の行（y が大きい）
+        assert!(close(by("a").y, by("b").y));
+        assert!(by("c").y > by("a").y + 1.0);
+        assert!(close(by("c").y, by("d").y));
+    }
+
+    #[test]
+    fn table_2x2_cell_boxes() {
+        let (d, t) = lay(
+            "<body><table><tr><td>a</td><td>b</td></tr>\
+             <tr><td>c</td><td>d</td></tr></table></body>",
+            TCSS,
+            100.0,
+        );
+        let rects = cell_rects(&d, &t);
+        assert_eq!(rects.len(), 4); // 4 セル（行優先）
+        for r in &rects {
+            assert!(close(r.w, 50.0), "cell w={}", r.w);
+        }
+        // 同一行のセルは同じ高さ（行高で揃う）
+        assert!(close(rects[0].h, rects[1].h));
+        assert!(close(rects[2].h, rects[3].h));
+    }
+
+    #[test]
+    fn table_colspan_spans_columns() {
+        let (d, t) = lay(
+            "<body><table><tr><td colspan=2>wide</td></tr>\
+             <tr><td>a</td><td>b</td></tr></table></body>",
+            TCSS,
+            100.0,
+        );
+        let rects = cell_rects(&d, &t);
+        // [0]=colspan セル, [1]=a, [2]=b（文書順）
+        assert!(close(rects[0].w, 100.0), "colspan w={}", rects[0].w);
+        assert!(close(rects[1].w, 50.0));
+        assert!(close(rects[2].w, 50.0));
+    }
+
+    #[test]
+    fn table_explicit_width_column() {
+        // 1 列目 30px 指定 → 2 列目は残り 70px
+        let (d, t) = lay(
+            r#"<body><table><tr><td style="width:30px">a</td><td>b</td></tr></table></body>"#,
+            TCSS,
+            100.0,
+        );
+        let rects = cell_rects(&d, &t);
+        assert!(close(rects[0].w, 30.0), "col0 w={}", rects[0].w);
+        assert!(close(rects[1].w, 70.0), "col1 w={}", rects[1].w);
+        // b は x=30 から
+        let bx = t.runs.iter().find(|r| r.text == "b").unwrap().rect.x;
+        assert!(close(bx, 30.0), "b.x={}", bx);
+    }
+
+    #[test]
+    fn table_tbody_flattened() {
+        let (_, t) = lay(
+            "<body><table><tbody><tr><td>a</td></tr></tbody>\
+             <tbody><tr><td>b</td></tr></tbody></table></body>",
+            TCSS,
+            100.0,
+        );
+        // tbody を潜って 2 行 2 セルが配置される
+        assert_eq!(t.runs.len(), 2);
+    }
+
+    #[test]
+    fn table_empty_no_panic() {
+        let (_, t) = lay("<body><table></table></body>", TCSS, 100.0);
+        assert!(t.height.is_finite());
+        assert_eq!(t.runs.len(), 0);
+    }
+
+    #[test]
+    fn table_display_none_hidden() {
+        let (_, t) = lay(
+            r#"<body><table style="display:none"><tr><td>a</td></tr></table><p>x</p></body>"#,
+            TCSS,
+            100.0,
+        );
+        // table は隠れ、p の x だけが残る
+        assert_eq!(t.runs.len(), 1);
+        assert_eq!(t.runs[0].text, "x");
     }
 
     #[test]

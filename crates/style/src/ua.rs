@@ -21,6 +21,9 @@ p, blockquote, pre, dl { margin: 16px 0; }
 ul, ol { margin: 16px 0; padding-left: 40px; }
 a { color: #0000EE; }
 b, strong { font-weight: bold; }
+tr, td, th, thead, tbody, tfoot { display: block; }
+td, th { padding: 1px; }
+th { font-weight: bold; }
 "#;
 
 pub fn ua_stylesheet() -> Stylesheet {
