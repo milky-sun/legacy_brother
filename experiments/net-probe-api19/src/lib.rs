@@ -137,6 +137,241 @@ pub extern "C" fn probe_http(out: *mut u8, cap: i32) -> i32 {
     resp.len() as i32
 }
 
+// ---- N5: httpmin E2E（rustls Stream ラッパ＝hal-android の雛形） ----
+
+mod tls_stream {
+    //! rustls unbuffered を httpmin::Stream に包む（roadmap/02 §境界の実証）。
+    //! close_notify（PeerClosed）のみ Ok(0)、それ以外の切断は Io（truncation 検出）。
+    use super::{recv_some, send_all, tcp_connect_local, LibcTimeProvider};
+    use alloc::boxed::Box;
+    use alloc::sync::Arc;
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use httpmin::{Connector, Stream, StreamError};
+    use rustls::client::UnbufferedClientConnection;
+    use rustls::pki_types::ServerName;
+    use rustls::unbuffered::{ConnectionState, UnbufferedStatus};
+    use rustls::{ClientConfig, RootCertStore};
+
+    /// 平文 TCP（libc 直叩き）
+    pub struct TcpStream {
+        fd: i32,
+    }
+
+    impl Drop for TcpStream {
+        fn drop(&mut self) {
+            unsafe { libc::close(self.fd) };
+        }
+    }
+
+    impl Stream for TcpStream {
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize, StreamError> {
+            let n = recv_some(self.fd, buf);
+            if n < 0 {
+                return Err(StreamError::Io);
+            }
+            Ok(n as usize)
+        }
+        fn write_all(&mut self, data: &[u8]) -> Result<(), StreamError> {
+            send_all(self.fd, data).map_err(|_| StreamError::Io)
+        }
+    }
+
+    /// TLS（rustls unbuffered）。connect 時にハンドシェイクまで完了させる
+    pub struct TlsStream {
+        tcp: TcpStream,
+        conn: UnbufferedClientConnection,
+        incoming: Vec<u8>,
+        plaintext: Vec<u8>,
+        peer_closed: bool,
+    }
+
+    impl TlsStream {
+        fn new(tcp: TcpStream, host: &str) -> Result<Self, StreamError> {
+            let roots = RootCertStore {
+                roots: webpki_roots::TLS_SERVER_ROOTS.iter().cloned().collect(),
+            };
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let config = ClientConfig::builder_with_details(provider, Arc::new(LibcTimeProvider))
+                .with_safe_default_protocol_versions()
+                .map_err(|_| StreamError::Tls)?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            let name =
+                ServerName::try_from(alloc::string::String::from(host)).map_err(|_| StreamError::Tls)?;
+            let conn = UnbufferedClientConnection::new(Arc::new(config), name)
+                .map_err(|_| StreamError::Tls)?;
+            let mut s = TlsStream {
+                tcp,
+                conn,
+                incoming: Vec::new(),
+                plaintext: Vec::new(),
+                peer_closed: false,
+            };
+            s.drive(true)?;
+            Ok(s)
+        }
+
+        /// unbuffered 状態機械を進める。until_writable=true はハンドシェイク完了
+        /// （WriteTraffic 到達）まで、false は平文が取れる or EOF まで。
+        fn drive(&mut self, until_writable: bool) -> Result<(), StreamError> {
+            let mut outgoing = vec![0u8; 16 * 1024];
+            loop {
+                let UnbufferedStatus { discard, state } =
+                    self.conn.process_tls_records(&mut self.incoming);
+                let state = state.map_err(|_| StreamError::Tls)?;
+                let mut done = false;
+                match state {
+                    ConnectionState::EncodeTlsData(mut e) => {
+                        let n = e.encode(&mut outgoing).map_err(|_| StreamError::Tls)?;
+                        self.tcp.write_all(&outgoing[..n])?;
+                    }
+                    ConnectionState::TransmitTlsData(t) => t.done(),
+                    ConnectionState::BlockedHandshake => {
+                        self.fill_incoming(true)?;
+                    }
+                    ConnectionState::WriteTraffic(_) => {
+                        if until_writable {
+                            done = true;
+                        } else {
+                            // 読みたい: 追加の暗号化バイトを待つ
+                            if !self.fill_incoming(false)? {
+                                // close_notify 無しの切断＝truncation → Io（設計）
+                                return Err(StreamError::Io);
+                            }
+                        }
+                    }
+                    ConnectionState::ReadTraffic(mut r) => {
+                        while let Some(rec) = r.next_record() {
+                            let rec = rec.map_err(|_| StreamError::Tls)?;
+                            self.plaintext.extend_from_slice(rec.payload);
+                        }
+                        if !until_writable {
+                            done = true;
+                        }
+                    }
+                    ConnectionState::PeerClosed | ConnectionState::Closed => {
+                        self.peer_closed = true;
+                        done = true;
+                    }
+                    _ => return Err(StreamError::Tls),
+                }
+                if discard > 0 {
+                    self.incoming.drain(..discard);
+                }
+                if done {
+                    return Ok(());
+                }
+            }
+        }
+
+        /// socket から incoming へ読み足す。Ok(false)=EOF（must=true なら Io エラー）
+        fn fill_incoming(&mut self, must: bool) -> Result<bool, StreamError> {
+            let mut chunk = [0u8; 4096];
+            let n = self.tcp.read(&mut chunk)?;
+            if n == 0 {
+                if must {
+                    return Err(StreamError::Io);
+                }
+                return Ok(false);
+            }
+            self.incoming.extend_from_slice(&chunk[..n]);
+            Ok(true)
+        }
+    }
+
+    impl Stream for TlsStream {
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize, StreamError> {
+            while self.plaintext.is_empty() {
+                if self.peer_closed {
+                    return Ok(0); // close_notify 受領済みの正常 EOF
+                }
+                self.drive(false)?;
+            }
+            let n = buf.len().min(self.plaintext.len());
+            buf[..n].copy_from_slice(&self.plaintext[..n]);
+            self.plaintext.drain(..n);
+            Ok(n)
+        }
+        fn write_all(&mut self, data: &[u8]) -> Result<(), StreamError> {
+            let mut outgoing = vec![0u8; data.len() + 1024];
+            let UnbufferedStatus { discard, state } =
+                self.conn.process_tls_records(&mut self.incoming);
+            let state = state.map_err(|_| StreamError::Tls)?;
+            let result = match state {
+                ConnectionState::WriteTraffic(mut w) => {
+                    let n = w.encrypt(data, &mut outgoing).map_err(|_| StreamError::Tls)?;
+                    self.tcp.write_all(&outgoing[..n])
+                }
+                _ => Err(StreamError::Tls),
+            };
+            if discard > 0 {
+                self.incoming.drain(..discard);
+            }
+            result
+        }
+    }
+
+    /// adb reverse 前提の Connector: tls は 127.0.0.1:8443、平文は 127.0.0.1:8080 へ
+    /// 張り、TLS の検証名には本物の host を使う（実機で本物の証明書検証が走る）。
+    pub struct ReverseTunnelConnector;
+
+    impl Connector for ReverseTunnelConnector {
+        fn connect(
+            &mut self,
+            host: &str,
+            _port: u16,
+            tls: bool,
+        ) -> Result<Box<dyn Stream>, StreamError> {
+            let local_port = if tls { 8443 } else { 8080 };
+            let fd = tcp_connect_local(local_port).map_err(|_| StreamError::Connect)?;
+            let tcp = TcpStream { fd };
+            if tls {
+                Ok(Box::new(TlsStream::new(tcp, host)?))
+            } else {
+                Ok(Box::new(tcp))
+            }
+        }
+    }
+}
+
+/// N5: httpmin＋rustls Stream ラッパで https://letsencrypt.org/ を fetch。
+/// 戻り値: 正=1000*HTTP status + min(body KiB, 999) / 負=FetchError 段階コード。
+#[no_mangle]
+pub extern "C" fn probe_httpmin(out: *mut u8, cap: i32) -> i32 {
+    let mut connector = tls_stream::ReverseTunnelConnector;
+    match httpmin::fetch(&mut connector, "https://letsencrypt.org/") {
+        Ok(r) => {
+            // 表示用: status 行相当＋Content-Type＋body 先頭
+            let mut note = alloc::format!(
+                "status={} ct={} ce={} te={} final={} body_len={}\n",
+                r.status,
+                r.header("Content-Type").unwrap_or("?"),
+                r.header("Content-Encoding").unwrap_or("-"),
+                r.header("Transfer-Encoding").unwrap_or("-"),
+                r.final_url,
+                r.body.len()
+            )
+            .into_bytes();
+            note.extend_from_slice(&r.body[..r.body.len().min(160)]);
+            copy_out(out, cap, &note);
+            1000 * r.status as i32 + (r.body.len() / 1024).min(999) as i32
+        }
+        Err(e) => {
+            let code = match e {
+                httpmin::FetchError::Dns => -61,
+                httpmin::FetchError::Connect => -62,
+                httpmin::FetchError::Tls => -63,
+                httpmin::FetchError::Timeout => -64,
+                httpmin::FetchError::Io => -65,
+                httpmin::FetchError::UnsupportedScheme => -66,
+            };
+            copy_out(out, cap, alloc::format!("fetch error: {e:?}").as_bytes());
+            code
+        }
+    }
+}
+
 // ---- N4: no_std HTTP 層の委譲候補（httparse・miniz_oxide）のリンク・動作確認 ----
 
 /// httparse でヘッダ parse・miniz_oxide で deflate 伸長が no_std/API19 で動くか。

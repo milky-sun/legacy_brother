@@ -12,6 +12,7 @@
 | N2 | **rustls 0.23 no_std（unbuffered API）＋ ring ＋ webpki-roots ＋ 自前 TimeProvider** が armv7/API19 ビルドを通り、実機で**本物の証明書チェーン検証込み**の TLS ハンドシェイクを成立させられるか | `probe_tls` が 127.0.0.1:8443（→USB トンネル→ letsencrypt.org:443）へ SNI=letsencrypt.org でハンドシェイク → HTTPS GET → 平文受信 | ハンドシェイク成立＋HTTP 応答 |
 | N3 | 生成 `.so` が API19 の bionic で解決できるか（socket 系・乱数・時刻シンボル含む） | `llvm-readelf --dyn-syms` の未定義シンボルを NDK r25 の android-19 スタブと照合 | 未解決シンボル 0 |
 | N4 | no_std HTTP 層の委譲候補 **httparse・miniz_oxide** が armv7/API19 no_std でビルド・動作するか（roadmap/02 の HTTP 層設計の裏付け） | `probe_http_parse` がヘッダ parse＋zlib 伸長を実機実行 | 期待値 205 が返る |
+| N5 | **httpmin**（実装後の E2E・roadmap/02 §検証計画 2）＋ rustls unbuffered の `httpmin::Stream` ラッパ（hal-android の雛形）が実機で通しで動くか | `probe_httpmin` が `https://letsencrypt.org/` を fetch | status 200・body が参照値と一致 |
 
 **ネットワーク経路の注**: 実機（KYV43）は Wi-Fi が有効化不能（機内モード解除・`svc wifi enable` とも radio が起きない——キャリア/機体側制約）。このため **`adb reverse` で USB トンネル**（実機の 127.0.0.1:port → host 経由で実サーバへ TCP 転送）を使う。TLS はエンドツーエンドで実サーバと張るため、**暗号・証明書検証・時刻源はすべて実機側の probe コードで実行**され、計測の有効性は保たれる（USB を通るのは暗号化済みバイト列のみ）。
 
@@ -36,6 +37,7 @@
 | N2 反証 | ✅ 期待通り失敗 | `probe_tls_badhost`（検証名だけ `wrong-host.example.com` に変更）は `InvalidCertificate(NotValidForNameContext …)` で **-24 拒否**——証明書検証が実際に効いている証拠 |
 | N3 | ✅ go | 未定義シンボル 20 種（socket 系・`syscall`・`open/read/poll`・`time`・`getauxval` 等）は **API19 スタブ libc/libdl にすべて存在**（照合時は `@@LIBC` 版サフィックスを剥がすこと） |
 | N4 | ✅ go | httparse 1.x（実測解決 **1.10.1**）・miniz_oxide 0.8.9（いずれも `default-features = false`）が armv7 no_std ビルド通過・**新規の未解決シンボルゼロ**・実機で `probe_http_parse` が期待値 205（ヘッダ 2 件 parse＋"hello" の zlib 伸長）を返却 |
+| N5 | ✅ go | `probe_httpmin` が実機で **status=200・Content-Type: text/html・`Content-Encoding: gzip` を伸長して body 89,095 byte**（非圧縮直取得時の Content-Length と一致）・final_url 正常。**httpmin の CL framing＋gzip 経路＋rustls Stream ラッパ（close_notify のみ Ok(0) の契約実装）が通しで動作**。シンボル監査も未解決ゼロのまま |
 
 **実行環境**: KYV43（Android 7.1.2・armeabi-v7a 互換モード）＋ `adb reverse tcp:8080/8443`。host 側は
 `python3 -m http.server 8080` と `host/tls_relay.py`（letsencrypt.org:443 素通し）。

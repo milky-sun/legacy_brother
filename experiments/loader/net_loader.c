@@ -48,5 +48,7 @@ int main(int argc, char **argv) {
         run(h, "probe_tls_badhost");
     if (!strcmp(mode, "parse") || !strcmp(mode, "all"))
         run(h, "probe_http_parse");
+    if (!strcmp(mode, "httpmin") || !strcmp(mode, "all"))
+        run(h, "probe_httpmin");
     return 0;
 }

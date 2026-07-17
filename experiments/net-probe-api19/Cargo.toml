@@ -15,6 +15,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 webpki-roots = "0.26"
 httparse = { version = "1.9", default-features = false }
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+httpmin = { path = "../../crates/httpmin" }
 
 [profile.release]
 panic = "abort"

@@ -1,6 +1,7 @@
 # httpmin 実装 Plan（no_std HTTP/1.1 クライアント） [2026-7-17-android-port]
 
-> 状態: 実1 Plan済 · 最終更新: 2026-07-17 · SoT: [`roadmap/02 §no_std HTTP クライアント層`](../design/roadmap/02_android_port.md)（設計・独立レビュー APPROVE 済み）
+> 状態: 実2b 実装済・検証要 · 最終更新: 2026-07-17 · SoT: [`roadmap/02 §no_std HTTP クライアント層`](../design/roadmap/02_android_port.md)（設計・独立レビュー APPROVE 済み）
+> 実装・単体 26 件・実機 E2E（implement/12 N5）まで完了。残＝コードレビュー回収と hal-android 本実装での実戦投入。
 > **これは何か**: 設計を code に落とす配線 doc。設計判断はすべて roadmap/02 側が正準で、本 doc は列挙のみ。
 
 ## 1. crate 構成

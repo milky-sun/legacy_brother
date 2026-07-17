@@ -29,6 +29,7 @@
 > （httparse＝応答ヘッダ/チャンクサイズの parse、miniz_oxide＝gzip 伸長）、
 > 自作は「組み立てとステート」（リクエスト直列化・body framing 制御・リダイレクト追従）に限定する。
 > 委譲候補は armv7/API19 no_std でビルド・実機動作を**実測済み**（[`implement/12`](../../implement/12_android_net_probe.md) N4）。
+> **実装済み**（`crates/httpmin`・単体 26 件・実機 E2E＝implement/12 N5 で letsencrypt.org を CL framing＋gzip 伸長込み取得）。実装 Plan は [`implement/13`](../../implement/13_httpmin_plan.md)。
 
 ### 方式選定（既製 no_std クライアントの却下理由）
 
