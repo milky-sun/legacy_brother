@@ -19,7 +19,7 @@ use css::{Compound, Selector, Stylesheet};
 use dom::{Dom, NodeId, NodeKind};
 
 pub use ua::ua_stylesheet;
-pub use value::Color;
+pub use value::{parse_color, Color};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Display {

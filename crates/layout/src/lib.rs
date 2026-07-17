@@ -280,13 +280,17 @@ fn layout_table(
     let border = st.border_width;
     let padding = st.padding;
 
-    // table 自身のボックス幾何（layout_block と同じ規約）
+    // table 自身のボックス幾何（layout_block と同じ規約）。
+    // width が CSS auto なら presentational hint の width 属性を見る。
     let content_width = match st.width {
-        Width::Auto => (container_width
-            - margin.left - margin.right
-            - border.left - border.right
-            - padding.left - padding.right)
-            .max(0.0),
+        Width::Auto => attr_len(ctx.dom, node, "width", container_width)
+            .unwrap_or_else(|| {
+                (container_width
+                    - margin.left - margin.right
+                    - border.left - border.right
+                    - padding.left - padding.right)
+                    .max(0.0)
+            }),
         Width::Px(w) => w.max(0.0),
         Width::Percent(p) => (container_width * p / 100.0).max(0.0),
     };
@@ -295,12 +299,13 @@ fn layout_table(
     let content_x = border_x + border.left + padding.left;
     let content_y = border_y + border.top + padding.top;
 
-    // table の BlockBox を先に予約（子セルより背面に描く）
+    // table の BlockBox を先に予約（子セルより背面に描く）。
+    // 背景は CSS background→ bgcolor 属性の順（presentational hint）。
     let table_index = tree.blocks.len();
     tree.blocks.push(BlockBox {
         node: node.index(),
         border_rect: Rect::default(),
-        background: st.background,
+        background: st.background.or_else(|| attr_color(ctx.dom, node, "bgcolor")),
         border_width: border,
         border_color: st.border_color,
     });
@@ -338,7 +343,8 @@ fn layout_table(
     }
 
     let mut cur_y = content_y;
-    for cells in &row_cells {
+    for (ri, cells) in row_cells.iter().enumerate() {
+        let row_node = rows[ri];
         let row_y = cur_y;
         let mut cc = 0usize;
         let mut cell_boxes: Vec<usize> = Vec::new();
@@ -358,12 +364,17 @@ fn layout_table(
                 (cell_bw - cb.left - cb.right - cp.left - cp.right).max(0.0);
             let ccontent_x = cx + cb.left + cp.left;
             let ccontent_y = row_y + cb.top + cp.top;
-            // セル BlockBox を予約（背景・ボーダー）
+            // セル BlockBox を予約（背景・ボーダー）。背景は CSS→ セルの
+            // bgcolor→ 行の bgcolor の順（presentational hint・roadmap/09）。
+            let cell_bg = cst
+                .background
+                .or_else(|| attr_color(ctx.dom, cell, "bgcolor"))
+                .or_else(|| attr_color(ctx.dom, row_node, "bgcolor"));
             let bi = tree.blocks.len();
             tree.blocks.push(BlockBox {
                 node: cell.index(),
                 border_rect: Rect::default(),
-                background: cst.background,
+                background: cell_bg,
                 border_width: cb,
                 border_color: cst.border_color,
             });
@@ -422,6 +433,30 @@ fn collect_rows(dom: &Dom, table: NodeId) -> Vec<NodeId> {
     rows
 }
 
+/// 要素の長さ属性を px に解決（`"140"`/`"140px"`→絶対・`"50%"`→basis 比）。
+/// presentational hint（`width` 属性）用。値が壊れていれば None（寛容）。
+fn attr_len(dom: &Dom, node: NodeId, name: &str, basis: f32) -> Option<f32> {
+    if let NodeKind::Element(el) = &dom.node(node).kind {
+        let raw = el.attr(name)?.trim();
+        if let Some(p) = raw.strip_suffix('%') {
+            let v: f32 = p.trim().parse().ok()?;
+            return Some((basis * v / 100.0).max(0.0));
+        }
+        let num = raw.strip_suffix("px").unwrap_or(raw).trim();
+        let v: f32 = num.parse().ok()?;
+        return Some(v.max(0.0));
+    }
+    None
+}
+
+/// 要素の色属性（`bgcolor` 等）→ Color。presentational hint 用。
+fn attr_color(dom: &Dom, node: NodeId, name: &str) -> Option<Color> {
+    if let NodeKind::Element(el) = &dom.node(node).kind {
+        return style::parse_color(el.attr(name)?);
+    }
+    None
+}
+
 /// `<tr>` の子から td/th を (NodeId, colspan) で収集
 fn collect_cells(dom: &Dom, row: NodeId) -> Vec<(NodeId, usize)> {
     let mut cells = Vec::new();
@@ -462,7 +497,8 @@ fn compute_col_widths(
             let w = match ctx.styles[cell.index()].width {
                 Width::Px(w) => Some(w.max(0.0)),
                 Width::Percent(p) => Some((content_width * p / 100.0).max(0.0)),
-                Width::Auto => None,
+                // CSS auto なら width 属性（presentational hint）を見る
+                Width::Auto => attr_len(ctx.dom, cell, "width", content_width),
             };
             if let Some(w) = w {
                 let per = w / (end - cc) as f32;
@@ -655,6 +691,59 @@ mod tests {
         // b は x=30 から
         let bx = t.runs.iter().find(|r| r.text == "b").unwrap().rect.x;
         assert!(close(bx, 30.0), "b.x={}", bx);
+    }
+
+    #[test]
+    fn table_width_attr_hint() {
+        // width 属性（CSS 未指定時の presentational hint）が列幅に効く
+        let (d, t) = lay(
+            r#"<body><table><tr><td width="30">a</td><td>b</td></tr></table></body>"#,
+            TCSS,
+            100.0,
+        );
+        let rects = cell_rects(&d, &t);
+        assert!(close(rects[0].w, 30.0), "col0 w={}", rects[0].w);
+        assert!(close(rects[1].w, 70.0), "col1 w={}", rects[1].w);
+    }
+
+    #[test]
+    fn table_bgcolor_attr_hint() {
+        // bgcolor 属性（セル・行）が背景に効く。CSS 優先も確認。
+        let (d, t) = lay(
+            r##"<body><table><tr bgcolor="#ffee00"><td>a</td><td bgcolor="red">b</td></tr></table></body>"##,
+            TCSS,
+            100.0,
+        );
+        let m = name_map(&d);
+        // td セルの BlockBox を文書順で拾う
+        let bgs: Vec<Option<Color>> = t
+            .blocks
+            .iter()
+            .filter(|b| matches!(m.get(&b.node).map(|s| s.as_str()), Some("td")))
+            .map(|b| b.background)
+            .collect();
+        // 1 個目: 行 bgcolor(#ffee00) を継承
+        assert_eq!(bgs[0], Some(Color::rgb(0xFF, 0xEE, 0x00)));
+        // 2 個目: セル bgcolor(red) が行より優先
+        assert_eq!(bgs[1], Some(Color::rgb(0xFF, 0, 0)));
+    }
+
+    #[test]
+    fn table_css_bg_beats_attr() {
+        // CSS background が bgcolor 属性に優先
+        let (d, t) = lay(
+            r#"<body><table><tr><td bgcolor="red" style="background-color:#00ff00">a</td></tr></table></body>"#,
+            TCSS,
+            100.0,
+        );
+        let m = name_map(&d);
+        let bg = t
+            .blocks
+            .iter()
+            .find(|b| matches!(m.get(&b.node).map(|s| s.as_str()), Some("td")))
+            .unwrap()
+            .background;
+        assert_eq!(bg, Some(Color::rgb(0, 0xFF, 0)));
     }
 
     #[test]
