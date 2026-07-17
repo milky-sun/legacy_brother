@@ -52,7 +52,7 @@ Cookie を ureq 側（cookies feature）と httpmin 側（自前）で二重に�
 
 **httpmin の拡張**（既存 `fetch` は挙動保存のまま、`fetch_with(connector, url, opts)` を追加）:
 
-- `opts.jar: Option<&mut dyn CookieJar>` —— httpmin 定義の trait。契約は 2 メソッド: `cookie_header(&Url) -> Option<String>`（この URL へ送る `Cookie:` 値）と `store(&Url, set_cookie_value)`（応答の `Set-Cookie` 1 本ぶんの受理判定ごと呼ぶ）。**redirect の hop ごとに送出・回収の両方を行う**——ログイン後 302 の `Set-Cookie` 取りこぼしと、redirect 先ホストへの誤送出（hop ごとに送出先 URL で jar を引き直す）は、この hook 位置でしか正しく扱えない。これが Cookie を httpmin の外側だけで済ませられない理由。
+- `opts.jar: Option<&mut dyn CookieJar>` —— httpmin 定義の trait。契約は 2 メソッド: `cookie_header(&Url) -> Option<String>`（この URL へ送る `Cookie:` 値）と `store(&Url, set_cookie_value)`（応答の `Set-Cookie` 1 本ぶんの受理判定ごと呼ぶ）。**redirect の hop ごとに送出・回収の両方を行う**——ログイン後 302 の `Set-Cookie` 取りこぼしと、redirect 先ホストへの誤送出（hop ごとに送出先 URL で jar を引き直す）は、この hook 位置でしか正しく扱えない。これが Cookie を httpmin の外側だけで済ませられない理由。時刻は httpmin を通さない: **fetchmin が `fetch_with` の前に jar インスタンスへ now_unix を注入**する（失効フィルタ・Max-Age→絶対時刻変換・last_access 更新に使う。単一 fetch 内は全 hop 同一 now でよい）。
 - `opts.first_hop_headers: &[(name, value)]` —— 条件付き GET（`If-None-Match`/`If-Modified-Since`）用。**最初の hop のみに付与**する契約（redirect 先は別リソースであり、キャッシュの検証子を持ち回ると誤 304 を招く）。
 - `Set-Cookie` はヘッダ結合（comma-fold）禁止の特例ヘッダのため、httparse が返す複数ヘッダを 1 本ずつ `store` に渡す（結合しない）。
 
@@ -83,7 +83,7 @@ fetchmin を分離せず httpmin に統合する案は却下: httpmin は「OS �
 **永続化**:
 
 - session cookie（Expires/Max-Age なし）は**永続化しない**（プロセス終了で消えるのが正しい挙動。Android のプロセス kill でも同じ）。
-- 永続 Cookie は jar 全体を 1 blob（`StateStore` キー `cookies`）で保存。書式＝1 行目にバージョン `v1`、以降 1 行 1 Cookie の TAB 区切り（domain・host_only・path・secure・http_only・expiry_unix・created_unix・last_access_unix・name・value）。TAB/改行/`%` は percent-encode。JSON を避けるのは no_std で writer/parser を持ち込まないため（実績ある Netscape cookies.txt と同型の行指向）。
+- 永続 Cookie は jar 全体を 1 blob（`StateStore` キー `cookies`）で保存。書式＝1 行目にバージョン `v1`、以降 1 行 1 Cookie の TAB 区切り（domain・host_only・path・secure・http_only・same_site・expiry_unix・created_unix・last_access_unix・name・value）。same_site を含めるのは §6「保存のみ」を永続 Cookie の再起動復元でも成立させるため。TAB/改行/`%` は percent-encode。JSON を避けるのは no_std で writer/parser を持ち込まないため（実績ある Netscape cookies.txt と同型の行指向）。
 - 書き出し契機: `Set-Cookie` を 1 本でも受理した fetch の完了時に 1 回 put（dirty フラグ。外部 CSS 含め 1 ナビゲーション数 fetch なので頻度は十分低い）。読み込みは Net 実装の構築時に 1 回、parse 不能行は捨てて継続（破損で起動不能にしない）。
 
 ## 6. 意図的逸脱とセキュリティ境界 [2026-7-17-http-state]
@@ -116,11 +116,11 @@ fetchmin を分離せず httpmin に統合する案は却下: httpmin は「OS �
 - fresh → ネットに出ずヒット応答を返す（hal::Response の `content_type`・`final_url` はエントリから復元）。
 - stale ∧ 検証子あり → `If-None-Match`（ETag 優先）／`If-Modified-Since` を `first_hop_headers` で付与。**304** → 保存 body を使い、stored_at と freshness 関連ヘッダを 304 の値で更新。**200** → エントリ差し替え。redirect が起きたら（final≠request）条件は無意味化するのでエントリを削除し新応答をそのまま返す。
 - stale ∧ 検証子なし → 通常 GET で差し替え。
-- `ForceRevalidate` モード（リロード操作）: fresh でも検証を強制（`Cache-Control: no-cache` 相当の UA 挙動）。shell からの伝達は Net 実装固有の setter で行い trait は変えない（リロードはナビゲーション UI の概念で、エンジンは関知しない）。
+- `ForceRevalidate` モード（リロード操作）: fresh でも検証を強制（`Cache-Control: no-cache` 相当の UA 挙動）。shell からの伝達は Net 実装固有の setter で行い trait は変えない（リロードはナビゲーション UI の概念で、エンジンは関知しない）。**モードの寿命はナビゲーション単位**: shell がリロードの navigate 直前に立て、navigate 完了（Frame 確定）時に shell が解除する——1 ナビゲーションはページ＋サブリソースの複数 fetch から成るため、one-shot ではサブリソースに効かない（解除もフラグ管理も navigate 境界を知る shell の責務）。
 
 **格納（StateStore 上のレイアウト）**:
 
-- entry: キー `cache/<url の FNV-1a 64bit hex>`。値＝テキストヘッダ部（書式バージョン・完全 URL（hash 衝突照合用。不一致なら miss 扱いで上書き）・stored_at・initial_age・status・content_type・etag・last_modified・計算済み lifetime）＋空行＋body バイト列。
+- entry: キー `cache/<url の FNV-1a 64bit hex>`。ハッシュは**既定ポート（http:80／https:443）を剥がした正規化 URL** に対して取る（urlmin は明示 `:80` を保持して表示するため、正規化しないと同一リソースが重複エントリになる）。値＝テキストヘッダ部（書式バージョン・完全 URL（hash 衝突照合用。不一致なら miss 扱いで上書き）・stored_at・initial_age・status・content_type・etag・last_modified・計算済み lifetime）＋空行＋body バイト列。
 - index: キー `cache/index`。1 行 1 エントリ（hash・サイズ・last_access）。eviction 判定（合計 > `MAX_CACHE_TOTAL_BYTES` で last_access 最古から `remove`）と起動時の全容把握に使う。index と entry の不整合（片方欠落・parse 不能）は該当エントリ破棄で自己修復（キャッシュは失っても正しさに影響しない）。
 - put の頻度: エントリ保存時に entry＋index を各 1 put。ヒット時の last_access 更新も index を 1 put（blob は数十 KiB 上限で軽量）。
 
@@ -131,6 +131,7 @@ fetchmin を分離せず httpmin に統合する案は却下: httpmin は「OS �
 - **`Storage::remove(&mut self, key)` を追加**（キャッシュ eviction に必須）。writer/reader 同時配線の規律（[`DEVELOPMENT §4`](../DEVELOPMENT.md)）に従い、hal-host 実装（fs の unlink）と呼び手（fetchmin adapter）を同 commit で配線する。契約表（architecture/02 §trait 契約）の更新は昇格時。
 - **Storage・Clock の呼び手が「shell のみ」から「shell＋Net 実装」に広がる**——architecture/02 §二層の区別の記述を昇格時に更新する（Net 実装は HAL 実装層そのものなので、hal-host 内で std::fs / SystemTime を直接使うのは従来どおり逆流でない。rustls TimeProvider の先例＝[`roadmap/02 §JNI 境界`](02_android_port.md)）。
 - **Net 実装は内部可変性を持つ**: `Net::fetch(&self)` の面を変えないため、jar・キャッシュ index・dirty フラグは `core::cell::RefCell` で包む。ホストは単一イベントループ・Android は単一 engine thread の契約（[`roadmap/02 §JNI 境界`](02_android_port.md)）で、並行アクセスは構造的に無い。
+- **hal-host の構築時注入**: `HostNet` は構築時に StateStore（プロファイルディレクトリ由来の `hal::Storage` adapter）を受け取る——現行の引数なしコンストラクタ（`crates/hal-host/src/net.rs`）からのシグネチャ変更で、shell-host が起動時に渡す（Android 側の `create` 引数追加と対称）。
 - **hal-android への波及**（正準は [`roadmap/02`](02_android_port.md)・実装前に反映）: ①AndroidNet の fetch が `fetchmin::fetch` 経由になる ②Storage 実装（アプリ内部ストレージのファイル・libc open/read/write/unlink）が前倒しで必要になり、`create` にプロファイルディレクトリパス（UTF-8 byte[]・Java の `getFilesDir()` から）を渡す引数が増える ③jar 最悪 2.4MiB＋キャッシュは読み時 1 エントリぶんのみで、メモリ試算への影響は軽微。
 
 ## 9. 稼働に効く値（定数・一元宣言） [2026-7-17-http-state]
