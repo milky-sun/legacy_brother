@@ -26,7 +26,7 @@
 
 > ureq は std 依存で hal-android に載らないため、**新 core crate `httpmin`**（no_std＋alloc の純粋計算）として
 > HTTP/1.1 クライアント実務を実装する。危険・巨大なパーツは vetted no_std crate へ委譲し
-> （httparse＝応答ヘッダ/チャンクサイズの parse、miniz_oxide＝gzip/deflate 伸長）、
+> （httparse＝応答ヘッダ/チャンクサイズの parse、miniz_oxide＝gzip 伸長）、
 > 自作は「組み立てとステート」（リクエスト直列化・body framing 制御・リダイレクト追従）に限定する。
 > 委譲候補は armv7/API19 no_std でビルド・実機動作を**実測済み**（[`implement/12`](../../implement/12_android_net_probe.md) N4）。
 
@@ -52,6 +52,8 @@
   接続の張り直しは httpmin が指示し、実際の確立は注入側が行う。
 - **hal-android 側の実装**: libc socket 直叩き＋`SO_RCVTIMEO`/`SO_SNDTIMEO`（TCP）、rustls unbuffered を
   `Stream` に包んだ TLS 版（駆動パターンは implement/12 実測済み）。DNS は `getaddrinfo`（実行実測は残項目）。
+  TLS 版 Stream は **close_notify（`PeerClosed`）のみ `Ok(0)` に写像し、それ以外の切断は `Io`**
+  （EOF 終端 framing での truncation 改ざんを検出可能にする。異常切断時の rustls API 面は実装時に要確認）。
 - **hal-host は当面 ureq のまま**（挙動保存・MVP 検証済みの経路を壊さない）。httpmin へ寄せて経路を一本化する
   選択は [`roadmap/04`](04_backlog.md) 行き（起票済み）。
 
@@ -70,10 +72,10 @@ hal-android はこれを `hal::Response` へ写像する: Content-Type は**ヘ�
 | メソッド | GET のみ（エンジンの呼び口が fetch のみ。POST はフォーム対応時に拡張） |
 | プロトコル | リクエストは HTTP/1.1（Host 必須）＋ `Connection: close`。keep-alive は backlog（起票済み） |
 | 応答 parse | httparse（ステータス行＋ヘッダ）。**ヘッダ総量上限 64KiB**（ureq 既定＝hal-host 実効値とパリティ）・ヘッダ本数上限 `MAX_HEADERS = 64`（httparse の固定配列・超過は `Io`） |
-| 中間応答・no-body | **1xx（100/103 Early Hints 等）は読み捨てて次のステータス行を再 parse**（ループ）。204/304 は body 無しとして扱う |
+| 中間応答・no-body | **1xx（100/103 Early Hints 等）は読み捨てて次のステータス行を再 parse**（ループ・**上限 10 回**、超過は `Io`）。204/304 は body 無しとして扱う（**CL/chunked ヘッダがあっても framing より優先**・body を読まない——実サーバの 304 は元 entity の CL を付けたまま返すのが普通） |
 | body framing | ヘッダで決まる（応答の HTTP バージョンでは決めない・RFC 9112 §6.3）: **優先順位 chunked ＞ Content-Length ＞ EOF 終端**。両方出現時は chunked を採用し CL は無視（smuggling 対策）。EOF 終端＝CL も chunked も無い応答（HTTP/1.0 を含む）で `read`=`Ok(0)` まで |
 | chunked 詳細 | サイズ行 parse は `httparse::parse_chunk_size` 委譲（`Partial` は追加受信で再試行）。**チャンクデータ後の CRLF・0 チャンク後の trailer は読み捨て**（自作範囲） |
-| 圧縮 | **`Accept-Encoding: gzip` のみ**明示送出（ureq 既定とパリティ。deflate は送らない）。伸長は miniz_oxide の raw DEFLATE（`decompress_to_vec_with_limit`）＋ **gzip コンテナ（RFC 1952）の parse は自作**: FLG の optional フィールド（FEXTRA/FNAME/FCOMMENT/FHCRC）を skip、**フッタ CRC32/ISIZE は検証せず読み捨て**（伸長成功＋上限ガードで足りる）。`Content-Encoding` が gzip/identity 以外＝`Io` |
+| 圧縮 | **`Accept-Encoding: gzip` のみ**明示送出（ureq 既定とパリティ。deflate は送らない）。伸長は miniz_oxide の raw DEFLATE（`decompress_to_vec_with_limit`）＋ **gzip コンテナ（RFC 1952）の parse は自作**: FLG の optional フィールド（FEXTRA/FNAME/FCOMMENT/FHCRC）を skip、**フッタ CRC32/ISIZE は検証せず読み捨て**（伸長成功＋上限ガードで足りる）。`Content-Encoding` が gzip/identity 以外＝`Io`（ureq は未知 CE を素通しするが、圧縮ゴミの描画より明示エラーを採る——意図的逸脱） |
 | リダイレクト | 301/302/303/307/308・**上限 10**（ureq 既定とパリティ・超過は `Io`）・Location は urlmin `resolve` で相対解決（`crates/urlmin/src/lib.rs:resolve`）・http↔https 跨ぎ可。**Location 欠落 or resolve 不能＝その 3xx 応答をそのまま返す**（body 返却）。非 http(s) スキームへの redirect＝`UnsupportedScheme`。注記: urlmin は userinfo・IPv6 ブラケットを扱わない（レガシー閲覧では実害稀・必要になったら urlmin 側に起票） |
 | ステータス | 4xx/5xx もボディを返す（hal 契約: コンテンツとして描画） |
 | 上限 | `MAX_BODY_BYTES = 32MiB`——**値は hal-host と同値・適用点は強化**: wire バイトに加え**伸長後サイズにも適用**（`_with_limit` 変種で機械的に切る。hal-host の ureq は伸長前のみで gzip 爆弾に無防備——backlog に起票済み） |
