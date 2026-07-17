@@ -1,0 +1,169 @@
+# Cookie と HTTP キャッシュ — HTTP 状態層 [2026-7-17-http-state]
+
+> 状態: 設2 設計議論中 · 最終更新: 2026-07-17 · SoT: このdoc
+> **昇格予約**: 設計確定・実装・検証済で [`architecture/02`](../architecture/02_hal_contract.md) へ吸収する——①§trait 契約の表へ `Storage::remove` 追記 ②§ホスト実装の Net 行を httpmin 経路へ書き換え ③新節「HTTP 状態層（Cookie・キャッシュ）」を追加。crate 一覧（[`architecture/00 §クレート構成`](../architecture/00_overview.md)）へ `fetchmin` を追記し、本 doc を撤去。
+> **核心**: Cookie と HTTP キャッシュは「fetch の前後に挟まる HTTP の状態」であり、**エンジン外・`hal::Net` 実装の内側**に置く（trait 面・エンジンは無改変）。ロジックは新 core crate **`fetchmin`**（no_std 純粋計算）に一度だけ実装し、**hal-host の HTTP 経路を ureq から httpmin へ一本化**してホスト/Android が同一経路で同じ状態層を通る。
+> 前提 doc: [`roadmap/02 §no_std HTTP クライアント層`](02_android_port.md)（httpmin の契約）・[`architecture/02`](../architecture/02_hal_contract.md)（HAL 契約）。
+
+## 1. 背景と要求 [2026-7-17-index]
+
+- **Cookie**: 現状ゼロ実装。モダンサイトはログイン・同意バナー・地域設定を Cookie で運ぶため、無いと「毎ページ同意画面」「ログイン不能」になる（プロジェクト目的＝モダンサイトを含む実用閲覧、[`architecture/00 §背景`](../architecture/00_overview.md)）。JS 無しブラウザでも **HTTP レベルの Set-Cookie/Cookie だけでログインセッションは成立する**（フォーム POST は将来拡張だが、Cookie 基盤はその前提条件）。
+- **HTTP キャッシュ**: 現状毎回フル取得。ターゲットのレガシー機は回線・CPU とも遅く、再訪・「戻る」（Android シェルは戻る＝再フェッチの設計——[`roadmap/02 §Java shell 層`](02_android_port.md)）で同じバイト列を何度も引き直すコストが体感を支配する。私的 UA キャッシュ（RFC 9111）のサブセットで再訪を軽くする。
+- 両者は fetch パイプラインの同じ位置（リクエスト直前・応答直後）に挟まり、どちらも **Storage 永続化と現在時刻**を要する——同時に設計するのが効率的（backlog 起票時の判断どおり）。
+
+## 2. 置き場所の決定 [2026-7-17-http-state]
+
+🔗依存: hal-boundary（`Net`/`Storage`/`Clock` の契約）; android-port（httpmin・AndroidNet の設計）
+
+**決定: エンジン外・`hal::Net` 実装（hal-host / hal-android）の内側。`Net::fetch(url) -> Response` の trait 面は変えない。**
+
+- エンジンは純粋計算でナビ状態を持たない契約（[`architecture/01 §engine API`](../architecture/01_engine_pipeline.md)）。Cookie jar・キャッシュは「セッションを跨ぐ可変状態＋OS 永続化」であり、エンジンに入れると鉄律（OS 非依存の純粋計算）が壊れる。
+- shell に置く案も却下: fetch はエンジンが（ページ・外部 CSS・画像で）直接呼ぶため、shell を経由しない。fetch の通り道である Net 実装内が唯一の自然な挟み込み点。
+- trait 面を変えないことで**エンジン・shell・HAL trait は無改変**のまま両プラットフォームに状態層が入る（唯一の HAL 変更は `Storage::remove` 追加——§8）。
+
+```mermaid
+flowchart LR
+    EG["engine（無改変）"] -->|"fetch(url)"| NI["Net 実装（hal-host / AndroidNet）"]
+    NI --> FM["fetchmin: キャッシュ判定 → Cookie 付与"]
+    FM -->|"fetch_with"| HM["httpmin（redirect 内で jar hook）"]
+    HM --> CN["Connector（std TcpStream+rustls / libc+rustls）"]
+    FM -.->|"jar/キャッシュの blob"| ST["hal::Storage"]
+```
+
+## 3. 前提: HTTP 経路の一本化（hal-host を httpmin へ） [2026-7-17-http-state]
+
+Cookie を ureq 側（cookies feature）と httpmin 側（自前）で二重に実装すると、設計ロジック一箇所の原則（[`DEVELOPMENT §2.4`](../DEVELOPMENT.md)）に反し、永続化書式・受理規則・上限のパリティ維持が恒常コストになる。**backlog 起票済みの「HTTP 経路の一本化」を本 closure の前提スコープに取り込み、hal-host の http(s) を httpmin 経路へ置き換える**:
+
+- **HostConnector**（hal-host 内・std）: DNS＝`std::net::ToSocketAddrs`・TCP＝`std::net::TcpStream`（`connect` timeout＋`set_read_timeout`/`set_write_timeout` 各 15s）・TLS＝rustls の std 標準 API（`StreamOwned`）＋webpki-roots。rustls＋webpki-roots は Android 経路と同一部品（[`roadmap/02 §実測済み`](02_android_port.md)）で、ホストは unbuffered API すら不要。
+- `file://` 分岐（`crates/hal-host/src/net.rs:fetch_file`）は現状のまま Net 実装層に残す。
+- ureq 依存は hal-host から除去する。
+- **副次効果**: backlog の「hal-host の伸長後ガード」（ureq は gzip 爆弾に無防備）が httpmin の伸長後上限で自動解消。redirect 上限・ヘッダ上限・UA 等は httpmin が ureq パリティで設計済み（[`roadmap/02 §機能スコープ`](02_android_port.md)）。
+- **意味論の変化を 1 点宣言**: timeout が ureq の `timeout_global`（全体デッドライン）から syscall 単位のアイドルタイムアウト（15s）へ変わる——Android 経路と同じ意味論に揃う。slow-drip に切れない問題は既起票の backlog「fetch の全体デッドライン」に一本化する（本 closure では解かない。backlog 行の記述は本 doc 起票時に更新済み）。
+- リスクは挙動差の見落とし。緩和＝実サイト回帰（§10 検証計画）。MVP 検証済み経路を置き換えるため、一本化単独で commit を区切り、回帰を先に通してから状態層を載せる。
+
+## 4. crate 構成 — fetchmin と httpmin の拡張 [2026-7-17-http-state]
+
+**新 core crate `fetchmin`**（no_std＋alloc・依存＝httpmin と urlmin のみ・hal 非依存）。httpmin が「ワイヤ実務（1 回の GET）」なのに対し、fetchmin は「fetch を跨ぐ状態（Cookie・キャッシュ）と合成」を持つ:
+
+- module `cookie`: Set-Cookie の parse・jar・domain/path マッチ・失効・直列化（§5）。
+- module `cache`: freshness 計算・エントリ書式・index と eviction 判定（§7）。
+- crate 直下: 合成 fetch——`fetch(stores, connector, now_unix, url, mode) -> FetchResponse`。キャッシュ lookup → 条件付きヘッダ組み立て → Cookie 付き `httpmin::fetch_with` → 304 マージ／保存判定、まで一箇所で行う。`mode` は `Normal`／`ForceRevalidate`（リロード用・§7）。
+- 時刻は **unix 秒の引数注入**（no_std で時計を持たない——httpmin がタイムアウトを Stream 側に置いたのと同じ流儀）。永続化は「blob の読み書き面」を fetchmin 定義の最小 trait（`StateStore`: get/put/remove）で注入し、hal 実装が `hal::Storage` を adapter する（httpmin が hal 非依存を貫いたのとパリティ）。
+
+**httpmin の拡張**（既存 `fetch` は挙動保存のまま、`fetch_with(connector, url, opts)` を追加）:
+
+- `opts.jar: Option<&mut dyn CookieJar>` —— httpmin 定義の trait。契約は 2 メソッド: `cookie_header(&Url) -> Option<String>`（この URL へ送る `Cookie:` 値）と `store(&Url, set_cookie_value)`（応答の `Set-Cookie` 1 本ぶんの受理判定ごと呼ぶ）。**redirect の hop ごとに送出・回収の両方を行う**——ログイン後 302 の `Set-Cookie` 取りこぼしと、redirect 先ホストへの誤送出（hop ごとに送出先 URL で jar を引き直す）は、この hook 位置でしか正しく扱えない。これが Cookie を httpmin の外側だけで済ませられない理由。
+- `opts.first_hop_headers: &[(name, value)]` —— 条件付き GET（`If-None-Match`/`If-Modified-Since`）用。**最初の hop のみに付与**する契約（redirect 先は別リソースであり、キャッシュの検証子を持ち回ると誤 304 を招く）。
+- `Set-Cookie` はヘッダ結合（comma-fold）禁止の特例ヘッダのため、httparse が返す複数ヘッダを 1 本ずつ `store` に渡す（結合しない）。
+
+fetchmin を分離せず httpmin に統合する案は却下: httpmin は「OS も状態も知らない 1 回の GET」という小さく検証しやすい契約で APPROVE 済みであり、状態を混ぜると境界が崩れる。逆に fetchmin をさらに cookie/cache の 2 crate に割る案も却下: 両者は合成 fetch を共有し、単体テストは module 単位で独立に書けるため、crate を増やす便益がない（doc 数・crate 数最小化）。
+
+## 5. Cookie 設計（RFC 6265 サブセット） [2026-7-17-http-state]
+
+**受理（Set-Cookie の parse・RFC 6265 §5.2〜5.3 のサブセット）**:
+
+- 解釈する属性: `Expires`（IMF-fixdate を必須対応、旧 2 形式は寛容 parse）・`Max-Age`（Expires より優先）・`Domain`・`Path`・`Secure`・`HttpOnly`。`SameSite` は**保存のみ**（判定に使わない——§6）。未知属性は無視（寛容）。
+- `Domain` 属性: リクエストホストと domain-match しない値は**その Cookie ごと拒否**（RFC どおり）。加えてドットを含まない値（`Domain=com` 等の TLD 直指定）を拒否する最小ガード。属性ありは host_only=false（サブドメインへ送出可）、無しは host_only=true。IP アドレスホストは完全一致のみ。
+- `Path` 属性が無い場合の default-path はリクエスト URL から RFC §5.1.4 で算出。
+- `Secure` 属性付き Cookie は **https 応答からのみ受理**（平文からの上書き・注入を防ぐ。RFC 6265bis の secure 保護のサブセット）。
+- 失効: `Max-Age<=0`／過去の `Expires` は即削除指示として扱う（同名 Cookie の削除）。属性なしは session cookie（永続化しない・§5 永続化）。
+- name/value の合計が `MAX_COOKIE_BYTES` 超・name 空・値に制御文字は拒否。
+
+**送出（Cookie ヘッダの組み立て・RFC 6265 §5.4）**:
+
+- 対象＝domain-match（host_only は完全一致）∧ path-match ∧（Secure なら https のみ）∧ 未失効。
+- 並び順: path 長の降順 → 作成時刻の昇順（RFC どおり。サーバ実装が先頭を優先する慣行への配慮）。
+- 送出時に last_access を更新（eviction の LRU 根拠）。
+
+**上限と eviction**（メモリ・ストレージ保護。[`DEVELOPMENT §4.1`](../DEVELOPMENT.md) の精神）:
+
+- 1 Cookie `MAX_COOKIE_BYTES = 4096`（RFC 6265 §6.1 の下限要求値）・1 domain `MAX_COOKIES_PER_DOMAIN = 50`・全体 `MAX_COOKIES_TOTAL = 600`（最悪 600×4KiB≒2.4MiB——Android の Java heap 試算（[`roadmap/02 §ライフサイクル`](02_android_port.md)）に影響しない規模に絞る。RFC 推奨 3000 からの意図的縮小）。
+- 超過時: 失効 Cookie の purge → それでも超過なら last_access 最古から削除。
+
+**永続化**:
+
+- session cookie（Expires/Max-Age なし）は**永続化しない**（プロセス終了で消えるのが正しい挙動。Android のプロセス kill でも同じ）。
+- 永続 Cookie は jar 全体を 1 blob（`StateStore` キー `cookies`）で保存。書式＝1 行目にバージョン `v1`、以降 1 行 1 Cookie の TAB 区切り（domain・host_only・path・secure・http_only・expiry_unix・created_unix・last_access_unix・name・value）。TAB/改行/`%` は percent-encode。JSON を避けるのは no_std で writer/parser を持ち込まないため（実績ある Netscape cookies.txt と同型の行指向）。
+- 書き出し契機: `Set-Cookie` を 1 本でも受理した fetch の完了時に 1 回 put（dirty フラグ。外部 CSS 含め 1 ナビゲーション数 fetch なので頻度は十分低い）。読み込みは Net 実装の構築時に 1 回、parse 不能行は捨てて継続（破損で起動不能にしない）。
+
+## 6. 意図的逸脱とセキュリティ境界 [2026-7-17-http-state]
+
+いずれも「JS 無し・フォーム POST 無し・単一ユーザの閲覧専用ブラウザ」という現段階の攻撃面に対する判断。**フォーム対応（POST）を入れる時が再訪の期限**——その時点で CSRF が現実化する。
+
+- **Public Suffix List 不採用**: PSL は数百 KiB・更新運用が要り、no_std 同梱はコスト過大。リスク＝`co.jp` 等のマルチラベル suffix への Domain 指定（スーパークッキー）を拒否できず、同 suffix 配下サイト間で Cookie が漏れ得る。TLD 直指定拒否（§5）で最悪ケースだけ塞ぐ。backlog 起票（PSL の縮約版同梱）。
+- **SameSite を判定に使わない**: 正しく判定するには fetch に「first-party サイト」文脈が要り、`Net::fetch(url)` の trait 面変更（＝エンジン改変）が波及する。JS・フォーム無しの現状、cross-site 攻撃面は `<img>` 経由の GET CSRF 程度で、GET で状態変更するサーバ側設計は元々 RFC 違反。属性は保存済みなので、フォーム対応時に判定を追加する（backlog 起票）。
+- **third-party Cookie を区別しない**: 同上の理由で fetch に文脈が無く、サブリソース（他ドメインの CSS・画像）応答の Set-Cookie も受理する。実害はトラッキングされ得ること（機能は壊れない）。SameSite 判定と同じ backlog で扱う。
+- HttpOnly は JS が無いため実質常時満たされる（属性は保存し将来に備える）。
+
+## 7. HTTP キャッシュ設計（RFC 9111 サブセット・私的 UA キャッシュ） [2026-7-17-http-state]
+
+**保存条件**（すべて満たす時のみ）:
+
+- メソッド GET・status 200・**redirect を経ていない**（`final_url == リクエスト URL`）。redirect チェーンの hop 別キャッシュは複雑度に見合わず、原 URL キーで最終応答を持つと「302 の行き先変更」がフレッシュ期間中反映されない誤りを生む——保存しないのが正しさ側の単純化（http→https 恒久 redirect の初回コストは残る。301/308 キャッシュは backlog 起票）。
+- `Cache-Control: no-store` が無い（`private` は私的 UA キャッシュなので**保存可**・RFC 9111 §3）。
+- `Vary` ヘッダが無いか、値が `Accept-Encoding` のみ（我々の送出ヘッダは固定なので他の Vary は照合不能——`Vary: Cookie` 等を誤共有しないため保存しない）。
+- body が `MAX_CACHE_ENTRY_BYTES` 以下。
+
+**freshness**（RFC 9111 §4.2 のサブセット）:
+
+- lifetime＝`Cache-Control: max-age`（`s-maxage` は無視・共有キャッシュ向け）＞ `Expires - Date`（Date 欠落時は保存時刻で代用）＞ heuristic の優先順。
+- heuristic（明示が無く `Last-Modified` がある場合）: `(Date - Last-Modified) × 10%`・上限 `HEURISTIC_MAX_SECS = 24h`（慣行値）。**query 付き URL には heuristic を適用しない**（動的リソースの誤キャッシュ防護・明示 freshness のみ）。
+- age＝`(now - stored_at) + initial_age`（initial_age＝応答 `Age` ヘッダ値、無ければ 0。中間キャッシュ経由の過大フレッシュ判定を防ぐ）。
+- `no-cache`／`max-age=0` は保存するが**常に検証してから使う**。`must-revalidate` は stale 時の検証必須（検証がネットエラーなら stale を出さずエラー——stale-if-error は実装しない。キャッシュは「速くする」だけで結果を変えない）。
+
+**lookup と検証**:
+
+- fresh → ネットに出ずヒット応答を返す（hal::Response の `content_type`・`final_url` はエントリから復元）。
+- stale ∧ 検証子あり → `If-None-Match`（ETag 優先）／`If-Modified-Since` を `first_hop_headers` で付与。**304** → 保存 body を使い、stored_at と freshness 関連ヘッダを 304 の値で更新。**200** → エントリ差し替え。redirect が起きたら（final≠request）条件は無意味化するのでエントリを削除し新応答をそのまま返す。
+- stale ∧ 検証子なし → 通常 GET で差し替え。
+- `ForceRevalidate` モード（リロード操作）: fresh でも検証を強制（`Cache-Control: no-cache` 相当の UA 挙動）。shell からの伝達は Net 実装固有の setter で行い trait は変えない（リロードはナビゲーション UI の概念で、エンジンは関知しない）。
+
+**格納（StateStore 上のレイアウト）**:
+
+- entry: キー `cache/<url の FNV-1a 64bit hex>`。値＝テキストヘッダ部（書式バージョン・完全 URL（hash 衝突照合用。不一致なら miss 扱いで上書き）・stored_at・initial_age・status・content_type・etag・last_modified・計算済み lifetime）＋空行＋body バイト列。
+- index: キー `cache/index`。1 行 1 エントリ（hash・サイズ・last_access）。eviction 判定（合計 > `MAX_CACHE_TOTAL_BYTES` で last_access 最古から `remove`）と起動時の全容把握に使う。index と entry の不整合（片方欠落・parse 不能）は該当エントリ破棄で自己修復（キャッシュは失っても正しさに影響しない）。
+- put の頻度: エントリ保存時に entry＋index を各 1 put。ヒット時の last_access 更新も index を 1 put（blob は数十 KiB 上限で軽量）。
+
+## 8. HAL への波及 [2026-7-17-http-state]
+
+🔗依存: hal-boundary（trait 契約の変更を伴う）
+
+- **`Storage::remove(&mut self, key)` を追加**（キャッシュ eviction に必須）。writer/reader 同時配線の規律（[`DEVELOPMENT §4`](../DEVELOPMENT.md)）に従い、hal-host 実装（fs の unlink）と呼び手（fetchmin adapter）を同 commit で配線する。契約表（architecture/02 §trait 契約）の更新は昇格時。
+- **Storage・Clock の呼び手が「shell のみ」から「shell＋Net 実装」に広がる**——architecture/02 §二層の区別の記述を昇格時に更新する（Net 実装は HAL 実装層そのものなので、hal-host 内で std::fs / SystemTime を直接使うのは従来どおり逆流でない。rustls TimeProvider の先例＝[`roadmap/02 §JNI 境界`](02_android_port.md)）。
+- **Net 実装は内部可変性を持つ**: `Net::fetch(&self)` の面を変えないため、jar・キャッシュ index・dirty フラグは `core::cell::RefCell` で包む。ホストは単一イベントループ・Android は単一 engine thread の契約（[`roadmap/02 §JNI 境界`](02_android_port.md)）で、並行アクセスは構造的に無い。
+- **hal-android への波及**（正準は [`roadmap/02`](02_android_port.md)・実装前に反映）: ①AndroidNet の fetch が `fetchmin::fetch` 経由になる ②Storage 実装（アプリ内部ストレージのファイル・libc open/read/write/unlink）が前倒しで必要になり、`create` にプロファイルディレクトリパス（UTF-8 byte[]・Java の `getFilesDir()` から）を渡す引数が増える ③jar 最悪 2.4MiB＋キャッシュは読み時 1 エントリぶんのみで、メモリ試算への影響は軽微。
+
+## 9. 稼働に効く値（定数・一元宣言） [2026-7-17-http-state]
+
+| 定数 | 値 | 根拠 |
+|---|---|---|
+| `MAX_COOKIE_BYTES` | 4096 | RFC 6265 §6.1 の下限要求 |
+| `MAX_COOKIES_PER_DOMAIN` | 50 | RFC 6265 §6.1 |
+| `MAX_COOKIES_TOTAL` | 600 | 最悪 2.4MiB＝レガシー機 heap への配慮（RFC 推奨 3000 から意図的縮小） |
+| `MAX_CACHE_ENTRY_BYTES` | 4MiB | 巨大 body でストレージを食い潰さない（超過は保存しないだけ） |
+| `MAX_CACHE_TOTAL_BYTES` | 16MiB | レガシー機の内部ストレージ配慮 |
+| `HEURISTIC_FRACTION` | 10% | RFC 9111 §4.2.2 の例示値・業界慣行 |
+| `HEURISTIC_MAX_SECS` | 86400（24h） | 慣行値（無制限 heuristic の防止） |
+
+## 10. 検証計画 [2026-7-17-http-state]
+
+1. **fetchmin 単体（ホスト std・モック Connector/StateStore）**: Set-Cookie parse（属性・失効・拒否規則・Secure/https 規則・制御文字）／domain・path マッチと送出順／上限と LRU eviction／直列化往復（percent-escape 含む）・破損行の寛容回復／freshness 表（max-age・Expires・heuristic・query 除外・Age 加算）／304 マージ・200 差し替え・redirect 時のエントリ削除／Vary 拒否・no-store・private 保存可／ForceRevalidate。
+2. **httpmin 拡張の単体**: redirect hop ごとの jar 送出・回収（ログイン 302 型のシナリオ）／`first_hop_headers` が redirect 先に付かないこと／`Set-Cookie` を fold しないこと／既存 fetch の挙動保存（既存 37 件が無改変で通る）。
+3. **一本化の回帰**（状態層を載せる前に単独で）: `render_fixture` で example.com・letsencrypt.org・Wikipedia を新旧経路比較（status・Content-Type・本文・final_url のスポット一致）。
+4. **実サイト E2E**: httpbin.org（`/cookies/set` → `/cookies` で往復確認・redirect 込み）と、Cache-Control を返す実サイトの再訪でヒット（2 回目がネット不発）をログで確認。
+5. Android 実機は hal-android 本実装フェーズに合流（実機テスト保留の user 方針・handoff 記載どおり）。
+
+## 11. backlog との差分 [2026-7-17-index]
+
+- 本 doc へ吸収: 「Cookie」「HTTP キャッシュ」「HTTP 経路の一本化」「hal-host の伸長後ガード」（一本化で自動解消）。
+- 新規起票: 「PSL 縮約版の同梱」「SameSite 判定・third-party 制限（フォーム対応時に必須化）」「恒久 redirect（301/308）のキャッシュ」。
+- 残置（本 closure で解かない）: 「fetch の全体デッドライン」（hal-host も syscall 単位 timeout になる旨を行に反映）・「HTTP keep-alive」・「Cookie/キャッシュの消去 UI」（新規起票）。
+
+## 参考文献
+
+- RFC 6265（HTTP State Management——Cookie の受理・送出・上限）: <https://www.rfc-editor.org/rfc/rfc6265>
+- RFC 6265bis draft（Secure 保護・SameSite の原典）: <https://datatracker.ietf.org/doc/draft-ietf-httpbis-rfc6265bis/>
+- RFC 9111（HTTP Caching——freshness・検証・Vary）: <https://www.rfc-editor.org/rfc/rfc9111>
+- RFC 9110 §8.8（検証子 ETag/Last-Modified）: <https://www.rfc-editor.org/rfc/rfc9110#section-8.8>
+- Public Suffix List（不採用の対象）: <https://publicsuffix.org/>
+- Netscape cookies.txt 書式（永続化書式の先例）: <https://curl.se/docs/http-cookies.html>

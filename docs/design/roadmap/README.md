@@ -5,9 +5,10 @@
 
 | doc | 状態 | 内容 |
 |---|---|---|
-| [02_android_port.md](02_android_port.md) | 設1 | Android 4 移植（Java+JNI。方式確定・詳細未設計） |
+| [02_android_port.md](02_android_port.md) | 設2 | Android 4 移植（Java+JNI。httpmin 実装済・hal-android/シェル設計レビュー済） |
 | [03_video.md](03_video.md) | 設0 | 動画のプラットフォームサーフェス合成 |
 | [04_backlog.md](04_backlog.md) | 台帳 | 未着手テーマの一覧（着手時に個別起票） |
 | [05_images.md](05_images.md) | 設2 | 画像表示（`<img>`＋png/jpeg。zune 委譲・置換インライン） |
+| [06_http_state.md](06_http_state.md) | 設2 | Cookie＋HTTP キャッシュ（fetchmin・hal-host の httpmin 一本化込み） |
 
 > 2026-07-17: MVP（旧 01_mvp.md）は完成・検証済で撤去。検証記録は [`implement/09`](../../implement/09_mvp_verification.md)、契約は architecture/00〜02（実3）。

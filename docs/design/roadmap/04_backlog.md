@@ -18,10 +18,10 @@
 | URL 入力の IME 対応 | 現状 ASCII のみ（Stage 7 の割り切り）。日本語 URL・検索語入力に必要 | architecture/00（shell 層） |
 | 取得の非同期化 | 現状ナビゲーション時に UI スレッドで同期 fetch（timeout 15s）。大きなページで固まる | architecture/01 §engine API |
 | HTTP keep-alive | httpmin は Connection: close 固定（roadmap/02）。接続再利用で多資源ページを高速化 | architecture/02 §Net |
-| HTTP 経路の一本化 | hal-host（ureq）を httpmin へ寄せ、host/android で同一経路にする | architecture/02 §Net |
-| hal-host の伸長後ガード | ureq の 32MiB 制限は伸長前のみ＝gzip 爆弾に無防備（httpmin は伸長後も制限） | architecture/02 §Net |
-| fetch の全体デッドライン | socket 単位 timeout では slow-drip サーバに切れない（httpmin/hal-android） | architecture/02 §Net |
+| fetch の全体デッドライン | socket 単位 timeout では slow-drip サーバに切れない（httpmin 経路＝hal-android・一本化後は hal-host も同様——[`06`](06_http_state.md)） | architecture/02 §Net |
 | urlmin の入力衛生 | 制御文字を reject/percent-encode しない（httpmin 側の wire ガードで防御中——責務の正筋は urlmin） | architecture/01 §URL 解決 |
-| Cookie | 現状ゼロ設計。モダンサイトのログイン・同意状態に必須。置き場所（Net 層 or エンジン）と Storage 永続化の設計が要る | architecture/02 §Net＋新節 |
-| HTTP キャッシュ | 現状ゼロ設計（毎回フル取得）。レガシー機の遅い回線で効く。Cookie と同時に設計するのが効率的 | architecture/02 §Net |
+| PSL 縮約版の同梱 | Public Suffix List 不採用の逸脱（[`06 §意図的逸脱`](06_http_state.md)）。マルチラベル suffix へのスーパークッキーを塞ぐ | architecture/02 §HTTP 状態層 |
+| SameSite 判定・third-party 制限 | fetch に first-party 文脈が要る（trait 面変更）。**フォーム対応（POST）時に必須化**（[`06 §意図的逸脱`](06_http_state.md)） | architecture/02 §HTTP 状態層 |
+| 恒久 redirect のキャッシュ | 301/308 の redirect 先記憶（現設計は redirect を経た応答を保存しない——[`06 §キャッシュ`](06_http_state.md)） | architecture/02 §HTTP 状態層 |
+| Cookie・キャッシュの消去 UI | shell 層の設定操作（プライバシー・障害時の復旧手段） | architecture/00（shell 層） |
 | CI | cargo build/test＋no_std 純度チェックの自動化 | user_guide or tools/ |
