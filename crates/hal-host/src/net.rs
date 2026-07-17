@@ -154,6 +154,118 @@ mod tests {
         assert_eq!(err, NetError::UnsupportedScheme);
     }
 
+    // ---- ローカル HTTP サーバでの状態層 E2E（外部ネット不要・決定的） ----
+
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    /// 1 接続 1 応答のミニサーバ。応答はリクエスト文字列から生成する
+    /// ハンドラ列。戻り＝(ベース URL, 受けた接続数)
+    fn spawn_server(
+        handlers: Vec<Box<dyn Fn(&str) -> String + Send>>,
+    ) -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        std::thread::spawn(move || {
+            for handler in handlers {
+                let (mut sock, _) = match listener.accept() {
+                    Ok(x) => x,
+                    Err(_) => return,
+                };
+                seen.fetch_add(1, Ordering::SeqCst);
+                let mut req = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match sock.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let req = String::from_utf8_lossy(&req).into_owned();
+                let _ = sock.write_all(handler(&req).as_bytes());
+            }
+        });
+        (format!("http://{addr}"), count)
+    }
+
+    fn body_resp(headers: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\n{}Content-Length: {}\r\n\r\n{}",
+            headers,
+            body.len(),
+            body
+        )
+    }
+
+    #[test]
+    fn e2e_cache_second_fetch_skips_network() {
+        // max-age=60 の応答 → 2 回目はネット不発（接続数 1 のまま）が機械的証拠
+        let (base, count) = spawn_server(vec![
+            Box::new(|_| body_resp("Cache-Control: max-age=60\r\nContent-Type: text/html\r\n", "cached!")),
+            Box::new(|_| body_resp("", "SHOULD NOT BE SERVED")),
+        ]);
+        let net = test_net("e2e_cache");
+        let url = format!("{base}/page");
+        let r1 = net.fetch(&url).unwrap();
+        assert_eq!(r1.body, b"cached!");
+        let r2 = net.fetch(&url).unwrap();
+        assert_eq!(r2.body, b"cached!");
+        assert_eq!(r2.content_type.as_deref(), Some("text/html"));
+        assert_eq!(count.load(Ordering::SeqCst), 1, "2 回目はキャッシュヒット");
+    }
+
+    #[test]
+    fn e2e_force_revalidate_conditional_304() {
+        let (base, count) = spawn_server(vec![
+            Box::new(|_| {
+                body_resp("Cache-Control: max-age=600\r\nETag: \"e1\"\r\n", "v1")
+            }),
+            Box::new(|req: &str| {
+                assert!(req.contains("If-None-Match: \"e1\""), "条件付き GET になる");
+                String::from("HTTP/1.1 304 Not Modified\r\n\r\n")
+            }),
+        ]);
+        let net = test_net("e2e_reval");
+        let url = format!("{base}/page");
+        net.fetch(&url).unwrap();
+        net.set_force_revalidate(true); // リロード相当（shell が立てる）
+        let r = net.fetch(&url).unwrap();
+        net.set_force_revalidate(false);
+        assert_eq!(r.body, b"v1", "304 で保存 body を使う");
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn e2e_cookie_roundtrip_via_redirect() {
+        // ログイン 302 型: Set-Cookie 付き redirect → 遷移先がリクエストの
+        // Cookie ヘッダをそのまま body に映す（jar の送受を E2E で確認）
+        let (base, _) = spawn_server(vec![
+            Box::new(|_| {
+                String::from(
+                    "HTTP/1.1 302 Found\r\nSet-Cookie: lb=1; Path=/\r\n\
+                     Location: /echo\r\nContent-Length: 0\r\n\r\n",
+                )
+            }),
+            Box::new(|req: &str| {
+                let cookie = req
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("cookie:"))
+                    .unwrap_or("(no cookie)")
+                    .to_string();
+                body_resp("Cache-Control: no-store\r\n", &cookie)
+            }),
+        ]);
+        let net = test_net("e2e_cookie");
+        let res = net.fetch(&format!("{base}/set")).unwrap();
+        let body = String::from_utf8_lossy(&res.body);
+        assert!(body.contains("lb=1"), "302 で受けた Cookie が次 hop に載る: {body}");
+        assert!(res.final_url.ends_with("/echo"));
+    }
+
     /// 実ネットワーク検証（cargo test -p hal-host -- --ignored）
     #[test]
     #[ignore]
