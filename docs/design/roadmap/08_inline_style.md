@@ -1,6 +1,6 @@
 # インラインスタイル — `style` 属性の解釈 [2026-7-18-inline-style]
 
-> 状態: 設2 設計議論中 · 最終更新: 2026-07-18 · SoT: このdoc（方式確定・レビューへ）
+> 状態: 実3 実装・検証完了 · 最終更新: 2026-07-18 · SoT: このdoc（設計 Round2 APPROVE→実装・ホスト検証完了＝[`implement/16`](../../implement/16_inline_style_plan.md)。純計算のためホスト検証＝完全検証。**残＝architecture 昇格 ratify（人間）**）
 > **昇格予約**: 設計確定・実装・検証済で [`architecture/01`](../architecture/01_engine_pipeline.md) §CSS とスタイル解決へ吸収する——「`style` 属性（インラインスタイル）は MVP 対象外（backlog）」を「**`style` 属性を author 由来の最優先スタイルとして適用**（セレクタより上位・`!important` 非対応）」に書き換え。[`backlog`](04_backlog.md) の「style 属性」行を撤去。本 doc を撤去。
 > **核心**: `<p style="color:red">` のインラインスタイルは、要素に直付けされた author 宣言で、**あらゆるセレクタ由来スタイルより優先**する（CSS カスケードで inline は最上位 origin 相当）。現状のカスケードは `(origin, 詳細度, 出現順)` の安定ソート（`crates/style/src/lib.rs:compute_element`。UA=0・author=1）なので、**インライン宣言を origin=2 で注入**すれば既存機構がそのまま最優先で解決する。新規プロパティは不要（既存の値適用 `crates/style/src/value.rs:apply_declaration` を再利用）。
 > 前提 doc: [`architecture/01 §CSS とスタイル解決`](../architecture/01_engine_pipeline.md)。
@@ -29,7 +29,7 @@
 flowchart LR
     S["セレクタ由来宣言 (origin 0/1)"] --> M["matched"]
     I["el.style 属性 → parse_declarations (origin 2)"] --> M
-    M --> SORT["(origin, 詳細度, 順) 安定ソート"]
+    M --> SORT["(origin, 詳細度, order) でソート（key が順序を確定）"]
     SORT --> AP["font-size 2パス→ apply_declaration"]
 ```
 
