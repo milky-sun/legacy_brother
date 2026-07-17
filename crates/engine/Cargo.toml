@@ -13,4 +13,5 @@ layout = { path = "../layout" }
 paint = { path = "../paint" }
 imagedec = { path = "../imagedec" }
 urlmin = { path = "../urlmin" }
+charsetmin = { path = "../charsetmin" }
 hal = { path = "../hal" }

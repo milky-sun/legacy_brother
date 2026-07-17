@@ -6,3 +6,4 @@ license.workspace = true
 
 [dependencies]
 dom = { path = "../dom" }
+charsetmin = { path = "../charsetmin" }

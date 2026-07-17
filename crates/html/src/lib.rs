@@ -22,10 +22,20 @@ use alloc::string::String;
 
 pub use entities::decode_entities;
 
-/// HTML バイト列 → DOM ツリー。
+/// HTML バイト列 → DOM ツリー（UTF-8 前提）。
 /// 不正な UTF-8 列は U+FFFD に置換して継続する（契約）。
+/// 内部生成ページ（about:/エラー）など UTF-8 が既知の入力に使う。
 pub fn parse(bytes: &[u8]) -> dom::Dom {
     let text: String = String::from_utf8_lossy(bytes).into_owned();
+    let tokens = tokenizer::tokenize(&text);
+    tree::build(tokens)
+}
+
+/// HTML バイト列 → DOM ツリー。charset を検出して UTF-8 へ正規化してから
+/// トークナイズする（roadmap/07 charset-decode）。`content_type` は HTTP の
+/// `Content-Type` 値（あれば検出ヒント）。ネットワーク由来の HTML に使う。
+pub fn parse_document(bytes: &[u8], content_type: Option<&str>) -> dom::Dom {
+    let text = charsetmin::decode_document(bytes, content_type);
     let tokens = tokenizer::tokenize(&text);
     tree::build(tokens)
 }

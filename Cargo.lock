@@ -383,6 +383,7 @@ checksum = "edf234dd1594d6dd434a8fb8cada51ddbbc593e40e4a01556a0b31c62da2775b"
 name = "engine"
 version = "0.1.0"
 dependencies = [
+ "charsetmin",
  "css",
  "dom",
  "hal",
@@ -602,6 +603,7 @@ checksum = "fc0fef456e4baa96da950455cd02c081ca953b141298e41db3fc7e36b1da849c"
 name = "html"
 version = "0.1.0"
 dependencies = [
+ "charsetmin",
  "dom",
 ]
 

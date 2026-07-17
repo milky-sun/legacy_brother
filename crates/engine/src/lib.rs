@@ -26,6 +26,14 @@ pub const MAX_IMAGE_FETCHES: usize = 32;
 /// 1 ページのデコード済み RGBA 総量上限（バイト。超過画像は破棄・以降打ち切り）
 pub const MAX_DECODED_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 
+/// build_document の charset 扱い（roadmap/07 charset-decode）。
+/// `Detect` はネットワーク文書＝charset 検出（ヒント=HTTP Content-Type・None 可）、
+/// `Utf8` は内部/デコード済み文書＝UTF-8 として扱い検出しない。
+enum Charset<'a> {
+    Detect(Option<&'a str>),
+    Utf8,
+}
+
 /// load の出力（GLOSSARY: Document）
 pub struct Document {
     /// リダイレクト後の最終 URL（相対解決の基底）
@@ -100,21 +108,36 @@ impl Engine {
             return Err(LoadError::UnsupportedContent(res.content_type));
         }
         if is_html {
-            Ok(self.build_document(&res.body, &res.final_url, Some(net)))
+            // ネットワーク HTML: charset 検出（ヒント=Content-Type）——roadmap/07
+            Ok(self.build_document(
+                &res.body,
+                &res.final_url,
+                Some(net),
+                Charset::Detect(res.content_type.as_deref()),
+            ))
         } else {
-            // text 系の非 HTML はプレーンテキストとして包んで描画（契約）
-            let text = String::from_utf8_lossy(&res.body);
+            // text 系の非 HTML はプレーンテキストとして包んで描画（契約）。
+            // charset は本文で検出して UTF-8 化する（Shift_JIS のプレーンテキスト
+            // 対応）。包装後は UTF-8 既知なので再検出させない（二重デコード回避
+            // ——roadmap/07 §4）。
+            let text =
+                charsetmin::decode_document(&res.body, res.content_type.as_deref());
             let escaped = escape_html(&text);
             let html_src =
                 format!("<html><body><pre>{escaped}</pre></body></html>");
-            Ok(self.build_document(html_src.as_bytes(), &res.final_url, None))
+            Ok(self.build_document(
+                html_src.as_bytes(),
+                &res.final_url,
+                None,
+                Charset::Utf8,
+            ))
         }
     }
 
     /// エラーページ・内部ページ（about:）用のパース入口（契約で公開）。
-    /// 外部 CSS の取得は行わない。
+    /// 外部 CSS の取得は行わない。入力は自前生成の UTF-8（検出しない）。
     pub fn parse_html(&mut self, bytes: &[u8], base_url: &str) -> Document {
-        self.build_document(bytes, base_url, None)
+        self.build_document(bytes, base_url, None, Charset::Utf8)
     }
 
     fn build_document(
@@ -122,8 +145,14 @@ impl Engine {
         bytes: &[u8],
         final_url: &str,
         net: Option<&dyn Net>,
+        charset: Charset,
     ) -> Document {
-        let dom = html::parse(bytes);
+        let dom = match charset {
+            // ネットワーク文書は charset 検出→UTF-8 正規化（ヒント任意）
+            Charset::Detect(ct) => html::parse_document(bytes, ct),
+            // 内部/デコード済みは UTF-8 として扱う
+            Charset::Utf8 => html::parse(bytes),
+        };
         let title = extract_title(&dom, final_url);
         let sheets = collect_sheets(&dom, final_url, net);
         let (images, image_refs) = collect_images(&dom, final_url, net);
@@ -749,6 +778,70 @@ mod tests {
             .links
             .iter()
             .any(|l| l.href == "https://ex.jp/next"));
+    }
+
+    /// content_type を返せる SJIS バイト応答ネット（charset 結合テスト用）
+    struct CtNet {
+        body: Vec<u8>,
+        ct: Option<&'static str>,
+    }
+    impl Net for CtNet {
+        fn fetch(&self, url: &str) -> Result<Response, NetError> {
+            Ok(Response {
+                body: self.body.clone(),
+                final_url: String::from(url),
+                content_type: self.ct.map(String::from),
+            })
+        }
+    }
+
+    /// SJIS の <title>/本文が meta 検出で正しく UTF-8 化されて DOM に載る
+    #[test]
+    fn load_decodes_shift_jis_via_meta() {
+        let mut body: Vec<u8> = Vec::new();
+        body.extend_from_slice(br#"<html><head><meta charset="shift_jis"><title>"#);
+        body.extend_from_slice(&[0x93, 0xFA, 0x96, 0x7B]); // 日本
+        body.extend_from_slice(br#"</title></head><body><p>"#);
+        body.extend_from_slice(&[0x93, 0xFA, 0x96, 0x7B]); // 日本
+        body.extend_from_slice(b"</p></body></html>");
+        let net = CtNet { body, ct: None }; // ヘッダ無し→meta で検出
+        let mut e = Engine::new();
+        let doc = e.load("https://ex.jp/", &net).unwrap();
+        assert_eq!(doc.title, "日本");
+        let p = doc.dom.find_first("p").unwrap();
+        assert_eq!(doc.dom.text_content(p), "日本");
+    }
+
+    /// Content-Type ヘッダの charset が meta 無しでも検出に効く
+    #[test]
+    fn load_decodes_shift_jis_via_content_type() {
+        let mut body: Vec<u8> = Vec::new();
+        body.extend_from_slice(b"<html><body><p>");
+        body.extend_from_slice(&[0x93, 0xFA, 0x96, 0x7B]); // 日本
+        body.extend_from_slice(b"</p></body></html>");
+        let net = CtNet {
+            body,
+            ct: Some("text/html; charset=Shift_JIS"),
+        };
+        let mut e = Engine::new();
+        let doc = e.load("https://ex.jp/", &net).unwrap();
+        let p = doc.dom.find_first("p").unwrap();
+        assert_eq!(doc.dom.text_content(p), "日本");
+    }
+
+    /// text/plain も charset 検出して <pre> に UTF-8 で流す（二重デコードしない）
+    #[test]
+    fn load_text_plain_shift_jis_decoded_once() {
+        let mut body: Vec<u8> = Vec::new();
+        body.extend_from_slice(&[0x93, 0xFA, 0x96, 0x7B]); // 日本
+        let net = CtNet {
+            body,
+            ct: Some("text/plain; charset=shift_jis"),
+        };
+        let mut e = Engine::new();
+        let doc = e.load("https://ex.jp/t.txt", &net).unwrap();
+        let pre = doc.dom.find_first("pre").unwrap();
+        assert_eq!(doc.dom.text_content(pre), "日本");
     }
 
     #[test]
