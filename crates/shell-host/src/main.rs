@@ -1,10 +1,13 @@
 //! shell-host — ホストのブラウザ shell（winit+softbuffer・ナビ状態）。
 //!
 //! 契約の正準は docs/design/architecture/00_overview.md §三層構造。
-//! 実装 Plan は docs/implement/07_stage7_engine_shell.md。
+//! 非同期化（worker スレッド化）は docs/design/roadmap/10_async_fetch.md。
 //!
-//! - 履歴スタックは Document を保持（戻る/進む・リサイズで再フェッチ
-//!   しない——契約）。エラーページは履歴に積まない
+//! - **worker スレッド**が engine/net/storage/履歴（Document 保持）を所有し、
+//!   同期 load/render を回す。**UI スレッド**は window/surface・スクロール・
+//!   ツールバー描画（chrome 専用の第二 Engine）を持ち、依頼を mpsc で投げ、
+//!   結果 Frame を EventLoopProxy 経由で受ける。fetch が同期でも UI は固まらない
+//! - 履歴スタックは Document を保持（戻る/進む・リサイズで再フェッチしない——契約）
 //! - リンク領域はページ座標——クリック時にスクロールを加味（契約）
 //! - blit 時に RGBA→0RGB u32 変換（softbuffer の形式）
 //! - HiDPI は物理ピクセル直描き・URL 入力は ASCII のみ（Plan の割り切り）
@@ -16,6 +19,7 @@
 
 use std::num::NonZeroU32;
 use std::rc::Rc;
+use std::sync::mpsc::{Receiver, Sender};
 
 use hal::{Clock, Storage};
 use serde::{Deserialize, Serialize};
@@ -23,7 +27,9 @@ use serde::{Deserialize, Serialize};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{
+    ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy,
+};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
@@ -33,9 +39,16 @@ const TOOLBAR_H: u32 = 28;
 const SCROLL_LINE_PX: f32 = 40.0;
 
 fn main() {
-    let event_loop = EventLoop::new().expect("event loop");
+    let event_loop = EventLoop::<UserEvent>::with_user_event()
+        .build()
+        .expect("event loop");
     event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = match App::new() {
+    // worker へ渡す proxy と依頼チャネル
+    let proxy = event_loop.create_proxy();
+    let (tx, rx) = std::sync::mpsc::channel::<Request>();
+    // worker は App より先に spawn（App 構築失敗でもプロセス終了で回収される）
+    std::thread::spawn(move || run_worker(rx, proxy));
+    let mut app = match App::new(tx) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("起動失敗: {e}");
@@ -45,12 +58,41 @@ fn main() {
     event_loop.run_app(&mut app).expect("run");
 }
 
-/// 表示中ページ（履歴に積む本体）
-struct Entry {
-    doc: engine::Document,
+// ============================================================
+// メッセージ契約（roadmap/10 §4）
+// ============================================================
+
+/// UI → worker。render を伴う依頼は現在の width(CSS px)・scale を毎回同梱
+/// （HiDPI のモニタ跨ぎで scale が変わるため worker に状態を持たせず UI が真）。
+enum Request {
+    /// url は UI 正規化済みの確定 URL（scheme 補完・trim 済み）
+    Navigate { url: String, width: u32, scale: f32 },
+    Reload { width: u32, scale: f32 },
+    Back { width: u32, scale: f32 },
+    Forward { width: u32, scale: f32 },
+    /// 再フェッチせず再レイアウト（リサイズ・スケール変更）
+    Rerender { width: u32, scale: f32 },
+    /// 現ページをブックマークへ（worker の display_doc identity を使う）
+    AddBookmark,
 }
 
-/// 永続化の記録型（値は shell が JSON 化——architecture/02 の契約）
+/// worker → UI（EventLoopProxy の user event。すべて Send）
+enum UserEvent {
+    /// page_url/title は「常に」現表示ページの identity（record 条件付きでない）
+    Rendered {
+        frame: engine::Frame,
+        page_url: String,
+        title: String,
+        reset_scroll: bool,
+    },
+    /// worker のフォント読込失敗（fatal——UI は stderr+exit）
+    FontError { msg: String },
+}
+
+// ============================================================
+// 永続化の記録型（値は shell が JSON 化——architecture/02 の契約）
+// ============================================================
+
 #[derive(Serialize, Deserialize, Clone)]
 struct Bookmark {
     url: String,
@@ -68,23 +110,27 @@ struct HistoryRecord {
 /// 閲覧履歴の保持上限（古い順に破棄）
 const HISTORY_CAP: usize = 500;
 
-struct Browser {
+/// 表示中ページ（履歴に積む本体）
+struct Entry {
+    doc: engine::Document,
+}
+
+// ============================================================
+// worker（engine thread）——engine/net/storage/履歴を所有
+// ============================================================
+
+struct EngineWorker {
     engine: engine::Engine,
     net: hal_host::HostNet,
     storage: hal_host::HostStorage,
     clock: hal_host::HostClock,
-    address: String,
     history: Vec<Entry>,
     pos: usize,
     /// エラーページ等・履歴に積まない表示（契約）
     overlay: Option<engine::Document>,
-    frame: Option<engine::Frame>,
-    scroll: f32,
-    /// HiDPI: レイアウトは CSS px・描画は物理 px（App が更新）
-    scale: f32,
 }
 
-impl Browser {
+impl EngineWorker {
     fn new() -> Result<Self, String> {
         let mut engine = engine::Engine::new();
         let font = hal_host::HostFontProvider::new()
@@ -96,22 +142,18 @@ impl Browser {
         // （キーは分離: bookmarks/history と cookies/cache_*——roadmap/06 §8）
         let net_state = hal_host::HostStorage::new()
             .map_err(|e| format!("ストレージ初期化失敗: {e}"))?;
-        Ok(Browser {
+        Ok(EngineWorker {
             engine,
             net: hal_host::HostNet::new(net_state),
             storage,
             clock: hal_host::HostClock,
-            address: String::new(),
             history: Vec::new(),
             pos: 0,
             overlay: None,
-            frame: None,
-            scroll: 0.0,
-            scale: 1.0,
         })
     }
 
-    // --- 永続化（Stage 8） ---
+    // --- 永続化 ---
 
     fn load_bookmarks(&self) -> Vec<Bookmark> {
         self.storage
@@ -179,26 +221,33 @@ impl Browser {
             .or_else(|| self.history.get(self.pos).map(|e| &e.doc))
     }
 
-    /// 表示中 Document を現在幅で再レイアウト（再フェッチしない——契約）
-    fn rerender(&mut self, width: u32) {
-        // 借用分離のため一時的に overlay/history から参照を取る
-        if let Some(doc) = self
+    /// 現 display_doc を render して Rendered を組む（doc 無しは None）。
+    /// 借用分離: overlay/history の不変借用と engine の可変借用は別フィールド
+    /// ゆえ両立する（旧 rerender と同型）。
+    fn make_rendered(
+        &mut self,
+        width: u32,
+        scale: f32,
+        reset_scroll: bool,
+    ) -> Option<UserEvent> {
+        let doc = self
             .overlay
             .as_ref()
-            .or_else(|| self.history.get(self.pos).map(|e| &e.doc))
-        {
-            self.frame = Some(self.engine.render(doc, width.max(1), self.scale));
-        }
+            .or_else(|| self.history.get(self.pos).map(|e| &e.doc))?;
+        let frame = self.engine.render(doc, width.max(1), scale);
+        Some(UserEvent::Rendered {
+            frame,
+            page_url: doc.final_url.clone(),
+            title: doc.title.clone(),
+            reset_scroll,
+        })
     }
 
     /// URL へ移動。成功は履歴に push・失敗はエラーページ（積まない）
-    fn navigate(&mut self, url: &str, width: u32) {
+    fn navigate(&mut self, url: &str, width: u32, scale: f32) -> Option<UserEvent> {
         match self.load_or_internal(url) {
             Ok(doc) => {
-                self.address = doc.final_url.clone();
                 self.record_history(&doc.final_url, &doc.title);
-                self.frame =
-                    Some(self.engine.render(&doc, width.max(1), self.scale));
                 self.overlay = None;
                 // forward 履歴を切り捨てて push
                 if !self.history.is_empty() {
@@ -206,15 +255,13 @@ impl Browser {
                 }
                 self.history.push(Entry { doc });
                 self.pos = self.history.len() - 1;
-                self.scroll = 0.0;
+                self.make_rendered(width, scale, true)
             }
             Err(msg) => {
                 let html = error_page_html(url, &msg);
                 let doc = self.engine.parse_html(html.as_bytes(), url);
-                self.frame =
-                    Some(self.engine.render(&doc, width.max(1), self.scale));
                 self.overlay = Some(doc);
-                self.scroll = 0.0;
+                self.make_rendered(width, scale, true)
             }
         }
     }
@@ -232,111 +279,64 @@ impl Browser {
         })
     }
 
-    fn reload(&mut self, width: u32) {
-        let url = self
-            .display_doc()
-            .map(|d| d.final_url.clone())
-            .unwrap_or_else(|| self.address.clone());
+    fn reload(&mut self, width: u32, scale: f32) -> Option<UserEvent> {
+        let url = self.display_doc().map(|d| d.final_url.clone())?;
         if url.is_empty() {
-            return;
+            return None;
         }
         // リロード＝fresh でもキャッシュ検証を強制（寿命はこのナビゲーション
         // 単位・解除は shell 責務——roadmap/06 §7）
         self.net.set_force_revalidate(true);
-        // リロードは履歴位置を保って差し替え
-        match self.load_or_internal(&url) {
+        let ev = match self.load_or_internal(&url) {
             Ok(doc) => {
-                self.address = doc.final_url.clone();
-                self.frame =
-                    Some(self.engine.render(&doc, width.max(1), self.scale));
                 self.overlay = None;
+                // リロードは履歴位置を保って差し替え
                 if self.history.is_empty() {
                     self.history.push(Entry { doc });
                     self.pos = 0;
                 } else {
                     self.history[self.pos] = Entry { doc };
                 }
+                self.make_rendered(width, scale, false)
             }
             Err(msg) => {
                 let html = error_page_html(&url, &msg);
                 let doc = self.engine.parse_html(html.as_bytes(), &url);
-                self.frame =
-                    Some(self.engine.render(&doc, width.max(1), self.scale));
                 self.overlay = Some(doc);
+                self.make_rendered(width, scale, false)
             }
-        }
+        };
         // navigate 完了（Frame 確定）＝ForceRevalidate の寿命ここまで
         self.net.set_force_revalidate(false);
+        ev
     }
 
-    fn back(&mut self, width: u32) {
+    fn back(&mut self, width: u32, scale: f32) -> Option<UserEvent> {
         if self.overlay.is_some() {
             // エラー表示からは現在ページへ戻る
             self.overlay = None;
         } else if self.pos > 0 {
             self.pos -= 1;
         } else {
-            return;
+            return None;
         }
-        self.after_hist_move(width);
+        self.make_rendered(width, scale, true) // 再フェッチしない（契約）
     }
 
-    fn forward(&mut self, width: u32) {
+    fn forward(&mut self, width: u32, scale: f32) -> Option<UserEvent> {
         if self.pos + 1 < self.history.len() {
             self.pos += 1;
             self.overlay = None;
-            self.after_hist_move(width);
-        }
-    }
-
-    fn after_hist_move(&mut self, width: u32) {
-        if let Some(e) = self.history.get(self.pos) {
-            self.address = e.doc.final_url.clone();
-        }
-        self.scroll = 0.0;
-        self.rerender(width); // 再フェッチしない（契約）
-    }
-
-    /// アドレスバー入力の正規化（scheme 無しは https:// 補完）
-    fn go(&mut self, width: u32) {
-        let input = self.address.trim().to_string();
-        if input.is_empty() {
-            return;
-        }
-        let url = if input.contains("://") || input.starts_with("about:") {
-            input
-        } else if input.starts_with('/') {
-            format!("file://{input}")
+            self.make_rendered(width, scale, true)
         } else {
-            format!("https://{input}")
-        };
-        self.navigate(&url, width);
-    }
-
-    fn max_scroll(&self, view_h: u32) -> f32 {
-        let fh = self.frame.as_ref().map(|f| f.height).unwrap_or(0) as f32;
-        (fh - view_h as f32).max(0.0)
-    }
-
-    /// ページ座標クリックのヒットテスト → 遷移先 href
-    fn hit_link(&self, page_x: f32, page_y: f32) -> Option<String> {
-        let frame = self.frame.as_ref()?;
-        for l in &frame.links {
-            if l.rect.contains(page_x, page_y) {
-                return Some(l.href.clone());
-            }
+            None
         }
-        None
     }
 
-    fn title(&self) -> String {
-        self.display_doc()
-            .map(|d| d.title.clone())
-            .unwrap_or_else(|| String::from("legacy_brother"))
+    fn rerender(&mut self, width: u32, scale: f32) -> Option<UserEvent> {
+        self.make_rendered(width, scale, false)
     }
-}
 
-impl Browser {
     /// about: の内部ページ（自前エンジンで描画する dogfooding）
     fn internal_page_html(&self, url: &str) -> Option<String> {
         match url {
@@ -361,6 +361,42 @@ impl Browser {
         }
     }
 }
+
+/// worker スレッドの受信ループ（FIFO・単一スレッド）
+fn run_worker(rx: Receiver<Request>, proxy: EventLoopProxy<UserEvent>) {
+    let mut w = match EngineWorker::new() {
+        Ok(w) => w,
+        Err(e) => {
+            let _ = proxy.send_event(UserEvent::FontError { msg: e });
+            return;
+        }
+    };
+    while let Ok(req) = rx.recv() {
+        let ev = match req {
+            Request::Navigate { url, width, scale } => {
+                w.navigate(&url, width, scale)
+            }
+            Request::Reload { width, scale } => w.reload(width, scale),
+            Request::Back { width, scale } => w.back(width, scale),
+            Request::Forward { width, scale } => w.forward(width, scale),
+            Request::Rerender { width, scale } => w.rerender(width, scale),
+            Request::AddBookmark => {
+                w.add_bookmark();
+                None
+            }
+        };
+        if let Some(ev) = ev {
+            // 窓を閉じた直後は EventLoopClosed。握り潰し、次 recv の Err で収束
+            if proxy.send_event(ev).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+// ============================================================
+// about: ページ・エラーページ・ツールバー HTML（自前エンジンで描画）
+// ============================================================
 
 fn bookmarks_page(list: &[Bookmark]) -> String {
     let mut body = String::from("<h1>ブックマーク</h1>");
@@ -447,27 +483,65 @@ fn toolbar_html(address: &str, loading_hint: &str) -> String {
     )
 }
 
+// ============================================================
+// UI（winit）——window/surface・スクロール・chrome 描画を所有
+// ============================================================
+
 struct App {
     window: Option<Rc<Window>>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
-    browser: Browser,
+    /// ツールバー専用の第二 Engine（ページ engine は worker 所有。§3.1）
+    chrome_engine: engine::Engine,
+    to_worker: Sender<Request>,
     cursor: (f32, f32),
     mods: ModifiersState,
     initial_url: String,
+    // --- worker から来る表示状態 ---
+    /// 直近ページ Frame（blit・max_scroll・hit_link 用）
+    page_frame: Option<engine::Frame>,
+    scroll: f32,
+    /// アドレスバー編集バッファ（表示元）
+    address_input: String,
+    /// バーがユーザ編集され、Rendered で上書きすべきでない
+    address_dirty: bool,
+    /// 現表示ページの final_url（Rendered stash・ブックマークは worker 側）
+    page_url: String,
+    /// 現表示ページ title（ウィンドウタイトル用）
+    title: String,
+    /// fetch 依頼を投げてから Rendered 到着まで（ツールバー表示用）
+    loading: bool,
+    // --- リサイズ coalescing ラッチ（§5） ---
+    resize_inflight: bool,
+    resize_pending: bool,
 }
 
 impl App {
-    fn new() -> Result<Self, String> {
+    fn new(to_worker: Sender<Request>) -> Result<Self, String> {
         let initial_url = std::env::args()
             .nth(1)
             .unwrap_or_else(|| String::from("about:home"));
+        // chrome_engine は UI 専用に Font を別ロード（worker と非共有——§3.1）
+        let mut chrome_engine = engine::Engine::new();
+        let font = hal_host::HostFontProvider::new()
+            .map_err(|e| format!("フォント読込失敗: {e}"))?;
+        chrome_engine.ensure_font(&font).map_err(|e| e.to_string())?;
         Ok(App {
             window: None,
             surface: None,
-            browser: Browser::new()?,
+            chrome_engine,
+            to_worker,
             cursor: (0.0, 0.0),
             mods: ModifiersState::empty(),
             initial_url,
+            page_frame: None,
+            scroll: 0.0,
+            address_input: String::new(),
+            address_dirty: false,
+            page_url: String::new(),
+            title: String::from("legacy_brother"),
+            loading: false,
+            resize_inflight: false,
+            resize_pending: false,
         })
     }
 
@@ -504,14 +578,67 @@ impl App {
             .unwrap_or(600)
     }
 
-    /// scale を Browser に同期（Resized / ScaleFactorChanged / 起動時）
-    fn sync_scale(&mut self) {
-        self.browser.scale = self.scale();
+    fn max_scroll(&self) -> f32 {
+        let fh = self.page_frame.as_ref().map(|f| f.height).unwrap_or(0) as f32;
+        (fh - self.view_height() as f32).max(0.0)
+    }
+
+    /// ページ座標クリックのヒットテスト → 遷移先 href
+    fn hit_link(&self, page_x: f32, page_y: f32) -> Option<String> {
+        let frame = self.page_frame.as_ref()?;
+        for l in &frame.links {
+            if l.rect.contains(page_x, page_y) {
+                return Some(l.href.clone());
+            }
+        }
+        None
+    }
+
+    // --- worker への依頼 ---
+
+    fn dispatch(&self, req: Request) {
+        // worker 停止（プロセス終了間際）は無視
+        let _ = self.to_worker.send(req);
+    }
+
+    /// アドレスバー入力の正規化（scheme 無しは https:// 補完）→ Navigate 送出
+    fn go(&mut self) {
+        let input = self.address_input.trim().to_string();
+        if input.is_empty() {
+            return;
+        }
+        let url = if input.contains("://") || input.starts_with("about:") {
+            input
+        } else if input.starts_with('/') {
+            format!("file://{input}")
+        } else {
+            format!("https://{input}")
+        };
+        self.nav_url(url);
+    }
+
+    /// 確定 URL への遷移依頼（リンククリック・about: 遷移・go 共通）
+    fn nav_url(&mut self, url: String) {
+        self.address_dirty = false;
+        self.loading = true;
+        self.dispatch(Request::Navigate {
+            url,
+            width: self.css_width(),
+            scale: self.scale(),
+        });
+    }
+
+    fn send_rerender(&mut self) {
+        self.resize_inflight = true;
+        self.dispatch(Request::Rerender {
+            width: self.css_width(),
+            scale: self.scale(),
+        });
     }
 
     fn request_redraw(&self) {
         if let Some(w) = &self.window {
-            w.set_title(&self.browser.title());
+            w.set_title(&self.title);
             w.request_redraw();
         }
     }
@@ -520,16 +647,14 @@ impl App {
         // 借用衝突を避けるため surface を借りる前に諸量を確定
         let toolbar_h = self.toolbar_h();
         let css_width = self.css_width();
-        // ツールバーも自前エンジンで描画（dogfooding）
+        let scale = self.scale();
+        let hint = if self.loading { "[読込中] " } else { "" };
+        // ツールバーは chrome 専用 engine で描画（worker の load 中も応答）
         let tb = {
-            let html = toolbar_html(&self.browser.address, "");
-            let tb_doc = self
-                .browser
-                .engine
-                .parse_html(html.as_bytes(), "about:toolbar");
-            self.browser
-                .engine
-                .render(&tb_doc, css_width, self.browser.scale)
+            let html = toolbar_html(&self.address_input, hint);
+            let tb_doc =
+                self.chrome_engine.parse_html(html.as_bytes(), "about:toolbar");
+            self.chrome_engine.render(&tb_doc, css_width, scale)
         };
         let (Some(window), Some(surface)) = (&self.window, &mut self.surface)
         else {
@@ -560,8 +685,8 @@ impl App {
             buf[(y * w) as usize..((y + 1) * w) as usize].fill(0x00888888);
         }
         // ページ本体（スクロールオフセットからスライス blit）
-        if let Some(frame) = &self.browser.frame {
-            let scroll = self.browser.scroll.max(0.0) as u32;
+        if let Some(frame) = &self.page_frame {
+            let scroll = self.scroll.max(0.0) as u32;
             blit_rgba(
                 &mut buf,
                 w,
@@ -579,14 +704,16 @@ impl App {
 
     fn handle_key(&mut self, key: Key, el: &ActiveEventLoop) {
         let _ = el;
-        let width = self.css_width();
         let line = SCROLL_LINE_PX * self.scale();
         let cmd = self.mods.super_key() || self.mods.control_key();
         let alt = self.mods.alt_key();
+        let scale = self.scale();
+        let width = self.css_width();
         match key {
-            Key::Named(NamedKey::Enter) => self.browser.go(width),
+            Key::Named(NamedKey::Enter) => self.go(),
             Key::Named(NamedKey::Backspace) => {
-                self.browser.address.pop();
+                self.address_input.pop();
+                self.address_dirty = true;
             }
             Key::Named(NamedKey::ArrowUp) => self.scroll_by(-line),
             Key::Named(NamedKey::ArrowDown) => self.scroll_by(line),
@@ -596,26 +723,41 @@ impl App {
             Key::Named(NamedKey::PageDown) => {
                 self.scroll_by(self.view_height() as f32 * 0.9)
             }
-            Key::Named(NamedKey::ArrowLeft) if alt => self.browser.back(width),
+            Key::Named(NamedKey::ArrowLeft) if alt => {
+                self.address_dirty = false;
+                self.dispatch(Request::Back { width, scale });
+            }
             Key::Named(NamedKey::ArrowRight) if alt => {
-                self.browser.forward(width)
+                self.address_dirty = false;
+                self.dispatch(Request::Forward { width, scale });
             }
             Key::Character(s) => {
                 if cmd {
                     match s.as_str() {
-                        "r" => self.browser.reload(width),
-                        "[" => self.browser.back(width),
-                        "]" => self.browser.forward(width),
-                        "d" => self.browser.add_bookmark(),
-                        "b" => self.browser.navigate("about:bookmarks", width),
-                        "y" => self.browser.navigate("about:history", width),
+                        "r" => {
+                            self.address_dirty = false;
+                            self.loading = true;
+                            self.dispatch(Request::Reload { width, scale });
+                        }
+                        "[" => {
+                            self.address_dirty = false;
+                            self.dispatch(Request::Back { width, scale });
+                        }
+                        "]" => {
+                            self.address_dirty = false;
+                            self.dispatch(Request::Forward { width, scale });
+                        }
+                        "d" => self.dispatch(Request::AddBookmark),
+                        "b" => self.nav_url(String::from("about:bookmarks")),
+                        "y" => self.nav_url(String::from("about:history")),
                         _ => {}
                     }
                 } else {
                     // ASCII 印字文字のみアドレスバーへ（Plan の割り切り）
                     for c in s.chars() {
                         if c.is_ascii_graphic() || c == ' ' {
-                            self.browser.address.push(c);
+                            self.address_input.push(c);
+                            self.address_dirty = true;
                         }
                     }
                 }
@@ -626,8 +768,8 @@ impl App {
     }
 
     fn scroll_by(&mut self, dy: f32) {
-        let max = self.browser.max_scroll(self.view_height());
-        self.browser.scroll = (self.browser.scroll + dy).clamp(0.0, max);
+        let max = self.max_scroll();
+        self.scroll = (self.scroll + dy).clamp(0.0, max);
     }
 }
 
@@ -662,7 +804,7 @@ fn blit_rgba(
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -676,12 +818,48 @@ impl ApplicationHandler for App {
             softbuffer::Surface::new(&ctx, window.clone()).expect("sb surface");
         self.window = Some(window);
         self.surface = Some(surface);
-        // 初期ページ
-        self.sync_scale();
-        let width = self.css_width();
+        // 初期ページ（worker へ依頼。結果は user_event で受ける）
         let url = self.initial_url.clone();
-        self.browser.navigate(&url, width);
+        self.nav_url(url);
         self.request_redraw();
+    }
+
+    /// worker からの結果（Frame・identity）を UI 状態へ反映
+    fn user_event(&mut self, _el: &ActiveEventLoop, ev: UserEvent) {
+        match ev {
+            UserEvent::Rendered {
+                frame,
+                page_url,
+                title,
+                reset_scroll,
+            } => {
+                self.page_url = page_url;
+                self.title = title;
+                // 編集中でなければアドレスバーへ現ページ URL を反映
+                if !self.address_dirty {
+                    self.address_input = self.page_url.clone();
+                }
+                self.page_frame = Some(frame);
+                if reset_scroll {
+                    self.scroll = 0.0;
+                } else {
+                    let max = self.max_scroll();
+                    self.scroll = self.scroll.clamp(0.0, max);
+                }
+                self.loading = false;
+                // リサイズ latch: 結果が来たので解除、保留があれば最新幅で再送
+                self.resize_inflight = false;
+                if self.resize_pending {
+                    self.resize_pending = false;
+                    self.send_rerender();
+                }
+                self.request_redraw();
+            }
+            UserEvent::FontError { msg } => {
+                eprintln!("フォント読込失敗（worker）: {msg}");
+                std::process::exit(1);
+            }
+        }
     }
 
     fn window_event(
@@ -694,17 +872,20 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::Resized(_) => {
-                self.sync_scale();
-                let w = self.css_width();
-                self.browser.rerender(w); // 再フェッチしない（契約）
-                let max = self.browser.max_scroll(self.view_height());
-                self.browser.scroll = self.browser.scroll.clamp(0.0, max);
+                // 再フェッチせず再レイアウト（coalescing ラッチで flood 抑制）
+                if self.resize_inflight {
+                    self.resize_pending = true;
+                } else {
+                    self.send_rerender();
+                }
                 self.request_redraw();
             }
             WindowEvent::ScaleFactorChanged { .. } => {
-                self.sync_scale();
-                let w = self.css_width();
-                self.browser.rerender(w);
+                if self.resize_inflight {
+                    self.resize_pending = true;
+                } else {
+                    self.send_rerender();
+                }
                 self.request_redraw();
             }
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
@@ -730,10 +911,9 @@ impl ApplicationHandler for App {
                 let tb = self.toolbar_h() as f32;
                 if y >= tb {
                     // カーソルもリンク領域も物理 px（scale 済み）で一致
-                    let page_y = y - tb + self.browser.scroll;
-                    if let Some(href) = self.browser.hit_link(x, page_y) {
-                        let w = self.css_width();
-                        self.browser.navigate(&href, w);
+                    let page_y = y - tb + self.scroll;
+                    if let Some(href) = self.hit_link(x, page_y) {
+                        self.nav_url(href);
                         self.request_redraw();
                     }
                 }
@@ -796,14 +976,14 @@ mod tests {
         assert!(history_page(&[]).contains("まだありません"));
     }
 
-    /// ブックマークの永続化（Browser 再構築＝再起動相当でも残る）
+    /// ブックマークの永続化（worker 再構築＝再起動相当でも残る）
     #[test]
-    fn bookmark_persists_across_browser_restart() {
+    fn bookmark_persists_across_restart() {
         let dir = std::env::temp_dir().join("lb_shell_bm_test");
         let _ = std::fs::remove_dir_all(&dir);
         std::env::set_var("LB_PROFILE_DIR", &dir);
         {
-            let mut b = Browser::new().expect("browser");
+            let mut b = EngineWorker::new().expect("worker");
             let doc = b
                 .engine
                 .parse_html("<title>テスト頁</title>".as_bytes(), "https://t.jp/");
@@ -819,9 +999,51 @@ mod tests {
             assert_eq!(b.load_bookmarks().len(), 1);
         }
         // 再起動相当
-        let b2 = Browser::new().expect("browser2");
+        let b2 = EngineWorker::new().expect("worker2");
         assert_eq!(b2.load_bookmarks().len(), 1);
         std::env::remove_var("LB_PROFILE_DIR");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// about: ナビゲーションは履歴に積み reset_scroll=true の Rendered を返す
+    #[test]
+    fn worker_navigate_about_pushes_history() {
+        let mut w = EngineWorker::new().expect("worker");
+        let ev = w.navigate("about:home", 800, 1.0).expect("rendered");
+        match ev {
+            UserEvent::Rendered { reset_scroll, .. } => assert!(reset_scroll),
+            _ => panic!("expected Rendered"),
+        }
+        assert_eq!(w.history.len(), 1);
+        assert_eq!(w.pos, 0);
+        // 履歴先頭で back は不可（None）
+        assert!(w.back(800, 1.0).is_none());
+    }
+
+    /// back/forward は pos を動かし、端では None
+    #[test]
+    fn worker_back_forward_moves_pos() {
+        let mut w = EngineWorker::new().expect("worker");
+        w.navigate("about:home", 800, 1.0);
+        w.navigate("about:bookmarks", 800, 1.0);
+        assert_eq!(w.pos, 1);
+        assert!(w.back(800, 1.0).is_some());
+        assert_eq!(w.pos, 0);
+        assert!(w.forward(800, 1.0).is_some());
+        assert_eq!(w.pos, 1);
+        // 履歴末尾で forward は不可
+        assert!(w.forward(800, 1.0).is_none());
+    }
+
+    /// rerender は doc 無しで None・doc ありで reset_scroll=false
+    #[test]
+    fn worker_rerender_needs_doc() {
+        let mut w = EngineWorker::new().expect("worker");
+        assert!(w.rerender(800, 1.0).is_none());
+        w.navigate("about:home", 800, 1.0);
+        match w.rerender(800, 1.0).expect("rendered") {
+            UserEvent::Rendered { reset_scroll, .. } => assert!(!reset_scroll),
+            _ => panic!("expected Rendered"),
+        }
     }
 }
