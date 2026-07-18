@@ -156,7 +156,8 @@ Content-Encoding ＝ いずれも `Io`（redirect 上限超過を `Io` にする
     `int framePixels(h, ByteBuffer dst)` — **Java が direct ByteBuffer を確保し native が memcpy**
     （所有権が Java 側で明確・Bitmap.copyPixelsFromBuffer に直結）。契約: 行 stride＝`width×4`
     （パディング無し）・戻り値＝コピーしたバイト数・dst が direct でない（アドレス取得 NULL）
-    ＝-10・容量不足＝-11。**ByteBuffer と Bitmap は navigate ごとに再確保せず寸法不変なら使い回す**。
+    ＝-10・容量不足＝-11・**無効ハンドル/Frame 未保持＝-9（内部状態エラー・実装 [`implement/18`](../../implement/18_hal_android_plan.md)）**。
+    **ByteBuffer と Bitmap は navigate ごとに再確保せず寸法不変なら使い回す**。
   - `byte[] hitLink(long h, int pageX, int pageY)` — `Frame.links` のヒットテスト（ページ座標。
     スクロール加算は Java）。リンク無しは null。
   - `byte[] currentTitleUtf8(long h)`・`byte[] currentUrlUtf8(long h)` — アドレスバー・タイトル表示用。

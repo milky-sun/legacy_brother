@@ -58,6 +58,10 @@ unsafe fn new_byte_array(env: *mut JNIEnv, data: &[u8]) -> jbyteArray {
     let len = data.len() as jsize;
     let arr = ((**env).v1_1.NewByteArray)(env, len);
     if arr.is_null() {
+        // 確保失敗(OOM)は JVM に pending 例外を残す。null は「ヒット無し」等の正常値でもあるため、
+        // 例外をクリアして純粋に null を返す（roadmap/02: 例外でなくコード/null で運ぶ契約・レビュー Minor）。
+        // SAFETY: env は有効。ExceptionClear は pending 例外を消すのみ。
+        ((**env).v1_1.ExceptionClear)(env);
         return core::ptr::null_mut();
     }
     // SAFETY: arr は len 要素の配列、data は len バイトの有効領域（jbyte とバイト同一）。
@@ -65,13 +69,22 @@ unsafe fn new_byte_array(env: *mut JNIEnv, data: &[u8]) -> jbyteArray {
     arr
 }
 
-/// ハンドル(`long`)を `&mut Session` へ。null は None。
+/// ハンドル(`long`)を `&mut Session` へ。null は None。navigate/rerender（状態変更）用。
 ///
 /// # Safety
 /// `h` は create が返した生きた Session ポインタか 0。単一 engine thread からのみ呼ぶ契約のため
 /// 排他は不要（同時に複数の &mut を作らない）。
 unsafe fn session_mut<'a>(h: jlong) -> Option<&'a mut Session> {
     (h as *mut Session).as_mut()
+}
+
+/// ハンドル(`long`)を `&Session` へ。null は None。読み取り専用アクセサ用
+/// （`&mut` の生成面を必要な箇所に絞る＝aliasing サーフェス縮小・レビュー Minor）。
+///
+/// # Safety
+/// `session_mut` と同じ（生きたハンドル／単一スレッド契約）。
+unsafe fn session_ref<'a>(h: jlong) -> Option<&'a Session> {
+    (h as *const Session).as_ref()
 }
 
 /// jint の CSS 幅を 1 以上の u32 へ（負値・0 は 1 に丸め）。
@@ -160,7 +173,7 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_frameWidth(
     h: jlong,
 ) -> jint {
     // SAFETY: 単一スレッド契約。
-    unsafe { session_mut(h) }
+    unsafe { session_ref(h) }
         .and_then(|s| s.frame())
         .map(|f| f.width as jint)
         .unwrap_or(0)
@@ -174,7 +187,7 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_frameHeight(
     h: jlong,
 ) -> jint {
     // SAFETY: 単一スレッド契約。
-    unsafe { session_mut(h) }
+    unsafe { session_ref(h) }
         .and_then(|s| s.frame())
         .map(|f| f.height as jint)
         .unwrap_or(0)
@@ -188,7 +201,7 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_frameTruncated(
     h: jlong,
 ) -> jboolean {
     // SAFETY: 単一スレッド契約。
-    let truncated = unsafe { session_mut(h) }
+    let truncated = unsafe { session_ref(h) }
         .and_then(|s| s.frame())
         .map(|f| f.truncated)
         .unwrap_or(false);
@@ -209,8 +222,8 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_framePixels(
     h: jlong,
     dst: jobject,
 ) -> jint {
-    // SAFETY: 単一スレッド契約。
-    let Some(session) = (unsafe { session_mut(h) }) else {
+    // SAFETY: 単一スレッド契約。読み取りのみ＝session_ref。
+    let Some(session) = (unsafe { session_ref(h) }) else {
         return CODE_INTERNAL;
     };
     let Some(frame) = session.frame() else {
@@ -244,8 +257,8 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_hitLink(
     page_x: jint,
     page_y: jint,
 ) -> jbyteArray {
-    // SAFETY: 単一スレッド契約。
-    let Some(session) = (unsafe { session_mut(h) }) else {
+    // SAFETY: 単一スレッド契約。読み取りのみ＝session_ref。
+    let Some(session) = (unsafe { session_ref(h) }) else {
         return core::ptr::null_mut();
     };
     match session.hit_link(page_x as f32, page_y as f32) {
@@ -262,8 +275,8 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_currentTitleUtf8(
     _class: jclass,
     h: jlong,
 ) -> jbyteArray {
-    // SAFETY: 単一スレッド契約。
-    match unsafe { session_mut(h) } {
+    // SAFETY: 単一スレッド契約。読み取りのみ＝session_ref。
+    match unsafe { session_ref(h) } {
         // SAFETY: env は有効・title は生存中の借用。
         Some(s) => unsafe { new_byte_array(env, s.current_title().as_bytes()) },
         None => core::ptr::null_mut(),
@@ -277,8 +290,8 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_currentUrlUtf8(
     _class: jclass,
     h: jlong,
 ) -> jbyteArray {
-    // SAFETY: 単一スレッド契約。
-    match unsafe { session_mut(h) } {
+    // SAFETY: 単一スレッド契約。読み取りのみ＝session_ref。
+    match unsafe { session_ref(h) } {
         // SAFETY: env は有効・url は生存中の借用。
         Some(s) => unsafe { new_byte_array(env, s.current_url().as_bytes()) },
         None => core::ptr::null_mut(),

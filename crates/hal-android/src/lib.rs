@@ -28,6 +28,8 @@ use alloc::vec::Vec;
 use log::{Level, Record};
 
 /// logcat のタグ（NUL 終端 C 文字列）。roadmap/02 §ログ機構で固定。
+/// android の write_log_raw 専用。ホストの非テストビルドでは未使用（no-op logger）。
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 const TAG: &[u8] = b"legacy_brother\0";
 
 // ---- 純粋ロジック（全ターゲット共通・ホスト単体テスト対象）----

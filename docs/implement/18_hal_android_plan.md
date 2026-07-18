@@ -226,6 +226,25 @@ httpmin 統合を決定的にテスト。
    増分2 の net が create/navigate 経由で実リンクしたことをここで確認（使い捨て probe 不要に）。
 3. **ワークスペース無傷**: `cargo test --workspace` = **238 passed**。
 
+### 独立レビュー（reviewer サブエージェント・APPROVE→回収）
+
+コミット ca96c8c/5eca873 を独立レビュー。**ハンドル・ライフサイクル安全性（Box round-trip・32-bit
+jlong 復元・二重 destroy 防止・null デリファレンス無し）・JNI 契約・エラーコード表一致・shell-host
+整合・鉄律（core/hal/engine 無改変）**をいずれも CONFIRMED で合格＝**APPROVE**（Blocker/Major 0・
+Minor 3・nit 2）。回収:
+
+- **【Minor・PLAUSIBLE】`NewByteArray` OOM 失敗で pending 例外が残り null 契約と衝突**（hitLink の
+  「ヒット無し」null と OOM が区別不能）→ 失敗時 `ExceptionClear` で例外を消して純粋 null を返す。
+- **【Minor・PLAUSIBLE】読み取りアクセサが `&mut Session`** → `session_ref(&Session)` を追加し
+  frameWidth/Height/Truncated/framePixels/hitLink/currentTitle/currentUrl を読み取り参照に変更
+  （`&mut` 生成面を navigate/rerender に限定＝aliasing サーフェス縮小）。
+- **【Minor・CONFIRMED】framePixels の -9 が roadmap/02 に未記載** → 正典 framePixels 契約に
+  「無効ハンドル/Frame 未保持＝-9」を追記（doc drift 予防）。
+- **【nit】host 非テストビルドの `TAG` dead_code 警告** → `#[cfg_attr(not(android), allow(dead_code))]`。
+
+回収後: host 警告ゼロ・21 件緑・armv7/API19 ビルド警告ゼロ・`Java_..._*` 全 11 本維持・
+workspace 238 passed。
+
 ### 残（増分3 の範囲外・後続）
 
 - **実機スモーク**（KYV43/4.4 で create→navigate→framePixels→表示・logcat ログ・故意 panic FATAL）は
