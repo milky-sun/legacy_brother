@@ -1,0 +1,275 @@
+//! Session — Engine＋Net＋現在の Document/Frame を束ねるハンドル本体（増分3）。
+//!
+//! JNI 境界（`jni.rs`）はこの `Session` を生ポインタ(`long`)で持ち回り、全メソッドを
+//! **単一 engine thread** から呼ぶ（roadmap/02 §スレッド契約）。Session は Send/Sync でなく
+//! Rust 側は同期プリミティブを持たない。ここ（session.rs）は JNI 型に依存しない純ロジックで、
+//! `Box<dyn Net>` 注入によりホストで mock net＋実フォントで決定的にテストする。
+//!
+//! エラーもコンテンツ: load 失敗でもエラーページを内部生成して Frame は常に有効にする
+//! （hal-host/shell-host と同じ契約）。戻り値のエラーコードはログ・トースト用。
+
+use alloc::boxed::Box;
+use alloc::string::String;
+
+use engine::{Document, Engine, Frame, LoadError};
+use hal::{FontProvider, Net, NetError};
+
+/// navigate/rerender のエラーコード表（roadmap/02:164-167）。0=成功・負=失敗種別。
+pub const CODE_OK: i32 = 0;
+pub const CODE_DNS: i32 = -1;
+pub const CODE_CONNECT: i32 = -2;
+pub const CODE_TLS: i32 = -3;
+pub const CODE_TIMEOUT: i32 = -4;
+pub const CODE_IO: i32 = -5;
+pub const CODE_UNSUPPORTED_SCHEME: i32 = -6;
+pub const CODE_UNSUPPORTED_CONTENT: i32 = -7;
+pub const CODE_INVALID_URL: i32 = -8;
+pub const CODE_INTERNAL: i32 = -9;
+
+/// フォントバイト列を貸すだけの FontProvider（create で受けた TTF を ensure_font に渡す用）。
+struct FontBytes<'a>(&'a [u8]);
+impl FontProvider for FontBytes<'_> {
+    fn sans_font(&self) -> &[u8] {
+        self.0
+    }
+}
+
+/// セッション本体。Engine は FontCtx をナビゲーションを跨いで保持する。
+pub struct Session {
+    engine: Engine,
+    net: Box<dyn Net>,
+    doc: Option<Document>,
+    frame: Option<Frame>,
+}
+
+impl Session {
+    /// フォント TTF を parse し（初回のみ）、Net を束ねて Session を作る。
+    /// フォント parse 不能なら `Err`（JNI 側はハンドル 0 を返す）。TTF は fontdue が所有するため
+    /// 呼び出し後に破棄してよい。
+    pub fn new(font_ttf: &[u8], net: Box<dyn Net>) -> Result<Self, &'static str> {
+        let mut engine = Engine::new();
+        engine.ensure_font(&FontBytes(font_ttf))?;
+        Ok(Session {
+            engine,
+            net,
+            doc: None,
+            frame: None,
+        })
+    }
+
+    /// load＋render。失敗でもエラーページを描画して Frame を有効に保つ。戻り＝エラーコード。
+    pub fn navigate(&mut self, url: &str, css_width: u32, scale: f32) -> i32 {
+        match self.engine.load(url, &*self.net) {
+            Ok(doc) => {
+                self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
+                self.doc = Some(doc);
+                CODE_OK
+            }
+            Err(e) => {
+                let code = load_error_code(&e);
+                let html = error_page_html(url, &error_message(&e));
+                let doc = self.engine.parse_html(html.as_bytes(), url);
+                self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
+                self.doc = Some(doc);
+                code
+            }
+        }
+    }
+
+    /// 再フェッチせず現在の Document を再レイアウト（回転・幅変更）。Document 未保持なら内部状態エラー。
+    pub fn rerender(&mut self, css_width: u32, scale: f32) -> i32 {
+        match self.doc.take() {
+            Some(doc) => {
+                self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
+                self.doc = Some(doc);
+                CODE_OK
+            }
+            None => CODE_INTERNAL,
+        }
+    }
+
+    pub fn frame(&self) -> Option<&Frame> {
+        self.frame.as_ref()
+    }
+
+    /// ページ座標のヒットテスト（スクロール加算は Java 側）。リンク無しは None。
+    pub fn hit_link(&self, page_x: f32, page_y: f32) -> Option<&str> {
+        let frame = self.frame.as_ref()?;
+        frame
+            .links
+            .iter()
+            .find(|l| l.rect.contains(page_x, page_y))
+            .map(|l| l.href.as_str())
+    }
+
+    pub fn current_title(&self) -> &str {
+        self.doc.as_ref().map(|d| d.title.as_str()).unwrap_or("")
+    }
+
+    pub fn current_url(&self) -> &str {
+        self.doc.as_ref().map(|d| d.final_url.as_str()).unwrap_or("")
+    }
+}
+
+/// `LoadError` → エラーコード（roadmap/02:164-167）。
+fn load_error_code(e: &LoadError) -> i32 {
+    match e {
+        LoadError::Net(NetError::Dns) => CODE_DNS,
+        LoadError::Net(NetError::Connect) => CODE_CONNECT,
+        LoadError::Net(NetError::Tls) => CODE_TLS,
+        LoadError::Net(NetError::Timeout) => CODE_TIMEOUT,
+        LoadError::Net(NetError::Io) => CODE_IO,
+        LoadError::Net(NetError::UnsupportedScheme) => CODE_UNSUPPORTED_SCHEME,
+        LoadError::UnsupportedContent(_) => CODE_UNSUPPORTED_CONTENT,
+        LoadError::InvalidUrl => CODE_INVALID_URL,
+    }
+}
+
+/// エラーページの本文メッセージ（shell-host と同趣旨）。
+fn error_message(e: &LoadError) -> String {
+    match e {
+        LoadError::Net(n) => alloc::format!("通信エラー: {n:?}"),
+        LoadError::UnsupportedContent(ct) => {
+            alloc::format!("表示できない Content-Type: {}", ct.as_deref().unwrap_or(""))
+        }
+        LoadError::InvalidUrl => String::from("不正な URL"),
+    }
+}
+
+/// エラーページ HTML（自前生成の UTF-8。engine.parse_html で描画・shell-host と同型）。
+fn error_page_html(url: &str, msg: &str) -> String {
+    alloc::format!(
+        "<html><head><title>読み込みエラー</title></head><body>\
+         <h1>読み込みエラー</h1><p>{}</p><p>URL: {}</p></body></html>",
+        engine::escape_html(msg),
+        engine::escape_html(url)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec::Vec;
+    use hal::Response;
+
+    fn load_font_bytes() -> Option<Vec<u8>> {
+        for p in [
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        ] {
+            if let Ok(d) = std::fs::read(p) {
+                return Some(d);
+            }
+        }
+        None
+    }
+
+    /// 固定応答 or 固定エラーを返す mock net。
+    struct MockNet {
+        result: Result<Response, NetError>,
+    }
+    impl Net for MockNet {
+        fn fetch(&self, _url: &str) -> Result<Response, NetError> {
+            match &self.result {
+                Ok(r) => Ok(Response {
+                    body: r.body.clone(),
+                    final_url: r.final_url.clone(),
+                    content_type: r.content_type.clone(),
+                }),
+                Err(e) => Err(*e),
+            }
+        }
+    }
+
+    fn html_net(body: &str, url: &str) -> Box<dyn Net> {
+        Box::new(MockNet {
+            result: Ok(Response {
+                body: body.as_bytes().to_vec(),
+                final_url: String::from(url),
+                content_type: Some(String::from("text/html")),
+            }),
+        })
+    }
+
+    #[test]
+    fn load_error_code_covers_table() {
+        assert_eq!(load_error_code(&LoadError::Net(NetError::Dns)), CODE_DNS);
+        assert_eq!(load_error_code(&LoadError::Net(NetError::Connect)), CODE_CONNECT);
+        assert_eq!(load_error_code(&LoadError::Net(NetError::Tls)), CODE_TLS);
+        assert_eq!(load_error_code(&LoadError::Net(NetError::Timeout)), CODE_TIMEOUT);
+        assert_eq!(load_error_code(&LoadError::Net(NetError::Io)), CODE_IO);
+        assert_eq!(
+            load_error_code(&LoadError::Net(NetError::UnsupportedScheme)),
+            CODE_UNSUPPORTED_SCHEME
+        );
+        assert_eq!(
+            load_error_code(&LoadError::UnsupportedContent(None)),
+            CODE_UNSUPPORTED_CONTENT
+        );
+        assert_eq!(load_error_code(&LoadError::InvalidUrl), CODE_INVALID_URL);
+    }
+
+    #[test]
+    fn error_page_escapes_url_and_msg() {
+        let html = error_page_html("http://x/<a>", "通信エラー: Dns");
+        assert!(html.contains("&lt;a&gt;"));
+        assert!(html.contains("通信エラー: Dns"));
+        assert!(html.contains("読み込みエラー"));
+    }
+
+    #[test]
+    fn navigate_success_renders_frame_and_records_doc() {
+        let Some(font) = load_font_bytes() else {
+            return; // フォント不在環境（CI 等）はスキップ
+        };
+        let net = html_net(
+            "<html><head><title>やあ</title></head><body><p>本文</p>\
+             <a href=\"/next\">リンク</a></body></html>",
+            "http://example.com/",
+        );
+        let mut s = Session::new(&font, net).unwrap();
+        let code = s.navigate("http://example.com/", 320, 1.0);
+        assert_eq!(code, CODE_OK);
+        let frame = s.frame().expect("frame 有効");
+        assert!(frame.width >= 1 && frame.height >= 1);
+        assert_eq!(frame.pixels.len(), (frame.width * frame.height * 4) as usize);
+        assert_eq!(s.current_title(), "やあ");
+        assert_eq!(s.current_url(), "http://example.com/");
+    }
+
+    #[test]
+    fn navigate_error_still_has_frame_and_returns_code() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let net: Box<dyn Net> = Box::new(MockNet {
+            result: Err(NetError::Dns),
+        });
+        let mut s = Session::new(&font, net).unwrap();
+        let code = s.navigate("http://nope.invalid/", 320, 1.0);
+        assert_eq!(code, CODE_DNS); // エラーコードは返しつつ…
+        assert!(s.frame().is_some(), "…エラーページ Frame は有効"); // 「エラーもコンテンツ」
+    }
+
+    #[test]
+    fn rerender_without_doc_is_internal_error() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let net = html_net("<p>x</p>", "http://e/");
+        let mut s = Session::new(&font, net).unwrap();
+        // navigate 前は Document 未保持。
+        assert_eq!(s.rerender(320, 1.0), CODE_INTERNAL);
+        // navigate 後は再レイアウト成功（幅変更）。
+        s.navigate("http://e/", 320, 1.0);
+        assert_eq!(s.rerender(480, 2.0), CODE_OK);
+        assert!(s.frame().is_some());
+    }
+
+    #[test]
+    fn new_rejects_bad_font() {
+        let net = html_net("<p>x</p>", "http://e/");
+        let err = Session::new(b"not a font", net);
+        assert!(err.is_err());
+    }
+}

@@ -20,6 +20,11 @@ log = { version = "0.4", default-features = false }
 # --- 増分2: AndroidNet(hal::Net) の依存 ---
 hal = { path = "../hal" }
 httpmin = { path = "../httpmin" }
+# --- 増分3: JNI 境界（Session が Engine を保持）---
+engine = { path = "../engine" }
+# JNI 型・vtable の定義のみ（no_std・vetted FFI bindings）。自前 extern 関数は静的解決のまま
+# （RegisterNatives 不使用）＝「自作範囲を絞る」原則。0.4 は no_std・fn ポインタ直（Option 非包）。
+jni-sys = { version = "0.4", default-features = false }
 # libc socket/DNS/setsockopt/time 直叩き（no_std・default-features 無効）。
 libc = { version = "0.2", default-features = false }
 # TLS は rustls no_std（unbuffered）＋ring＋webpki-roots（net-probe-api19 で実機実測済み部品・

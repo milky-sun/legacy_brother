@@ -16,7 +16,9 @@
 extern crate alloc;
 
 mod net;
+mod session;
 pub use net::AndroidNet;
+pub use session::Session;
 
 use alloc::vec::Vec;
 use log::{Level, Record};
