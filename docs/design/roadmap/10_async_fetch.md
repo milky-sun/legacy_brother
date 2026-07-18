@@ -55,7 +55,7 @@ flowchart LR
 現 shell-host はツールバーを**ページと同じ engine で毎 redraw 描画**する（dogfooding。`main.rs:519-533` が `toolbar_html`→`parse_html`→`render`、`main.rs:552-561` で帯＋frame＋区切り線を合成）。engine を worker 専有にすると UI はツールバーを描けず、しかも worker が 15s 級 load でブロック中はその engine が塞がり**「load 中にアドレスバーへ打っても echo できない」**——本設計が守るべき中心 UX（load 中も UI 応答）を崩す。
 
 - **決定**: UI スレッドが **chrome 専用の第二 `Engine`（`chrome_engine`）を独立に保持**する（自前の Font を持つ）。ツールバーは従来どおり `toolbar_html`→`chrome_engine.parse_html`→`render` で毎 redraw 描く。chrome_engine はネットに触れないため**worker の load 中も常に応答**し、アドレスバー echo が保たれる。
-- **Font 二重ロードの許容**: chrome_engine は Font を worker のページ engine と別に読む（同一システム TTF を 2 回ロード＝グリフキャッシュ 1 面分のメモリ増）。**FontCtx をスレッド跨ぎ共有しない**理由: 共有には Mutex が要り、worker が load 中に FontCtx を握れば UI 描画が待たされ、非同期化の目的を自壊させる。スレッド毎に独立 FontCtx を持つのが正しい（ホストのメモリ余裕で許容。Android は engine thread が UI と別なだけでこの二重化は不要＝shell-host 固有の事情）。
+- **Font 二重ロードの許容**: chrome_engine は Font を worker のページ engine と別に読む（`HostFontProvider::new` を 2 回呼ぶだけで成立）。主コストは**フォントバイト列（TTF 本体・システムフォントは数十 MB 級）の二重保持**であって、グリフキャッシュ増ではない（chrome は ASCII ツールバーのみ描くのでキャッシュ増は極小）。**FontCtx をスレッド跨ぎ共有しない**理由: 共有には Mutex が要り、worker が load 中に FontCtx を握れば UI 描画が待たされ、非同期化の目的を自壊させる。スレッド毎に独立 FontCtx を持つのが正しい（ホストのメモリ余裕で二重ロードを許容。Android は engine thread が UI と別なだけでこの二重化は不要＝shell-host 固有の事情）。任意最適化＝フォントバイト列だけ `Arc<[u8]>` で共有し FontCtx/cache はスレッド別、も可（本 closure では二重ロードで足りる）。
 - **却下案**: 「worker にツールバーも合成させる」は、キー入力ごとに worker 往復が要り load 中は echo 不能＝むしろ悪化するため不可。
 
 ## 4. メッセージ契約 [2026-7-18-async-fetch]
@@ -77,7 +77,7 @@ flowchart LR
   - **エラー時も** worker がエラーページを Document 化・render して Rendered を返す（`page_url`=対象 URL・`title`=エラーページ title・reset_scroll=true）。「エラーもコンテンツ・Frame は常に有効」の既存契約（`01 §8`・Android `navigate` と同じ）。
 - `FontError { msg: String }`（起動時のページ engine 側フォント読込失敗——§7）。
 
-worker は起動時に `Engine`・Font・`HostNet`・全 `HostStorage`・`HostClock` を**自スレッド内で構築**する（∴ spawn 時に move-in するのは `Receiver<Request>` と `EventLoopProxy<UserEvent>` のみ＝ともに `Send`。`Engine`/`Net`/`Storage`/`Document` は `Send` 不要）。以後 `Request` を受信ループで**FIFO 処理**する。
+worker は起動時に `Engine`・Font・`HostNet`・全 `HostStorage`・`HostClock` を**自スレッド内で構築**する（∴ spawn 時に move-in するのは `Receiver<Request>` と `EventLoopProxy<UserEvent>` のみ＝ともに `Send`。`Engine`/`Net`/`Storage`/`Document` は `Send` 不要）。以後 `Request` を受信ループで**FIFO 処理**する。`proxy.send_event` が `Err(EventLoopClosed)` を返す（窓を閉じた直後の競合）場合は**握り潰す**——次の `recv` が Err になりループ終了へ収束する（unwrap/panic しない）。
 
 ## 5. In-flight・coalescing・キャンセルの割り切り [2026-7-18-async-fetch]
 
@@ -97,11 +97,11 @@ worker は起動時に `Engine`・Font・`HostNet`・全 `HostStorage`・`HostCl
 
 ## 7. 起動・spawn・エラー・終了 [2026-7-18-async-fetch]
 
-- **spawn と保持**: `App::new`（または `resumed`）で worker を `std::thread::spawn`。`App` は `to_worker: Sender<Request>` と、worker へ渡す `EventLoopProxy<UserEvent>` を保持。`main` は `EventLoop::<UserEvent>::with_user_event().build()` で作り、`App` は `impl ApplicationHandler<UserEvent>` として `user_event(&mut self, el, ev: UserEvent)` を追加実装する。
+- **spawn と保持**: worker の `std::thread::spawn` は **`App::new` で 1 回だけ**行う（`resumed` は winit で複数回呼ばれ得る＋`mpsc::Receiver` は非 Clone ゆえ、spawn を `resumed` に置くと二重 spawn/受信器分裂で破綻する——現 `main.rs:666-669` の window 生成が `is_some` ガードなのと同じ理由で、spawn は new に固定）。`main` で `event_loop.create_proxy()` を作って `App::new(proxy)` へ渡し（現 `main.rs:36-45` に proxy 生成を差し込む）、`App` は `to_worker: Sender<Request>` を保持。`main` は `EventLoop::<UserEvent>::with_user_event().build()` で作り、`App` は `impl ApplicationHandler<UserEvent>` として `user_event(&mut self, el, ev: UserEvent)` を追加実装する。
 - **初回描画**: `resumed` で `Navigate { url: initial_url, .. }` を送出（現 `main.rs:683` の初回 navigate 置換）。初回 `Rendered` 到着前は page Frame=None → ツールバー（空 address）＋ページ域は背景色で blit。worker 構築前に依頼が来ても mpsc がバッファするので取りこぼさない。
-- **起動時フォント**: ページ engine の Font 失敗は worker が `FontError` を送り、UI はエラー表示（最小＝`about:` エラーページ or stderr＋継続）。chrome_engine の Font 失敗は UI 起動時（`App` 構築）に検出し stderr＋終了（現 `Browser::new` の失敗即終了に相当）。**ログ機構**＝host は既存の `eprintln!`／stderr（デモ特例 [`§5.1`](../DEVELOPMENT.md) の「デバッグ可能なログ機構」条件を満たす）。
-- **終了**: window `CloseRequested` で `to_worker`（Sender）を drop → worker は `recv` が Err になり現操作完了後にループ終了。UI は **worker を join せず detach**（`JoinHandle` を保持しない）してプロセス終了に委ねる。**理由**: (a) join は進行中 load が最大 15s 残ると**ウィンドウを閉じても 15s ハング**する悪 UX、(b) storage 読取は壊れ JSON を空扱いする寛容設計（`load_*` の `unwrap_or_default`＝`main.rs:120,133`）ゆえ、万一 detach が `put` を中断して 1 ファイル壊しても致命でない。
-- **付記（backlog 起票）**: 現 `HostStorage::put` は `std::fs::write`（`hal-host/src/storage.rs`）で**非 atomic**。detach 中断で単一キーファイルの部分書きが起き得る（上記寛容設計で致命ではないが）。**temp 書き＋rename の atomic 化**を backlog へ起票（本 doc の範囲は非同期化に絞り、storage 堅牢化は別 closure）。
+- **起動時フォント**: フォント読込失敗は**ページ engine・chrome_engine とも fatal に一本化**する。`render()` はフォント未設定で panic する（`engine/src/lib.rs:177` の `ensure_font` 前提 expect）ため、「失敗フォントを要するエラーページを render して表示」は実行不能（＝about: エラーページ案は採らない）。ページ engine 失敗は worker が `FontError` を送り UI は stderr＋`exit`、chrome_engine 失敗は UI 起動時（`App` 構築）に stderr＋終了（現 `Browser::new` の失敗即終了 `main.rs:88-92` に相当）。両者は同一 TTF を数百 ms 差で読むため、片方成功で他方失敗は稀ケース。**ログ機構**＝host は既存の `eprintln!`／stderr（デモ特例 [`§5.1`](../DEVELOPMENT.md) の「デバッグ可能なログ機構」条件を満たす）。
+- **終了**: window `CloseRequested` で `to_worker`（Sender）を drop → worker は `recv` が Err になり現操作完了後にループ終了。UI は **worker を join せず detach**（`JoinHandle` を保持しない）してプロセス終了に委ねる。**理由**: (a) join は進行中 load が最大 15s 残ると**ウィンドウを閉じても 15s ハング**する悪 UX、(b) storage 読取は壊れ JSON を空扱いする寛容設計（`load_*` の `unwrap_or_default`＝`main.rs:120,133`）ゆえ、万一 detach が `put` を中断してもプロセスは panic せず次回起動で空リセットに留まる。
+- **付記（backlog 起票）**: 現 `HostStorage::put` は `std::fs::write`（`hal-host/src/storage.rs`）で**非 atomic**。detach 中断で部分書きが起きると、**単一キーファイル＝当該カテゴリ全体**を失い得る（`record_history` は毎回 history 全ログを 1 キーへ再直列化するため `main.rs:161-173`、最悪で履歴 500 件全損）。寛容読取で panic はしないが blast radius は 1 entry でなくカテゴリ全体。**temp 書き＋rename の atomic 化**を backlog へ起票（本 doc の範囲は非同期化に絞り、storage 堅牢化は別 closure）。
 
 ## 8. 検証方針 [2026-7-18-async-fetch]
 
