@@ -1,0 +1,301 @@
+//! JNI 境界（増分3b）— `jp.legacybrother.shell.NativeEngine` の native メソッド実装。
+//!
+//! **android ターゲット限定**（JVM が無いホストでは無意味）。`jni-sys` の型・vtable のみを使い、
+//! エクスポートは JNI 命名規約の**静的解決**（`Java_jp_legacybrother_shell_NativeEngine_*`・
+//! RegisterNatives 不使用・roadmap/02:168-170）。ロジックは `Session`（host テスト済み）に委譲する。
+//!
+//! ## スレッド契約（roadmap/02 §スレッド契約）
+//! 全 native メソッドは Java 側の**単一 engine thread** から呼ばれる前提（Session は Send/Sync でなく
+//! Rust 側は同期プリミティブを持たない）。下り呼び出しは JVM 管理スレッドから来るため Attach/Detach
+//! 不要・JNIEnv/jobject は呼び出しを跨いで保持しない・Rust 側でスレッドを作らない・上り callback 無し。
+//!
+//! ## 文字列（roadmap/02:144-147）
+//! 文字列は方向を問わず**生 UTF-8 の `byte[]`**（`NewStringUTF`/`GetStringUTFChars` は Modified UTF-8 で
+//! 非 BMP を壊すため使わない）。Java 側は `new String(b, UTF_8)`/`str.getBytes(UTF_8)`。
+//!
+//! ## unsafe（DEVELOPMENT §4 明示例外領域）
+//! JNI・生ポインタ操作は unsafe 必須。全 unsafe に `// SAFETY:`。
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
+use jni_sys::{jbyte, jbyteArray, jboolean, jclass, jfloat, jint, jlong, jobject, jsize, JNIEnv};
+
+use crate::session::{CODE_INTERNAL, CODE_INVALID_URL};
+use crate::{AndroidNet, Session};
+use hal::Net;
+
+/// framePixels 用の追加コード（roadmap/02:158-159）: dst が direct でない / 容量不足。
+const CODE_BUFFER_NOT_DIRECT: jint = -10;
+const CODE_BUFFER_TOO_SMALL: jint = -11;
+
+// ---- JNI ヘルパ ----
+
+/// `byte[]` を `Vec<u8>` へコピーする（null は None）。
+///
+/// # Safety
+/// `env` は有効な JNIEnv、`arr` は有効な jbyteArray か null。
+unsafe fn read_byte_array(env: *mut JNIEnv, arr: jbyteArray) -> Option<Vec<u8>> {
+    if arr.is_null() {
+        return None;
+    }
+    let len = ((**env).v1_1.GetArrayLength)(env, arr);
+    if len < 0 {
+        return None;
+    }
+    let mut buf = alloc::vec![0u8; len as usize];
+    // SAFETY: buf は len バイトの有効領域。GetByteArrayRegion は [0,len) を buf へコピーする
+    // （jbyte=i8 と u8 はバイト表現同一・ポインタキャストで写す）。
+    ((**env).v1_1.GetByteArrayRegion)(env, arr, 0, len, buf.as_mut_ptr() as *mut jbyte);
+    Some(buf)
+}
+
+/// `&[u8]` から新しい `byte[]` を作る（確保失敗は null）。
+///
+/// # Safety
+/// `env` は有効な JNIEnv。
+unsafe fn new_byte_array(env: *mut JNIEnv, data: &[u8]) -> jbyteArray {
+    let len = data.len() as jsize;
+    let arr = ((**env).v1_1.NewByteArray)(env, len);
+    if arr.is_null() {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: arr は len 要素の配列、data は len バイトの有効領域（jbyte とバイト同一）。
+    ((**env).v1_1.SetByteArrayRegion)(env, arr, 0, len, data.as_ptr() as *const jbyte);
+    arr
+}
+
+/// ハンドル(`long`)を `&mut Session` へ。null は None。
+///
+/// # Safety
+/// `h` は create が返した生きた Session ポインタか 0。単一 engine thread からのみ呼ぶ契約のため
+/// 排他は不要（同時に複数の &mut を作らない）。
+unsafe fn session_mut<'a>(h: jlong) -> Option<&'a mut Session> {
+    (h as *mut Session).as_mut()
+}
+
+/// jint の CSS 幅を 1 以上の u32 へ（負値・0 は 1 に丸め）。
+fn css_width_u32(css_width: jint) -> u32 {
+    css_width.max(1) as u32
+}
+
+// ---- native メソッド（クラス jp.legacybrother.shell.NativeEngine）----
+
+/// `long create(byte[] fontTtf)` — フォントを parse して Session を確保。失敗はハンドル 0。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_create(
+    env: *mut JNIEnv,
+    _class: jclass,
+    font_ttf: jbyteArray,
+) -> jlong {
+    // SAFETY: env/font_ttf は JVM が渡す有効値。
+    let ttf = match unsafe { read_byte_array(env, font_ttf) } {
+        Some(v) if !v.is_empty() => v,
+        _ => {
+            log::error!("create: fontTtf が null/空");
+            return 0;
+        }
+    };
+    let net: Box<dyn Net> = Box::new(AndroidNet::new());
+    match Session::new(&ttf, net) {
+        Ok(s) => {
+            let ptr = Box::into_raw(Box::new(s));
+            log::info!("create: session={:p}", ptr);
+            ptr as jlong
+        }
+        Err(e) => {
+            log::error!("create: Session::new 失敗: {}", e);
+            0
+        }
+    }
+}
+
+/// `int navigate(long h, byte[] urlUtf8, int cssWidth, float scale)` — load＋render。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_navigate(
+    env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+    url_utf8: jbyteArray,
+    css_width: jint,
+    scale: jfloat,
+) -> jint {
+    // SAFETY: h は create 由来のハンドル、単一スレッド契約で排他不要。
+    let Some(session) = (unsafe { session_mut(h) }) else {
+        log::error!("navigate: 無効なハンドル");
+        return CODE_INTERNAL;
+    };
+    // SAFETY: env/url_utf8 は JVM が渡す有効値。
+    let Some(bytes) = (unsafe { read_byte_array(env, url_utf8) }) else {
+        return CODE_INVALID_URL;
+    };
+    let Ok(url) = core::str::from_utf8(&bytes) else {
+        log::error!("navigate: URL が非 UTF-8");
+        return CODE_INVALID_URL;
+    };
+    session.navigate(url, css_width_u32(css_width), scale)
+}
+
+/// `int rerender(long h, int cssWidth, float scale)` — 再フェッチせず再レイアウト。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_rerender(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+    css_width: jint,
+    scale: jfloat,
+) -> jint {
+    // SAFETY: 単一スレッド契約。
+    let Some(session) = (unsafe { session_mut(h) }) else {
+        return CODE_INTERNAL;
+    };
+    session.rerender(css_width_u32(css_width), scale)
+}
+
+/// `int frameWidth(long h)` — 現在 Frame の幅（物理 px）。Frame 無しは 0。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_frameWidth(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+) -> jint {
+    // SAFETY: 単一スレッド契約。
+    unsafe { session_mut(h) }
+        .and_then(|s| s.frame())
+        .map(|f| f.width as jint)
+        .unwrap_or(0)
+}
+
+/// `int frameHeight(long h)` — 現在 Frame の高さ（物理 px）。Frame 無しは 0。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_frameHeight(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+) -> jint {
+    // SAFETY: 単一スレッド契約。
+    unsafe { session_mut(h) }
+        .and_then(|s| s.frame())
+        .map(|f| f.height as jint)
+        .unwrap_or(0)
+}
+
+/// `boolean frameTruncated(long h)` — 高さ上限で切り詰めたか。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_frameTruncated(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+) -> jboolean {
+    // SAFETY: 単一スレッド契約。
+    let truncated = unsafe { session_mut(h) }
+        .and_then(|s| s.frame())
+        .map(|f| f.truncated)
+        .unwrap_or(false);
+    if truncated {
+        jni_sys::JNI_TRUE
+    } else {
+        jni_sys::JNI_FALSE
+    }
+}
+
+/// `int framePixels(long h, ByteBuffer dst)` — direct ByteBuffer へ RGBA を memcpy。
+/// 戻り＝コピーバイト数 / dst が direct でない＝-10 / 容量不足＝-11 / Frame 無し等＝-9。
+/// 契約: 行 stride＝width×4（パディング無し・engine の Frame.pixels そのまま）。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_framePixels(
+    env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+    dst: jobject,
+) -> jint {
+    // SAFETY: 単一スレッド契約。
+    let Some(session) = (unsafe { session_mut(h) }) else {
+        return CODE_INTERNAL;
+    };
+    let Some(frame) = session.frame() else {
+        return CODE_INTERNAL;
+    };
+    // SAFETY: env/dst は JVM が渡す有効値。direct でない ByteBuffer はアドレス NULL。
+    let addr = unsafe { ((**env).v1_4.GetDirectBufferAddress)(env, dst) };
+    if addr.is_null() {
+        return CODE_BUFFER_NOT_DIRECT;
+    }
+    // SAFETY: 同上。
+    let cap = unsafe { ((**env).v1_4.GetDirectBufferCapacity)(env, dst) };
+    let need = frame.pixels.len();
+    if cap < 0 || (cap as usize) < need {
+        return CODE_BUFFER_TOO_SMALL;
+    }
+    // SAFETY: addr は cap(>=need) バイトの direct buffer 先頭、frame.pixels は need バイトの
+    // 有効領域で addr と重ならない（別確保）。
+    unsafe {
+        core::ptr::copy_nonoverlapping(frame.pixels.as_ptr(), addr as *mut u8, need);
+    }
+    need as jint
+}
+
+/// `byte[] hitLink(long h, int pageX, int pageY)` — ヒットした href（UTF-8）。無しは null。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_hitLink(
+    env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+    page_x: jint,
+    page_y: jint,
+) -> jbyteArray {
+    // SAFETY: 単一スレッド契約。
+    let Some(session) = (unsafe { session_mut(h) }) else {
+        return core::ptr::null_mut();
+    };
+    match session.hit_link(page_x as f32, page_y as f32) {
+        // SAFETY: env は有効・href は生存中の借用。
+        Some(href) => unsafe { new_byte_array(env, href.as_bytes()) },
+        None => core::ptr::null_mut(),
+    }
+}
+
+/// `byte[] currentTitleUtf8(long h)` — 現在ページのタイトル（UTF-8）。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_currentTitleUtf8(
+    env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+) -> jbyteArray {
+    // SAFETY: 単一スレッド契約。
+    match unsafe { session_mut(h) } {
+        // SAFETY: env は有効・title は生存中の借用。
+        Some(s) => unsafe { new_byte_array(env, s.current_title().as_bytes()) },
+        None => core::ptr::null_mut(),
+    }
+}
+
+/// `byte[] currentUrlUtf8(long h)` — 現在ページの最終 URL（UTF-8）。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_currentUrlUtf8(
+    env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+) -> jbyteArray {
+    // SAFETY: 単一スレッド契約。
+    match unsafe { session_mut(h) } {
+        // SAFETY: env は有効・url は生存中の借用。
+        Some(s) => unsafe { new_byte_array(env, s.current_url().as_bytes()) },
+        None => core::ptr::null_mut(),
+    }
+}
+
+/// `void destroy(long h)` — Session を解放（以後そのハンドルは無効）。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_destroy(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+) {
+    if h != 0 {
+        log::info!("destroy: session={:#x}", h);
+        // SAFETY: h は create が Box::into_raw で返した Session ポインタ。二重 destroy は
+        // Java 側がハンドルを無効化する契約で防ぐ（単一スレッド）。
+        drop(unsafe { Box::from_raw(h as *mut Session) });
+    }
+}

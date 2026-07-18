@@ -20,6 +20,10 @@ mod session;
 pub use net::AndroidNet;
 pub use session::Session;
 
+// JNI 境界は android 限定（JVM 前提・jni-sys 使用）。ロジックは session.rs（host テスト済み）に委譲。
+#[cfg(target_os = "android")]
+mod jni;
+
 use alloc::vec::Vec;
 use log::{Level, Record};
 

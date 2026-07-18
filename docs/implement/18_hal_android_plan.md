@@ -178,3 +178,57 @@ httpmin 統合を決定的にテスト。
 
 - 実行時の DNS/socket/TLS スモークは実機タスク（getaddrinfo 実測は roadmap/02 の既存残・実機/Wi-Fi 待ち）。
 - 増分3＝JNI 境界（`AndroidNet` を Session に載せて create/navigate から呼ぶ）で net が実リンクする。
+
+## 増分3 — JNI 境界（Session ハンドル方式）（2026-07-18・実装/検証済）
+
+### 到達点
+
+`jp.legacybrother.shell.NativeEngine` の native メソッド 11 本を実装。**完全なブラウザエンジン＋net
+スタックを同梱した JNI cdylib が armv7/API19 でリンク成功**（`.so` 1.27MB・`Java_..._*` 全シンボル
+静的解決・`getaddrinfo`/`__android_log_write` 等 bionic 解決）。ロジックは host テスト済みの `Session`
+に委譲し、JNI 層は薄い glue に留める。**ここで増分2 の net が create/navigate 経由で実リンクした**。
+
+### 構造（3a=Session・3b=JNI）
+
+- **3a `session.rs`（全ターゲット・host テスト対象・commit ca96c8c）**: `Session`＝`Engine`＋
+  `Box<dyn Net>`＋`Option<Document>`＋`Option<Frame>`。
+  - `new(font_ttf, net)`: `ensure_font`（fontdue が bytes 所有→TTF は後で破棄可）。parse 不能は `Err`
+    →JNI は create でハンドル 0。
+  - `navigate(url, css_width, scale)`: `engine.load`→`render`。**失敗でもエラーページを内部生成して
+    render＝Frame は常に有効**（hal-host/shell-host と同契約）。戻り＝エラーコード。
+  - `rerender(css_width, scale)`: Document 保持時は再レイアウト（`doc.take()`→render→戻す。回転/幅変更）。
+    未保持は `CODE_INTERNAL(-9)`。
+  - `hit_link`（`frame.links` のヒットテスト・ページ座標）／`current_title`／`current_url`。
+  - エラーコード表 `CODE_*`（0/-1〜-9・roadmap/02:164-167）＝`load_error_code`（`LoadError`→i32）。
+    `error_page_html`（`engine::escape_html`・shell-host と同型）。
+- **3b `jni.rs`（android 限定・`#[cfg(target_os="android")]`・jni-sys 使用）**: 11 native メソッド
+  （`create`/`navigate`/`rerender`/`frameWidth`/`frameHeight`/`frameTruncated`/`framePixels`/
+  `hitLink`/`currentTitleUtf8`/`currentUrlUtf8`/`destroy`）。
+  - ハンドル方式: `create` が `Box::into_raw(Session)` を `long` で返し、全メソッドが第一引数で受け
+    `destroy` で `Box::from_raw`。static 可変状態なし。
+  - 文字列は方向問わず生 UTF-8 `byte[]`（`read_byte_array`＝`GetArrayLength`+`GetByteArrayRegion`／
+    `new_byte_array`＝`NewByteArray`+`SetByteArrayRegion`。Modified UTF-8 の `NewStringUTF` 回避）。
+  - `framePixels`: `GetDirectBufferAddress`/`Capacity`（jni-sys の `v1_4`）→ `copy_nonoverlapping`。
+    dst 非 direct=-10・容量不足=-11・行 stride=width×4（Frame.pixels そのまま）。
+  - jni-sys 0.4（no_std・fn ポインタは Option 非包で直呼び `(**env).v1_1.GetArrayLength(...)`・
+    GetDirectBuffer* は `v1_4`）を型・vtable にのみ使用。エクスポートは静的解決（RegisterNatives 不使用）。
+  - スレッド契約: 単一 engine thread 前提で Rust 側は排他プリミティブ無し（`session_mut` は `as_mut`）。
+
+### 検証記録
+
+1. **ホスト単体 6 件**（session・計 21 件緑）: `load_error_code` 全表・`error_page_html` エスケープ・
+   **mock net＋実フォントで navigate 成功（Frame/pixels 長/title/url）・navigate エラー（コード返却＋
+   エラーページ Frame 有効）・rerender（未保持 -9／幅変更成功）・bad font 拒否**。JNI 層は JVM 前提の
+   ため host テスト対象外（薄い glue・ロジックは Session 側で網羅）。
+2. **armv7/API19 リリースビルド成功**（警告ゼロ・`.so` 1.27MB）。`llvm-nm -D`: **`Java_jp_legacybrother_
+   shell_NativeEngine_*` 全 11 本＋`JNI_OnLoad` エクスポート**（静的解決）、`getaddrinfo`/
+   `__android_log_write`/`memalign` 等が bionic 未定義解決。DT_NEEDED=libc/libdl/liblog。
+   増分2 の net が create/navigate 経由で実リンクしたことをここで確認（使い捨て probe 不要に）。
+3. **ワークスペース無傷**: `cargo test --workspace` = **238 passed**。
+
+### 残（増分3 の範囲外・後続）
+
+- **実機スモーク**（KYV43/4.4 で create→navigate→framePixels→表示・logcat ログ・故意 panic FATAL）は
+  人間・実機タスク。JNI の実呼び出し（JVM からの引数授受）はホストで検証不能＝実機まで残る。
+- 増分4＝Java シェル層（Activity・SurfaceView・engine thread・Bitmap blit・戻るスタック）／
+  増分5＝戻る Document キャッシュ契約差の畳み込み（handoff §4）。
