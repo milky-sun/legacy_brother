@@ -34,6 +34,8 @@ public final class BrowserActivity extends Activity
 
     private float scale = 1f;
     private int cssWidth = 1;
+    // 発行〜onNavigated 到達までの二重ナビゲーション（重複 push・二重初回ロード）を抑止する。
+    private boolean navInFlight;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -113,20 +115,33 @@ public final class BrowserActivity extends Activity
 
     /** 新規ナビゲーションは pushHistory=true、BACK からの復帰は false（push しない）。 */
     private void loadUrl(String url, boolean pushHistory) {
+        if (navInFlight) {
+            return; // ロード中の二重発行は無視（重複 push・二重初回ロード防止）
+        }
         if (pushHistory) {
             app.pushForNavigation();
         }
+        navInFlight = true;
         engine.navigate(url, cssWidth, scale);
     }
 
     @Override
     public void onBackPressed() {
+        if (navInFlight) {
+            return; // ロード中は戻る操作を無視（back スタックを消費しない）
+        }
         String url = app.popBack();
         if (url != null) {
             loadUrl(url, false); // 戻る先へ push せず navigate
         } else {
             super.onBackPressed(); // スタック空＝アプリ終了
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        engine.clearListenerIf(this); // 破棄済み Activity への callback を防ぐ
+        super.onDestroy();
     }
 
     // ---- SurfaceHolder.Callback ----
@@ -157,12 +172,17 @@ public final class BrowserActivity extends Activity
     // ---- EngineThread.Listener（メインスレッド）----
 
     @Override
-    public void onNavigated(String url, String title, int code, boolean truncated, int contentHeight) {
-        app.setCurrentUrl(url);
+    public void onNavigated(String url, String title, int code, boolean truncated) {
+        navInFlight = false;
         if (!url.isEmpty()) {
+            app.setCurrentUrl(url);
             addressBar.setText(url);
         }
-        setTitle(title.isEmpty() ? "legacy_brother" : title);
+        String shown = title.isEmpty() ? "legacy_brother" : title;
+        if (truncated) {
+            shown = shown + "（一部のみ表示）"; // 高さ上限で切り詰め＝内容が途中で切れている
+        }
+        setTitle(shown);
         if (code < 0) {
             Log.e(TAG, "navigate error code=" + code + " url=" + url);
         }

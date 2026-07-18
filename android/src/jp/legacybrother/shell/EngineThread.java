@@ -11,7 +11,6 @@ import android.view.SurfaceHolder;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.CountDownLatch;
 
 /**
  * エンジン専用の単一スレッド。{@link NativeEngine}（Session）への<b>唯一の</b>呼び手で、
@@ -25,12 +24,13 @@ import java.util.concurrent.CountDownLatch;
  */
 final class EngineThread {
     private static final String TAG = "legacy_brother";
-    private static final int MAX_PAGE_HEIGHT_PX = 8192; // paint の描画高さ上限（Frame はこれ以下）
+    /** create 失敗（フォント不在等）で handle=0 のまま navigate された時に返す内部エラーコード。 */
+    private static final int CODE_ENGINE_UNAVAILABLE = -9;
 
     /** UI へ状態を返すリスナ（メインスレッドで呼ぶ）。 */
     interface Listener {
         /** navigate/rerender 完了。code=エラーコード（0=成功・負でもエラーページ表示済み）。 */
-        void onNavigated(String url, String title, int code, boolean truncated, int contentHeight);
+        void onNavigated(String url, String title, int code, boolean truncated);
         /** hitLink の結果（href、ヒット無しは null）。 */
         void onLink(String href);
     }
@@ -40,13 +40,20 @@ final class EngineThread {
     private final Handler mainHandler;
     private volatile Listener listener;
 
-    // 以下は engine thread 上でのみ触る（holder のクリアは runSync 経由）。
+    // handle/bitmap/buffer/scrollY は engine thread 上でのみ触る。
     private long handle;
     private Bitmap bitmap;
     private ByteBuffer buffer;
     private int bmpW, bmpH;
-    private SurfaceHolder holder;
     private int scrollY;
+
+    // Surface アクセスは surfaceLock で保護し、task キューとは独立にガードする（Major 回収）:
+    // surfaceDestroyed は in-flight blit（短時間）の完了だけを待てばよく、キュー内の
+    // ブロッキング navigate を待つ必要はない（ANR 防止）。holder/surfaceValid は両フィールドとも
+    // surfaceLock 下でのみ read/write する。
+    private final Object surfaceLock = new Object();
+    private SurfaceHolder holder;
+    private boolean surfaceValid;
 
     EngineThread() {
         thread = new HandlerThread("legacy_brother-engine");
@@ -59,8 +66,11 @@ final class EngineThread {
         this.listener = l;
     }
 
-    boolean isReady() {
-        return handle != 0;
+    /** Activity 破棄時に、自分が登録したリスナだけを外す（破棄済み Activity への callback 防止）。 */
+    void clearListenerIf(Listener l) {
+        if (listener == l) {
+            listener = null;
+        }
     }
 
     /** フォント TTF を渡して Session を確保（engine thread 上で一度だけ）。 */
@@ -73,23 +83,35 @@ final class EngineThread {
         });
     }
 
-    /** Surface を engine thread へ結び付ける（surfaceCreated/Changed）。 */
+    /**
+     * Surface を結び付ける（surfaceCreated/Changed・メインスレッドから同期呼び）。
+     * surfaceLock 下で holder/surfaceValid を立てる。
+     */
     void attachSurface(final SurfaceHolder h) {
-        engineHandler.post(() -> holder = h);
+        synchronized (surfaceLock) {
+            holder = h;
+            surfaceValid = true;
+        }
     }
 
     /**
-     * Surface を切り離す（surfaceDestroyed）。in-flight の blit を待ってから戻る（握手）。
-     * これ以後 lockCanvas を呼ばないことを保証する。
+     * Surface を切り離す（surfaceDestroyed・メインスレッドから同期呼び）。
+     * surfaceLock を取り surfaceValid=false・holder=null にする。ロックは in-flight blit の間だけ
+     * 待てばよく（blit も同ロックを取る）、キュー内の navigate は待たない＝ANR を避ける。
+     * これ以後 blit は surfaceValid=false で lockCanvas をスキップする。
      */
     void detachSurface() {
-        runSync(() -> holder = null);
+        synchronized (surfaceLock) {
+            surfaceValid = false;
+            holder = null;
+        }
     }
 
     /** load＋render（失敗でもエラーページを描画）。完了後に blit＋onNavigated を通知。 */
     void navigate(final String url, final int cssWidth, final float scale) {
         engineHandler.post(() -> {
             if (handle == 0) {
+                notifyEngineUnavailable();
                 return;
             }
             byte[] u = url.getBytes(StandardCharsets.UTF_8);
@@ -108,6 +130,7 @@ final class EngineThread {
     void rerender(final int cssWidth, final float scale) {
         engineHandler.post(() -> {
             if (handle == 0) {
+                notifyEngineUnavailable();
                 return;
             }
             int code = NativeEngine.rerender(handle, cssWidth, scale);
@@ -183,21 +206,29 @@ final class EngineThread {
         bitmap.copyPixelsFromBuffer(buffer);
     }
 
-    /** フルページ Bitmap を scrollY オフセットで Surface へ blit（lockCanvas の null を必ずガード）。 */
+    /**
+     * フルページ Bitmap を scrollY オフセットで Surface へ blit。surfaceLock 下で行い、
+     * surfaceValid=false（surfaceDestroyed 済み）なら lockCanvas を呼ばない。lockCanvas の null もガード。
+     * ロック保持は 1 回の blit の間だけ（surfaceDestroyed はこの間だけ待つ）。
+     */
     private void blit() {
-        SurfaceHolder h = holder;
-        if (h == null || bitmap == null) {
+        if (bitmap == null) {
             return;
         }
-        Canvas c = h.lockCanvas();
-        if (c == null) {
-            return; // surface 破棄中など
-        }
-        try {
-            c.drawColor(Color.WHITE);
-            c.drawBitmap(bitmap, 0f, -scrollY, null);
-        } finally {
-            h.unlockCanvasAndPost(c);
+        synchronized (surfaceLock) {
+            if (!surfaceValid || holder == null) {
+                return; // surface 破棄済み or 未接続
+            }
+            Canvas c = holder.lockCanvas();
+            if (c == null) {
+                return;
+            }
+            try {
+                c.drawColor(Color.WHITE);
+                c.drawBitmap(bitmap, 0f, -scrollY, null);
+            } finally {
+                holder.unlockCanvasAndPost(c);
+            }
         }
     }
 
@@ -211,11 +242,12 @@ final class EngineThread {
     }
 
     private int viewHeight() {
-        SurfaceHolder h = holder;
-        if (h == null) {
-            return bmpH;
+        synchronized (surfaceLock) {
+            if (holder == null) {
+                return bmpH;
+            }
+            return holder.getSurfaceFrame().height();
         }
-        return h.getSurfaceFrame().height();
     }
 
     private void notifyNavigated(final int code) {
@@ -224,31 +256,20 @@ final class EngineThread {
             return;
         }
         final boolean truncated = NativeEngine.frameTruncated(handle);
-        final int contentHeight = bmpH;
         byte[] title = NativeEngine.currentTitleUtf8(handle);
         byte[] url = NativeEngine.currentUrlUtf8(handle);
         final String t = (title == null) ? "" : new String(title, StandardCharsets.UTF_8);
         final String u = (url == null) ? "" : new String(url, StandardCharsets.UTF_8);
-        mainHandler.post(() -> l.onNavigated(u, t, code, truncated, contentHeight));
+        mainHandler.post(() -> l.onNavigated(u, t, code, truncated));
     }
 
-    private void runSync(final Runnable r) {
-        if (Looper.myLooper() == thread.getLooper()) {
-            r.run();
-            return;
-        }
-        final CountDownLatch latch = new CountDownLatch(1);
-        engineHandler.post(() -> {
-            try {
-                r.run();
-            } finally {
-                latch.countDown();
-            }
-        });
-        try {
-            latch.await();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+    /** create 失敗（handle=0）で navigate/rerender されたとき、白画面のままにせず UI へ通知する。 */
+    private void notifyEngineUnavailable() {
+        Log.e(TAG, "engine unavailable (handle=0・フォント読込失敗の可能性)");
+        final Listener l = listener;
+        if (l != null) {
+            mainHandler.post(() ->
+                    l.onNavigated("", "エンジン初期化に失敗しました", CODE_ENGINE_UNAVAILABLE, false));
         }
     }
 }

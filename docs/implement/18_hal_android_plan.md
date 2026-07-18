@@ -306,6 +306,31 @@ workspace 238 passed。
 4. **`apksigner verify`**: **v1(JAR)=true**（minSdk<24 必須）・v2=true・v3=true。
 5. **ワークスペース無傷**: lib 名変更後も `cargo test -p hal-android`=21 件緑・Java_ 全 11 本エクスポート維持。
 
+### 独立レビュー（reviewer サブエージェント・NEEDS_DISCUSSION→回収）
+
+コミット b533981 を独立レビュー。**JNI 契約一致・単一 engine thread 契約・戻るスタックの off-by-one・
+APK ビルド手順**はいずれも CONFIRMED 健全。Major 1・Minor 6 を全件回収:
+
+- **【Major・CONFIRMED】detachSurface の同期握手が in-flight navigate の裏で UI をブロック（ANR）** →
+  engine thread は単一 FIFO でブロッキング navigate（最大 15s）も実行するため、`surfaceDestroyed` の
+  `latch.await()` が navigate 完了まで UI を待たせ得た。→ **握手を task キューから外し `surfaceLock`＋
+  `surfaceValid` フラグで surface アクセスのみをガード**（blit も同ロック下で lockCanvas）。surfaceDestroyed は
+  in-flight blit（短時間）だけ待ち、navigate を巻き込まない。以後の blit は surfaceValid=false でスキップ。
+  `runSync`/CountDownLatch は撤去。
+- **【Minor・CONFIRMED】create 失敗（handle=0）で白画面のまま**（コメントの「Activity がエラー表示」未実装）→
+  `notifyEngineUnavailable` で listener にエラー通知（タイトルに「エンジン初期化に失敗しました」）。
+- **【Minor・CONFIRMED】未使用 `MAX_PAGE_HEIGHT_PX`/`isReady`** → 削除。
+- **【Minor・CONFIRMED】onNavigated が truncated/contentHeight を握り潰し**→ contentHeight を Listener から
+  削除、truncated 時はタイトルに「（一部のみ表示）」を付与。
+- **【Minor・PLAUSIBLE】async currentUrl × sync push の二重ナビゲーション**（連続 Go/surfaceChanged 再入で
+  重複 push・二重初回ロード）→ `navInFlight` フラグ（発行〜onNavigated）で二重発行を抑止。onBackPressed は
+  navInFlight 中は back スタックを消費せず無視。
+- **【Minor・PLAUSIBLE】listener を破棄時に未クリア** → `onDestroy` で `clearListenerIf(this)`。
+- **【Minor・PLAUSIBLE】runSync の無タイムアウト await** → Major 回収で runSync 撤去に伴い解消。
+
+回収後: APK 再ビルド成功・`apksigner verify` v1=true・minSdk19/INTERNET/dex+.so 健全・
+`cargo test -p hal-android` 21 件緑。
+
 ### 残（増分4 の範囲外）
 
 - **実機での install/起動/描画・logcat・回転・戻る・リンクタップの動作確認**は人間・実機タスク
