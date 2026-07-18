@@ -2,7 +2,7 @@
 
 > 状態: 設2 設計議論中 · 最終更新: 2026-07-18 · SoT: このdoc
 > **核心**: shell-host は現在 winit の単一 UI スレッドで同期 `engine.load`（各リソース timeout 15s・直列）を呼ぶため、遅いサーバで UI が固まる。これを **hal-android と同型の「worker スレッド＋同期 load/render＋結果を UI へ通知」モデル**で解消する。**engine API（同期二段 load/render）も `hal::Net`（同期 fetch）も無改変**——変更は shell 層に閉じる（鉄律に整合）。
-> 昇格先予約: [`architecture/01 §8 engine API`](../architecture/01_engine_pipeline.md) に「UI を塞がない責務は shell 層（別スレッド駆動）」を 1 行追記＋**shell 層スレッド契約（host/android 共通モデル）** を [`architecture/02`](../architecture/02_hal_contract.md) の shell 契約節へ。関連 backlog（[`04`](04_backlog.md)）＝「取得の非同期化」（本 doc で消化）・「fetch の全体デッドライン」（キャンセル＝本 doc の割り切りの解消先）。
+> 昇格先予約: [`architecture/01 §8 engine API`](../architecture/01_engine_pipeline.md) に「UI を塞がない責務は shell 層（別スレッド駆動）」を 1 行追記＋**shell 層スレッド契約（host/android 共通モデル）** を [`architecture/02`](../architecture/02_hal_contract.md) の shell 契約節へ。関連 backlog（[`04`](04_backlog.md)）＝「取得の非同期化」（本 doc で消化）・「fetch の全体デッドライン」（キャンセル＝本 doc の割り切りの解消先）・「HostStorage の atomic 書き込み」（本 doc §7 で起票）。
 > 前提: [`architecture/00 §三層`](../architecture/00_overview.md)・[`01 §8`](../architecture/01_engine_pipeline.md)・[`roadmap/02 §スレッド契約`](02_android_port.md)（Android の既存モデル＝本設計の下敷き）。
 
 ## 1. 課題と制約 [2026-7-18-async-fetch]
@@ -26,73 +26,89 @@
 
 ## 3. スレッド所有モデル [2026-7-18-async-fetch]
 
-engine・net をブロックし得る一切を **worker スレッド**へ隔離し、UI スレッドはブロックしない操作だけを持つ。所有を跨ぐのは **`Frame`（RGBA＝`Send`）と軽量な依頼/結果メッセージのみ**——`Document`・`Engine`・`Net` は境界を越えない（∴ `Send`/`Sync` を要求しない。worker 内で生成し worker 内に留める。Android の `Session` が Send/Sync でないのと同じ不変条件）。
+engine・net・**永続化**をブロックし得る／状態を持つ一切を **worker スレッド**へ隔離し、UI スレッドはブロックしない操作だけを持つ。所有を跨ぐのは **`Frame`（RGBA＝`Send`）と軽量な依頼／結果メッセージのみ**——`Document`・`Engine`・`Net`・`Storage` は境界を越えない（∴ `Send`/`Sync` を要求しない。worker 内で生成し worker 内に留める。Android の `Session` が Send/Sync でないのと同じ不変条件）。
 
 ```mermaid
 flowchart LR
     subgraph UI["UI スレッド（winit・単一）"]
         W["window / surface / softbuffer blit"]
-        S["scroll・frame 保持・hit_link（ローカル）"]
-        P["永続化: bookmarks/history/clock（HostStorage）"]
-        A["address 入力バッファ"]
+        C["chrome_engine（ツールバー専用 Engine＋Font）"]
+        S["scroll・page Frame 保持・hit_link（ローカル）"]
+        A["address_input / dirty・page_url/title stash"]
     end
     subgraph WK["worker スレッド（engine thread）"]
-        E["Engine（Font 保持）"]
+        E["Engine（ページ用・Font 保持）"]
         N["HostNet（+ net_state Storage）"]
+        ST["HostStorage 全部（bookmarks/history/cookies/cache）+ HostClock"]
         H["history: Vec&lt;Document&gt; / pos / overlay / 現 Document"]
     end
     UI -->|"Request（mpsc）"| WK
     WK -->|"Rendered（EventLoopProxy user event）"| UI
 ```
 
-- **worker が所有**: `Engine`（Font/グリフキャッシュ）、`HostNet`（＋Cookie/cache 用 `net_state` Storage——既に別インスタンスで分離済み `main.rs:97`）、**ナビゲーション実体**（履歴 `Vec<Document>`・`pos`・`overlay`・現 Document）。担う操作＝`Navigate`・`Reload`・`Back`・`Forward`・`Rerender`（＝リサイズ/スケール変更の再レイアウト）。これらは全て engine か net に触れる。
-- **UI が所有**: window・surface・`softbuffer` blit（surface は UI スレッド専有）、`scroll` オフセット、直近 `Frame`（blit 用）、`scale`、`address` 入力バッファ、**永続化**（bookmarks/history log・`HostStorage`・`HostClock`）。担う操作＝入力処理・スクロール（現 Frame の blit オフセットのみ・ネット不要）・`hit_link`（現 Frame の links に対しローカル判定）・依頼の送出・結果適用。
-- **なぜ engine を worker へ丸ごと**: `load` も `render`/`rerender` も `&mut Engine` を要り、リサイズ/back-forward の再レイアウトも engine を使う。engine を UI に残すと二重所有か再フェッチ経路の分裂を招く。丸ごと worker に置けば所有が一意で、Android の Session と構造が一致する。
-- **永続化を UI に残す理由**: bookmarks/history は Document 全体を要さず `(url, title)` で足りる。worker は `Rendered` に `record: Option<(url,title)>`（成功 load のみ Some）を載せ、UI が `record_history`／`add_bookmark` を実行する。net_state Storage（Cookie/cache）だけは net と不可分ゆえ worker が持つ。
+- **worker が所有**: `Engine`（ページ用・Font/グリフキャッシュ）、`HostNet`（＋Cookie/cache 用 `net_state` Storage）、**全 `HostStorage`（bookmarks/history/cookies/cache）＋`HostClock`**、**ナビゲーション実体**（履歴 `Vec<Document>`・`pos`・`overlay`・現 Document）。担う操作＝`Navigate`・`Reload`・`Back`・`Forward`・`Rerender`・`AddBookmark`。
+- **永続化を worker へ寄せる理由（レビュー B1/M1 を受けた再設計）**: 全ての永続操作が worker 側状態に結びつく——(a) `record_history` は「成功 load」判定（worker のみが知る）で書く、(b) `add_bookmark` は現ページ `(final_url, title)`（＝worker の `display_doc`）を要る、(c) `about:bookmarks`／`about:history` は**ページコンテンツ**として bookmarks/history を読んで描く（worker の `internal_page_html`→load 経路）。∴ storage を worker に置くと全経路が単一スレッド内で閉じ、UI ⇄ storage の分割競合が消える（当初案の「永続化を UI に残す」は about: ページ・record・add_bookmark が UI から Document/成功判定を要求して破綻するため撤回）。
+- **UI が所有**: window・surface・`softbuffer` blit、**chrome 描画用の第二 `Engine`（`chrome_engine`）＋その Font**（§3.1）、`scroll`、直近ページ `Frame`（blit・`max_scroll`・`hit_link` 用）、`scale`、cursor/mods、`address_input`（編集バッファ）＋`address_dirty`、`page_url`／`title`（worker から来た現ページ identity の stash＝アドレスバー表示・ウィンドウタイトル用）。担う操作＝入力処理、スクロール（現 Frame の blit オフセットのみ・ネット不要）、`hit_link`（現 Frame の links にローカル判定）、URL 正規化（現 `go()` 相当）、依頼送出、結果適用。
+
+### 3.1 chrome（ツールバー）描画の分離 [2026-7-18-async-fetch]
+
+現 shell-host はツールバーを**ページと同じ engine で毎 redraw 描画**する（dogfooding。`main.rs:519-533` が `toolbar_html`→`parse_html`→`render`、`main.rs:552-561` で帯＋frame＋区切り線を合成）。engine を worker 専有にすると UI はツールバーを描けず、しかも worker が 15s 級 load でブロック中はその engine が塞がり**「load 中にアドレスバーへ打っても echo できない」**——本設計が守るべき中心 UX（load 中も UI 応答）を崩す。
+
+- **決定**: UI スレッドが **chrome 専用の第二 `Engine`（`chrome_engine`）を独立に保持**する（自前の Font を持つ）。ツールバーは従来どおり `toolbar_html`→`chrome_engine.parse_html`→`render` で毎 redraw 描く。chrome_engine はネットに触れないため**worker の load 中も常に応答**し、アドレスバー echo が保たれる。
+- **Font 二重ロードの許容**: chrome_engine は Font を worker のページ engine と別に読む（同一システム TTF を 2 回ロード＝グリフキャッシュ 1 面分のメモリ増）。**FontCtx をスレッド跨ぎ共有しない**理由: 共有には Mutex が要り、worker が load 中に FontCtx を握れば UI 描画が待たされ、非同期化の目的を自壊させる。スレッド毎に独立 FontCtx を持つのが正しい（ホストのメモリ余裕で許容。Android は engine thread が UI と別なだけでこの二重化は不要＝shell-host 固有の事情）。
+- **却下案**: 「worker にツールバーも合成させる」は、キー入力ごとに worker 往復が要り load 中は echo 不能＝むしろ悪化するため不可。
 
 ## 4. メッセージ契約 [2026-7-18-async-fetch]
 
 **UI → worker（`std::sync::mpsc` の `Request`）**。render を伴う依頼は現在の `width`・`scale` を毎回同梱（HiDPI でモニタ跨ぎ時に scale が変わるため worker に状態を持たせず UI が真とする）:
 
-- `Navigate { url: String, width: u32, scale: f32 }`
-- `Reload { width, scale }`（worker 内で `set_force_revalidate` の on/off を閉包）
+- `Navigate { url: String, width: u32, scale: f32 }` — url は **UI が正規化済みの確定 URL**（scheme 補完・trim＝現 `go()`(`main.rs:301-314`) の処理を UI 側で行う）。`about:`／`file://`／`https://` 補完を含む。リンククリック・Cmd+B/Y もこの依頼に集約。
+- `Reload { width, scale }` — worker が現 `display_doc().final_url` を URL 源にし（`self.address` fallback は不要）、`set_force_revalidate` を on→load→off で閉包。**履歴ログには記録しない**（現挙動）。
 - `Back { width, scale }` / `Forward { width, scale }`
-- `Rerender { width, scale }`（リサイズ・スケール変更＝再フェッチせず再レイアウト）
+- `Rerender { width, scale }` — 再フェッチせず再レイアウト（リサイズ・スケール変更）。
+- `AddBookmark` — worker が現ページ `(final_url, title)` を bookmarks へ（`about:` は現 `add_bookmark` 同様スキップ）。render 結果を返さない fire-and-forget。
 
-**worker → UI（`winit::EventLoopProxy<UserEvent>` の user event）**。winit 0.30 の `EventLoop::<UserEvent>::with_user_event()` で proxy を作り、`ApplicationHandler<UserEvent>::user_event` で受ける。`UserEvent` は `Send`（`Frame`＋String のみ）:
+**worker → UI（`winit::EventLoopProxy<UserEvent>` の user event）**。winit 0.30 の `EventLoop::<UserEvent>::with_user_event().build()` で proxy を作り、`ApplicationHandler<UserEvent>::user_event` で受ける。`UserEvent` は `Send`（`Frame`＋String のみ）:
 
-- `Rendered { frame: Frame, address: String, record: Option<(String, String)>, reset_scroll: bool }`
-  - `address`＝表示ページの `final_url`（リダイレクト後）。`reset_scroll`＝`Navigate`/`Back`/`Forward` は true（先頭へ）・`Reload`/`Rerender` は false（現 scroll 維持——現行 `main.rs` の挙動に一致）。`record`＝成功 load のみ `Some`（about:・エラーページは None）。
-  - エラー時も worker が内部でエラーページを Document 化・render して `Rendered` を返す（`record=None`）——「エラーもコンテンツ・Frame は常に有効」の既存契約（`01 §8`・Android `navigate` と同じ）。
-- `FontError { msg: String }`（起動時フォント読込失敗——後述 §7）。
+- `Rendered { frame: Frame, page_url: String, title: String, reset_scroll: bool }`
+  - `page_url`／`title`＝**常に**現表示ページの identity（条件付き `record` でなく毎回）。UI はこれを stash し、ウィンドウタイトル（`set_title`）とアドレスバー表示（`!address_dirty` 時）に使う。back/forward/reload/`about:`/エラーページでも正しく運ぶ（**M1 の解消**）。
+  - `reset_scroll`＝`Navigate`/`Back`/`Forward` は true（先頭へ）・`Reload`/`Rerender` は false（現 scroll 維持）。false のとき UI は**新 `frame.height` で `scroll` を再クランプ**（現 `Resized`(`main.rs:696-702`) の挙動を保存・**m3 の解消**）。
+  - **履歴ログ永続は worker が内部で行う**（成功 load のみ `record_history`）。∴ Rendered に記録シグナルは載せない（当初案の `record` フィールドは廃止）。
+  - **エラー時も** worker がエラーページを Document 化・render して Rendered を返す（`page_url`=対象 URL・`title`=エラーページ title・reset_scroll=true）。「エラーもコンテンツ・Frame は常に有効」の既存契約（`01 §8`・Android `navigate` と同じ）。
+- `FontError { msg: String }`（起動時のページ engine 側フォント読込失敗——§7）。
 
-worker は起動時に `Engine::new`＋`ensure_font`＋`HostNet` を**自スレッド内で構築**する（∴ spawn 時に何も move-in せず `Send` 不要）。以後 `Request` を受信ループで**FIFO 処理**する。
+worker は起動時に `Engine`・Font・`HostNet`・全 `HostStorage`・`HostClock` を**自スレッド内で構築**する（∴ spawn 時に move-in するのは `Receiver<Request>` と `EventLoopProxy<UserEvent>` のみ＝ともに `Send`。`Engine`/`Net`/`Storage`/`Document` は `Send` 不要）。以後 `Request` を受信ループで**FIFO 処理**する。
 
 ## 5. In-flight・coalescing・キャンセルの割り切り [2026-7-18-async-fetch]
 
 - **FIFO 処理**: worker は Request を到着順に 1 件ずつ処理する（Android の単一 HandlerThread と同じ）。ナビ系（Navigate/Reload/Back/Forward）は各々が明示的ユーザ意図ゆえ**間引かない**。∴ 15s 級の遅い load が先行すると後続がその分待つ。これは**意図的な割り切り**——真のキャンセルには進行中の同期ソケット read を中断する必要があり、それは `hal::Net` 面の変更（backlog「fetch の全体デッドライン」）。本 doc の範囲外とし、そこで解消する。
 - **リサイズの coalescing**: winit の resize はドラッグ中に高頻度発火する。UI は **in-flight ラッチ**を持ち、`Rerender` を送るのは「前回の `Rerender` 結果が返るまで新規を送らない・返った時点で幅が変わっていれば 1 回だけ再送」に絞る（backlog を溜めない）。ナビ系にはラッチをかけない。
-- **load 中の表示**: worker が忙しい間、UI は**直前の Frame を保持したまま blit し続ける**（scroll も現 Frame 上で効く）。UI は依頼送出時に `loading=true`、`Rendered` 受信で false にし、ツールバーに軽い読込中インジケータを出してよい（最小実装は現 Frame 据え置きのみでも可）。
-- **結果の順序**: worker が単一スレッド FIFO で処理し proxy へ順に送るため、`Rendered` は依頼順に届く（並べ替え/世代番号は不要）。UI は届いた順に適用すればよい。
+- **load 中の表示**: worker ビジー中、UI は**直前のページ Frame を保持したまま blit し続ける**（scroll も現 Frame 上で効く）。**アドレスバーは chrome_engine で live に echo される**（§3.1）。UI は依頼送出時に `loading=true`、`Rendered` 受信で false にし、ツールバーに軽い読込中ヒントを出してよい（最小実装は現 Frame 据え置きのみでも可）。
+- **結果の順序**: worker が単一スレッド FIFO で処理し proxy へ順に送るため、`Rendered` は依頼順に届く（並べ替え／世代番号は不要）。UI は届いた順に適用すればよい。
 
-## 6. address 入力バッファの分離（async が生む新しい競合） [2026-7-18-async-fetch]
+## 6. address 入力バッファと現ページ identity の分離 [2026-7-18-async-fetch]
 
-同期版では load 中 UI が固まるため「load 中にアドレスバーへ入力する」状態は起き得なかった。非同期化で初めて可能になり、`Rendered.address` で `address` を上書きすると**入力中の文字を破壊**し得る。
+同期版では load 中 UI が固まるため「load 中にアドレスバーへ入力する」状態は起き得なかった。非同期化で初めて可能になり、`Rendered.page_url` で編集中バッファを上書きすると**入力中の文字を破壊**し得る。当初案（§旧6 の暫定フラグ）を、identity 分離として恒久化する:
 
-- **対策**: UI は「依頼送出後に `address` がユーザ編集されたか」のフラグを持ち、編集済みなら `Rendered.address` を**上書きしない**（未編集なら final_url を反映＝現行挙動を保存）。表示専用の「現ページ URL」と編集バッファを完全分離するのが本筋だが、まずはこのフラグで現行 UX（Enter 後にバーへ final_url を表示）を保ちつつ回帰を防ぐ。
+- `address_input: String`（編集バッファ・アドレスバー表示元）と `page_url: String`（現表示ページの final_url＝`Rendered` stash）を**分離**する。
+- `address_dirty: bool`: ユーザがバーを編集（文字 push／Backspace）したら true。**ナビゲーション依頼を送るたび**（Enter/`go`・Back・Forward・Reload・Cmd+B/Y・リンククリック）false にクリアする（＝クリアの時点を一意に定義。**m6 の解消**）。
+- `Rendered` 受信時: `page_url`／`title` を stash、`!address_dirty` なら `address_input = page_url`（現 UX＝現ページ URL 表示を保存）、dirty 中は上書きしない（打鍵を破壊しない）。
+- `add_bookmark` は入力バッファでなく worker の現ページ `(final_url, title)` を使う（`AddBookmark` 依頼で worker 側完結。UI が古い identity を持つ危険を排除）。
 
-## 7. 起動・エラー経路 [2026-7-18-async-fetch]
+## 7. 起動・spawn・エラー・終了 [2026-7-18-async-fetch]
 
-- **起動時フォント**: 現状 `Browser::new` が `HostFontProvider`＋`ensure_font` を実行し失敗で `App` 起動を止める（`main.rs:90-92`）。worker 化後はこれが worker 起動時へ移る。失敗時 worker は `FontError` を UI へ送り、UI はエラーダイアログ相当（最小＝stderr＋終了、または about: エラーページ）を出す。**ログ機構**＝host は既存の `eprintln!`/stderr（デモ特例 §5.1 の「デバッグ可能なログ機構」条件を満たす）。
-- **初期表示**: `resumed` での初回 `navigate`（`main.rs:683`）は、UI が worker へ `Navigate` を送る形に置換。worker 構築完了前に依頼が来ても mpsc がバッファするので取りこぼさない。
-- **終了**: `App` drop で `Request` チャネルを閉じ、worker は受信終了で `join`（進行中の load 完了を待つ・最大 15s）。ぶら下がりスレッドを残さない。
+- **spawn と保持**: `App::new`（または `resumed`）で worker を `std::thread::spawn`。`App` は `to_worker: Sender<Request>` と、worker へ渡す `EventLoopProxy<UserEvent>` を保持。`main` は `EventLoop::<UserEvent>::with_user_event().build()` で作り、`App` は `impl ApplicationHandler<UserEvent>` として `user_event(&mut self, el, ev: UserEvent)` を追加実装する。
+- **初回描画**: `resumed` で `Navigate { url: initial_url, .. }` を送出（現 `main.rs:683` の初回 navigate 置換）。初回 `Rendered` 到着前は page Frame=None → ツールバー（空 address）＋ページ域は背景色で blit。worker 構築前に依頼が来ても mpsc がバッファするので取りこぼさない。
+- **起動時フォント**: ページ engine の Font 失敗は worker が `FontError` を送り、UI はエラー表示（最小＝`about:` エラーページ or stderr＋継続）。chrome_engine の Font 失敗は UI 起動時（`App` 構築）に検出し stderr＋終了（現 `Browser::new` の失敗即終了に相当）。**ログ機構**＝host は既存の `eprintln!`／stderr（デモ特例 [`§5.1`](../DEVELOPMENT.md) の「デバッグ可能なログ機構」条件を満たす）。
+- **終了**: window `CloseRequested` で `to_worker`（Sender）を drop → worker は `recv` が Err になり現操作完了後にループ終了。UI は **worker を join せず detach**（`JoinHandle` を保持しない）してプロセス終了に委ねる。**理由**: (a) join は進行中 load が最大 15s 残ると**ウィンドウを閉じても 15s ハング**する悪 UX、(b) storage 読取は壊れ JSON を空扱いする寛容設計（`load_*` の `unwrap_or_default`＝`main.rs:120,133`）ゆえ、万一 detach が `put` を中断して 1 ファイル壊しても致命でない。
+- **付記（backlog 起票）**: 現 `HostStorage::put` は `std::fs::write`（`hal-host/src/storage.rs`）で**非 atomic**。detach 中断で単一キーファイルの部分書きが起き得る（上記寛容設計で致命ではないが）。**temp 書き＋rename の atomic 化**を backlog へ起票（本 doc の範囲は非同期化に絞り、storage 堅牢化は別 closure）。
 
 ## 8. 検証方針 [2026-7-18-async-fetch]
 
-- **ホスト決定的テスト**: worker のナビゲーション実体（履歴/pos/overlay 遷移・record 判定・reset_scroll 判定）を、mpsc をポンプする単体テストで検証（Frame の中身は既存 engine テストに委譲）。既存 `cargo test --workspace` を割らない。
-- **手動視認**: 遅延サーバ（`file://` は即時ゆえ、遅い HTTPS または意図的に遅延させた mock）へ navigate し、fetch 中にスクロール・アドレスバー入力・別ページへの再 navigate が固まらないことを確認。`cargo run -p shell-host`。
-- **非回帰**: 通常サイトの表示・戻る/進む（再フェッチしない契約）・リロード（force_revalidate）・リサイズ再レイアウト・リンククリック・ブックマーク/履歴が従前どおりであること。
-- 独立レビュー（reviewer サブエージェント・[`DEVELOPMENT §5.4`](../DEVELOPMENT.md)）を APPROVE まで回す（観点＝矛盾/他文書整合/既存実装整合/実装十分性・特にスレッド所有と `Send` 境界・address 競合）。
+- **ホスト決定的テスト**: worker のナビゲーション実体（履歴/pos/overlay 遷移・`reset_scroll` 判定・`record_history`／`add_bookmark` の storage 反映・`about:` ページ生成）を、mpsc をポンプする単体テストで検証（Frame の中身は既存 engine テストに委譲）。既存 `cargo test --workspace` を割らない。
+- **手動視認**: 遅延サーバ（`file://` は即時ゆえ、遅い HTTPS または意図的に遅延させた mock）へ navigate し、fetch 中に「スクロール・アドレスバー入力（echo される）・別ページへの再 navigate 依頼」で **UI が固まらない**ことを確認。ただし**新ページの表示は先行 load 完了まで最大 15s 待つ**（FIFO・キャンセル無し）＝見るのは **UI 応答性であり表示即時性ではない**（§5・**m7 の明確化**）。`cargo run -p shell-host`。
+- **非回帰**: 通常サイトの表示・戻る/進む（再フェッチしない契約）・リロード（force_revalidate）・リサイズ再レイアウト＋scroll 再クランプ・リンククリック・ブックマーク/履歴・`about:` ページ・ウィンドウタイトル更新が従前どおりであること。
+- 独立コードレビュー（reviewer サブエージェント・[`DEVELOPMENT §5.4`](../DEVELOPMENT.md)）を APPROVE まで回す（観点＝矛盾/他文書整合/既存実装整合/実装十分性・特にスレッド所有と `Send` 境界・chrome_engine 分離・address 競合・detach）。
 
 ## 参考文献
 
