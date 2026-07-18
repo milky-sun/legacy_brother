@@ -83,3 +83,75 @@ Net(hal::Net)・JNI 境界・Java シェルは後続増分（handoff §4 の増�
   4.4 実 OS 実証は人間・実機タスク（roadmap/02 §検証計画・本セッション群では触らない）。
 - 増分2＝AndroidNet（hal::Net・net-probe-api19 移植）／増分3＝JNI 境界／増分4＝Java シェル／
   増分5＝戻る Document キャッシュ契約差の畳み込み（handoff §4）。
+
+## 増分2 — AndroidNet（hal::Net 実装）（2026-07-18・実装/検証済）
+
+### 到達点
+
+`crates/hal-android/src/net.rs` に **`AndroidNet`（`hal::Net` 実装）** を新設。経路は
+DNS(`getaddrinfo`)→ libc TCP(`SO_RCVTIMEO`/`SO_SNDTIMEO` 15s)→ TLS(rustls unbuffered＋ring＋
+webpki-roots)→ `httpmin::fetch` → `hal::Response`。net-probe-api19 の socket/tls_stream/
+TimeProvider 雛形（実機 E2E 済み）から移植し、コードレビュー注意 2 点を反映。armv7/API19 で
+ring の C/asm 込みビルド成功＋全 net シンボルの bionic 解決を確認、ホストは mock connector で
+httpmin 統合を決定的にテスト。
+
+### 実装の要点（コードアンカー）
+
+- **`AndroidNet`**: `tls_config: Arc<ClientConfig>` を `new()` で 1 度構築（Session 生成時想定）。
+  `fetch(&self, url)` は `AndroidConnector` を作り `fetch_via(connector, url)` へ委譲（ログ計装付き）。
+- **`fetch_via(&mut dyn Connector, url)`**（分離の要点）: `httpmin::fetch`→`map_err`→`to_hal_response`。
+  connector を引数で受けるためホストは mock connector で決定的に E2E 検証できる。
+- **写像**: `map_err`（`FetchError`→`NetError` 機械写像・hal-host と同一）・`to_hal_response`
+  （Content-Type は大小無視・生値。hal-host `crates/hal-host/src/net.rs` と同型）。
+- **DNS＋TCP** `resolve_and_connect`: `getaddrinfo`（node=host・service=ポート 10 進文字列で
+  sockaddr にポートを載せ family 手動パッチを回避・`AF_UNSPEC`/`SOCK_STREAM`）→ 返アドレスを順に
+  `try_connect`（`socket`→`set_socket_timeouts`→`connect`・失敗は次へ）→ `freeaddrinfo`。全アドレス
+  失敗で `Connect`、getaddrinfo 失敗で `Dns`。`c_char` 符号差（macos=i8/android arm=u8）は
+  `as *const libc::c_char` で吸収。
+- **timeout 写像** `classify_socket_error`＋`os_errno`（cfg 分岐: android=`__errno`・darwin=`__error`・
+  linux=`__errno_location`）: recv/send の非正値のうち `EAGAIN`/`EWOULDBLOCK`（SO_*TIMEO 起因）は
+  `Timeout`、他は `Io`（設計の syscall 単位アイドルタイムアウトを honor。雛形は一律 Io だった）。
+- **`TcpStream`**（libc 直叩き・`Drop` で close）／**`TlsStream`**（rustls unbuffered を `httpmin::Stream`
+  に包む・close_notify のみ `Ok(0)`・他切断は `Io`＝truncation 検出）。
+- **レビュー注意 2 点の反映**（roadmap/02:59-61）:
+  - ① `EncodeError::InsufficientSize`/`EncryptError::InsufficientSize` を `required_size` へ resize して
+    再試行（雛形は固定 16KiB で一律 `Tls` エラー）。`drive` の EncodeTlsData と `write_all` の encrypt 両方。
+  - ② `TlsStream::read` に進捗ゼロ検出（`MAX_EMPTY_DRIVES=64`）——空ペイロードレコード連発で
+    無限ループしないよう上限で `Io`。
+- **無改変**: hal trait・core 群・増分1 のログ機構。`lib.rs` は `mod net; pub use net::AndroidNet;` のみ追加。
+
+### スコープ外（意図的・後続）
+
+- **Cookie/キャッシュ（fetchmin）は使わず httpmin::fetch を直接**呼ぶ（roadmap/02:174-177 通り）。
+  fetchmin 配線は Storage HAL スロット（AndroidStorage）未実装のため後続——roadmap/06 の
+  「hal-android 配線」残。hal-host は `fetchmin::fetch` 経由だが Android は増分2 では素の httpmin。
+- `file://` は非対応（httpmin が `UnsupportedScheme`。about: 系は Net を通らない）。
+
+### ビルド設定の追加（ring クロスビルド）
+
+- `Cargo.toml` に依存追加: `hal`・`httpmin`（path）・`libc`(default-features 無効)・
+  `rustls`0.23(default-features 無効・`["ring","tls12"]`・tls12 は 4.x 実サイト到達で hal-host パリティ)・
+  `webpki-roots`0.26。
+- ルート `.cargo/config.toml` に `[env]` 追加: `CC_armv7_linux_androideabi`（API19 clang）＋
+  `AR_armv7_linux_androideabi`（NDK llvm-ar）——ring の cc-rs が C/asm ビルドに要求
+  （未設定だと `arm-linux-androideabi-clang`/`-ar` を探して失敗・implement/12 の実測どおり）。
+  これもマシン依存絶対パス（env で各自上書き可）。`CC_*`/`AR_*` は android target の cc-rs のみが読むため host 無害。
+
+### 検証記録
+
+1. **ホスト単体 6 件**（`cargo test -p hal-android`・計 12 件緑）: `map_err` 全 6 種・`to_hal_response`
+   （Content-Type 大小無視・欠落時 None）・`to_cstring` 内部 NUL 拒否・**mock connector で httpmin 統合
+   E2E**（CL 明示 200 応答の body/Content-Type/final_url・非 http(s) の UnsupportedScheme）。
+2. **armv7/API19 リリースビルド成功**（ring の C/asm 込み・13.9s）。警告ゼロ。これにより libc
+   `getaddrinfo`/`socket`/`setsockopt`/`__errno`・rustls unbuffered・ring・`c_char` 移植性が
+   **android 向けにコンパイル解決**することを実証（`libc::__errno` が android で有効＝符号/シンボル正）。
+3. **net スタックのリンク到達性を使い捨て probe で先行実証**（コミットせず）: `AndroidNet` を到達可能に
+   した `.so` に `getaddrinfo@LIBC`/`freeaddrinfo`/`socket`/`connect`/`setsockopt`/`recv`/`send`/
+   `__errno@LIBC`/`time@LIBC` が未定義（bionic 解決）で載り、`.so` は 925KB（net-probe の 903KB と
+   整合）。増分3 で JNI が呼び手を配線した時点でリンクすることを de-risk。
+4. **ワークスペース無傷**: `cargo test --workspace` = **229 passed**（増分1 の 223 から net の +6）。
+
+### 残（増分2 の範囲外）
+
+- 実行時の DNS/socket/TLS スモークは実機タスク（getaddrinfo 実測は roadmap/02 の既存残・実機/Wi-Fi 待ち）。
+- 増分3＝JNI 境界（`AndroidNet` を Session に載せて create/navigate から呼ぶ）で net が実リンクする。

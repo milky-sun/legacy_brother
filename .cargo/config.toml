@@ -24,3 +24,12 @@ rustflags = [
     # ログ機構: liblog.so の __android_log_write を DT_NEEDED 明示でリンク（roadmap/02 §ログ機構）
     "-C", "link-arg=-llog",
 ]
+
+# ring の C/asm を armv7/API19 でクロスビルドするための cc-rs 向け env（implement/12・実測）。
+# CC＝NDK r25 の API19 clang（linker と同一）、AR＝NDK の llvm-ar
+# （未設定だと ring の cc-rs が arm-linux-androideabi-clang/-ar を探して失敗する）。
+# これも上記 linker と同じくマシン依存の絶対パス（env 変数で各自上書き可）。
+# [env] は全 cargo 実行に流れるが、CC_*/AR_* は android target の cc-rs のみが読むため host に無害。
+[env]
+CC_armv7_linux_androideabi = "/Users/shu/Library/Android/sdk/ndk/25.2.9519653/toolchains/llvm/prebuilt/darwin-x86_64/bin/armv7a-linux-androideabi19-clang"
+AR_armv7_linux_androideabi = "/Users/shu/Library/Android/sdk/ndk/25.2.9519653/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-ar"

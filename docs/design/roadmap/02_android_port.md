@@ -1,6 +1,6 @@
 # Android 4 移植 [2026-7-17-android-port]
 
-> 状態: 実装中（**増分1＝crate 骨格＋ログ機構 実装/ホスト検証済・2026-07-18**。次=増分2 AndroidNet）· 設計＝確定済 · SoT: このdoc（実装記録は [`implement/18`](../../implement/18_hal_android_plan.md)）
+> 状態: 実装中（**増分1＝ログ機構・増分2＝AndroidNet(hal::Net) 実装/ホスト検証済・2026-07-18**。次=増分3 JNI 境界）· 設計＝確定済 · SoT: このdoc（実装記録は [`implement/18`](../../implement/18_hal_android_plan.md)）
 > **昇格予約**: 設計確定・実装・検証済で [`architecture/02 §Android 実装`](../architecture/02_hal_contract.md) へ吸収し、本 doc を撤去。
 > **確定事項**: 実装層は **Java(Android SDK)+JNI**（C/NDK は却下——[`却下案`](../却下案.md)）。エンジン層・HAL trait は **OS 非依存のまま**載せる（鉄律の検証。唯一の変更＝no_std の log facade 計装で、logger 実体は hal-android 側注入＝一方向依存を保つ）。
 > **対象 OS 下限＝Android 4.4+（API19）に確定**（user ratify 2026-07-17）: NDK r25 の下限が API19 であり、全実測（リンク・シンボル監査・実機）がこの前提。4.0〜4.3 は対象外（ring の getauxval 制約調査も不要になった）。

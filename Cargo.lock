@@ -569,7 +569,12 @@ version = "0.1.0"
 name = "hal-android"
 version = "0.1.0"
 dependencies = [
+ "hal",
+ "httpmin",
+ "libc",
  "log",
+ "rustls",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
