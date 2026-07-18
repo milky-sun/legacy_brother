@@ -4,7 +4,7 @@
 > **必読順**: ルート `CLAUDE.md` → [`design/DEVELOPMENT.md`](../design/DEVELOPMENT.md) → [`architecture/00`](../design/architecture/00_overview.md) → 本 doc。
 > **user 方針（2026-07-18・継続）**: ①実機（テスト・確保）以外は進んで良い ②次セッションも実機は保留のまま設計と実装を続行（ホスト側は完結まで可・Android 側はビルドまで可）③デモ特例＝独立レビュー APPROVE で人間 ratify 不要（[`DEVELOPMENT §5.1`](../design/DEVELOPMENT.md)）。**user 指示「おすすめ順で候補を全部やる」**（推奨順＝b レンダリング→c Android に a-① 畳む→a-② 非同期→d 動画）。
 
-## 1. このセッションの到達点（候補b レンダリング系・2 closure 完了）
+## 1. このセッションの到達点（候補b レンダリング系・3 closure 完了）
 
 いずれも **設計→独立レビュー APPROVE→実装→ホスト検証（単体＋結合＋視覚描画）** まで一気通貫。純計算 core のためホスト検証＝完全検証。**残＝3 つとも architecture 昇格 ratify（人間）のみ**（images と同扱い）。
 
@@ -26,3 +26,21 @@ commit 列: charset=e8b1e39→06f0235・inline=5379b1e→0affdec・handoff=db2c8
 - ホスト決定的テスト（`cargo test --workspace`。cargo は PATH に無い→`export PATH="$HOME/.cargo/bin:$PATH"`）。
 - 視覚検証: `cargo run -p shell-host --example render_fixture -- <URL|file://…> <out.png> [幅] [scale]`（この端末はスクリーン収録権限なし→screencapture 不可。PNG を Read で視認）。file:// で決定的 fixture を描画できる。
 - 独立設計レビューは reviewer サブエージェントに投げ、Blocker/Major/Minor＋CONFIRMED/PLAUSIBLE で回す（§5.4）。CONDITIONAL→回収→Round2 APPROVE で確定。
+
+## 4. 候補c（hal-android 本実装）着手手順 — 次セッションの一発起動用
+
+> **状態**: 設計は [`roadmap/02`](../design/roadmap/02_android_port.md) に完備（JNI 型設計・ログ機構・ライフサイクル・Java シェル・APK 条件まで全て確定済み。読むのはこの 1 本で足りる）。実装層 `crates/hal-android` は**未作成**。ビルドまで解禁・**実機スモークのみ保留**（DNS 実測・4.4 実機確保が残・§roadmap/02「未実測」）。
+> **再利用資産（実機 E2E 済み・ここから移植する）**: `experiments/net-probe-api19/src/lib.rs`（libc socket 直叩き＋rustls unbuffered `tls_stream`＋httpmin 統合の雛形。本実装時のレビュー注意 2 点＝roadmap/02:59-61）／`experiments/engine-so-api19/src/lib.rs`（no_std cdylib で Engine を dlopen 実行する最小形）／各 `experiments/*/.cargo/config.toml`（NDK r25・API19 clang のリンカ設定＝DT_NEEDED 明示/unwind スタブの流儀）。
+> **鉄律の確認点**: core 9 crate・hal trait は**無改変**のまま載せる（唯一の例外＝no_std `log` facade 計装のみ）。hal-android は §DEVELOPMENT §4「unsafe 原則禁止」の明示的例外領域（全 unsafe に `// SAFETY:` 義務）。
+
+推奨する増分の割り方（各増分＝独立レビュー可能な単位・commit を細かく）:
+
+- **増分1: crate 骨格＋ログ機構**。`crates/hal-android` を workspace member 追加（`crate-type=["cdylib"]`・no_std）。`log` facade（default-features 無効）＋`__android_log_write` 直叩きの `log::Log` 実装＋panic handler（FATAL→abort）。`JNI_OnLoad`＝`set_logger`/`set_max_level(Debug)`/`JNI_VERSION_1_6`。この時点の検証＝armv7/API19 ビルド通過（`.so` 生成）＋ホスト側で logger 単体テスト。**ログ機構はデモ特例の必須要件**（roadmap/02:111-127）。
+- **増分2: AndroidNet（hal::Net 実装）**。net-probe-api19 の socket/tls_stream/TimeProvider を hal-android へ移植し、`httpmin::fetch`→`hal::Response` 写像を配線。`FetchError`→`NetError` は機械写像。雛形のレビュー注意 2 点（InsufficientSize 再試行・進捗ゼロ検出＝roadmap/02:59-61）を反映。DNS は `getaddrinfo`（実行実測は実機待ち・シンボル解決は静的担保済み）。検証＝ビルド＋（可能なら）ホスト上での Net trait 準拠テスト。
+- **増分3: JNI 境界（Session ハンドル方式）**。`create/navigate/rerender/frame*/hitLink/currentTitle/currentUrl/destroy`（roadmap/02:141-171 の面をそのまま）。文字列は全て生 UTF-8 `byte[]`・エラーコード表（0/-1〜-11）・direct ByteBuffer memcpy 契約・`cssWidth=round(surfaceWidth/density)`/`scale=density` 換算。スレッド契約＝単一 engine thread 前提で Rust 側は同期プリミティブ無し。検証＝ビルド＋JNI シンボル静的解決の確認（`nm` で `Java_jp_legacybrother_shell_NativeEngine_*`）。
+- **増分4: Java シェル層**。単一 Activity（EditText＋Go＋SurfaceView）・engine 専用 HandlerThread・Application スコープ Session シングルトン・Bitmap(ARGB_8888)＋`copyPixelsFromBuffer`＋`lockCanvas`/`drawBitmap(0,-scrollY)`・GestureDetector（scroll/tap→hitLink）・回転＝`rerender` post・`surfaceDestroyed` の握手ガード。**戻る**＝Java history スタック（off-by-one 注意・roadmap/02:206-211）。APK 条件＝`minSdk 19`/`INTERNET`/`largeHeap`/`abiFilters armeabi-v7a`/v1 署名/`extractNativeLibs=true`。
+- **増分5（候補a-① 畳み込み）: 戻る Document キャッシュ契約差の解消**。roadmap/02:206-211 の「戻る＝再フェッチ」はデモ簡略の意図的逸脱。shell-host は history に Document を保持し再フェッチしない契約——**昇格時にどちらへ寄せるかを決めて畳む**（Document キャッシュを Android にも入れる or backlog 起票で明文化）。ここが候補a-① の解消点。
+
+**保留（実機確保後）**: KYV43(7.1.2) スモーク＋logcat 検証・4.4 実 OS の dlopen 実証＋メモリ観測・DNS 実測（roadmap/02:218-231）。これらはデモ特例の対象外（人間・実機）なので**本セッション群では触らない**。
+
+**起票の型**: 着手時にまず `roadmap/02` を「設2→実装中」へ状態更新し、増分ごとに implement Plan を起こす（charset/table と同じ流儀）。architecture 昇格（[`architecture/02 §Android 実装`](../design/architecture/02_hal_contract.md)）は実機スモーク後——本セッション群では到達しない（＝残タスクとして明示）。

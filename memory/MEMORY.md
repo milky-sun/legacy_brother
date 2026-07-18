@@ -2,7 +2,7 @@
 
 - [デモ段階の ratify 特例](demo-phase-ratify-waiver.md) — レビュー APPROVE＋ログ機構で人間 ratify 不要（正典=DEVELOPMENT §5.1）。対象 OS 下限は Android 4.4+/API19 に user 確定（2026-07-17）
 
-- **セッション再開はまず handoff**: `docs/sessions/2026-07-18_handoff_rendering_charset_inline.md`（最新: **候補b レンダリング系 3 closure 完了**＝文字コード=charsetmin・インラインスタイル=inline-style・テーブル=table-layout をいずれも設計→独立レビュー APPROVE→実装→ホスト検証まで（実3・残=架昇格 ratify）。次=候補c hal-android。前回 handoff=`2026-07-18_handoff_http_state_design.md`（roadmap/06 実2b）。**user 方針=実機以外解禁・実機保留のまま続行・「おすすめ順で候補を全部」**）→ 環境の非自明ポイントは `docs/sessions/2026-07-17_handoff_mvp_completion.md` §3
+- **セッション再開はまず handoff**: `docs/sessions/2026-07-18_handoff_rendering_charset_inline.md`（最新: **候補b レンダリング系 3 closure 完了**＝文字コード=charsetmin・インラインスタイル=inline-style・テーブル=table-layout をいずれも設計→独立レビュー APPROVE→実装→ホスト検証まで（実3・残=架昇格 ratify）。次=候補c hal-android（**着手手順＝同 handoff §4 に増分1〜5 で具体化済み**＝crate骨格+ログ→AndroidNet→JNI境界→Javaシェル→戻るキャッシュ畳み込み。再利用資産=experiments/net-probe-api19・engine-so-api19）。前回 handoff=`2026-07-18_handoff_http_state_design.md`（roadmap/06 実2b）。**user 方針=実機以外解禁・実機保留のまま続行・「おすすめ順で候補を全部」**）→ 環境の非自明ポイントは `docs/sessions/2026-07-17_handoff_mvp_completion.md` §3
 
 - 開発・文書ルールの正典: `docs/design/DEVELOPMENT.md`（鉄律=移植性最上位・レビュー規約・進め方）
 - 設計の入口: `docs/design/architecture/00_overview.md`（**実3＝MVP 完成・検証済 2026-07-17**）
