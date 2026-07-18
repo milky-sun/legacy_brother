@@ -72,7 +72,9 @@ flowchart LR
 
 🔗依存: hal-boundary（Net/FontProvider を借りる）; url-resolution（基底 URL の解決）
 
-二段の契約（**取得と再レイアウトを分離**し、ウィンドウリサイズ・戻る/進むで再フェッチしない）:
+二段の契約（**取得と再レイアウトを分離**し、ウィンドウリサイズ・**Document を保持するシェルでは**戻る/進むで
+再フェッチしない。※戻る時に Document を保持するかは shell の選択——shell-host は保持し再フェッチしない、
+hal-android はメモリ制約で保持せず再フェッチする＝[`roadmap/02`](../roadmap/02_android_port.md) の意図的差）:
 
 - **`load(url, hal) -> Result<Document>`**: フェッチ（外部 CSS 含む）＋パース。**Document** は最終 URL（リダイレクト後＝相対解決の基底）・タイトル（`<title>`、無ければ URL）・DOM・スタイル入力を保持する。
 - **`render(document, CSS 幅, 表示スケール) -> Frame`**: レイアウト＋描画。**レイアウトは CSS px・ラスタライズは物理 px**（display list を scale 倍——HiDPI で文字がシャープなまま実寸になる。2026-07-17 検証 FB で追加）。**Frame** ＝ RGBA バッファ（物理幅×描画高さ）・描画高さ・リンク領域リスト（矩形と遷移先絶対 URL の組。**座標は物理 px のページ座標**——shell がスクロールオフセットを加味してヒットテストする）・truncated フラグ（高さ上限で切り詰めたか）。

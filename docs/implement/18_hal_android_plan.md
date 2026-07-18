@@ -274,7 +274,7 @@ workspace 238 passed。
 - **`BrowserApp`**（Application）: engine thread・Session・**戻るスタック**を Application スコープで保持
   （回転で破棄されない）。`/system/fonts/` の CJK フォント候補を探索して `createSession` に一度渡す。
   戻る＝「新規ナビゲーション直前に現在 URL を push、BACK は pop へ push しない navigate」（off-by-one 回避・
-  roadmap/02:206-211。**戻る＝再フェッチはデモ簡略の意図的逸脱＝増分5 で畳む**）。
+  roadmap/02:206-211。**戻る＝再フェッチは Android の確定契約**——増分5 で「決定＋backlog」により畳み済み・根拠は §増分5）。
 - **`BrowserActivity`**: 単一 Activity・プログラム的 UI（EditText＋Go＋SurfaceView・res 無し）。
   GestureDetector（onScroll→`scrollBy`・onSingleTapUp→`hitLink`）。SurfaceHolder.Callback で
   surfaceChanged 時 `cssWidth=round(width/density)`・`scale=density`（roadmap/02:152）→ 初回 navigate/
@@ -363,6 +363,25 @@ roadmap/02 の設計が許容した二択（「Android にも Document キャッ
 - `roadmap/02` §Java shell 層 戻る節を「確定契約＋メモリ根拠＋fetchmin で緩和＋境界付きキャッシュは backlog」に更新。
 - `roadmap/04_backlog.md` に「戻るの境界付き Document キャッシュ（Android）」を起票（昇格先＝architecture/02 §Android 実装）。
 - architecture 昇格時に architecture/02 へ「意図的差」として記録する（実機後・本セッション範囲外）。
+  併せて architecture/01 の「戻る/進むで再フェッチしない」を「Document を保持するシェルでは」へスコープ限定済み。
+
+### 独立レビュー（reviewer サブエージェント・APPROVE→回収）
+
+決定コミット 4a81e48 を独立レビュー。**決定の芯（メモリ予算差ゆえ shell 層のみで意図的分岐・engine=core は
+不分岐）は鉄律と整合＝APPROVE**（Blocker 0・Major 2・Minor 4＝いずれも根拠精度/文書 drift の指摘で決定は覆さず）。
+全件回収:
+
+- **【Major①・PLAUSIBLE】メモリ根拠が baseline を引いていた** → Bitmap 23〜34MiB は「常に 1 枚ぶん・back 深さ
+  非依存の baseline（ヘッドルームの狭さ）」と役割を明記し、back で線形増加するのは Document の DOM+sheets+
+  **デコード済み画像（RgbaImage）**であることを追記。
+- **【Major②・CONFIRMED】fetchmin 緩和がキャッシュ不可ページで効かない点が未記載** → `no-store`/`Vary:Cookie`/
+  POST/redirect は fetchmin 配線後も back でフルネットワーク再フェッチが残る（モダンサイトは no-store 常用）ことを追記。
+- **【Minor①・CONFIRMED】implement/18 内 drift** → 増分4 残節の「増分5 で畳む（＝解消）」を「確定契約・畳み済み」へ更新。
+- **【Minor②】fetchmin はネットワークのみ縮める** → 再パース/再レイアウト/再デコードの CPU コストは残ることを明記。
+- **【Minor③】状態行の先走り/スコープ混入** → roadmap/02 状態行を「増分1〜4=実装/検証/レビュー・増分5=決定/文書
+  （レビュー別途）」に精密化し `.so`(1.27MB)と APK(1.3MB)を区別。
+- **【Minor④】architecture/01 の near-universal 記述** → 「Document を保持するシェルでは再フェッチしない」へスコープ限定。
+- 補足（POST back 意味論差）→ backlog 行に「POST 対応時の再訪意味論差（desktop=結果再表示／Android=GET 再フェッチ）」を追記。
 
 ## まとめ（増分1〜5・hal-android のセッション到達点）
 

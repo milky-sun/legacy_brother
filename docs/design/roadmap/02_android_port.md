@@ -1,6 +1,6 @@
 # Android 4 移植 [2026-7-17-android-port]
 
-> 状態: 実装中（**増分1〜5 実装/検証/レビュー回収済・2026-07-18**＝ログ機構・AndroidNet・JNI 境界(NativeEngine 11)・Java シェル層＋署名済み APK ビルド・戻るキャッシュ契約差の畳み込み。**インストール可能 APK=1.3MB（完全なエンジン+net 同梱）が armv7/API19 で組み上がる**まで到達。残=実機スモーク（人間）＋fetchmin の hal-android 配線（[`06`](06_http_state.md) 残）＋architecture 昇格 ratify）· 設計＝確定済 · SoT: このdoc（実装記録は [`implement/18`](../../implement/18_hal_android_plan.md)）
+> 状態: 実装中（2026-07-18）· **増分1〜4＝実装/検証/独立レビュー回収済**（ログ機構・AndroidNet・JNI 境界(NativeEngine 11)・Java シェル層＋署名済み APK ビルド）· **増分5＝決定/文書（独立レビュー APPROVE→回収済）**（戻る＝再フェッチを確定契約に）。**インストール可能な署名済み APK（1.3MB・完全なエンジン+net 同梱）が armv7/API19 で組み上がる**まで到達（native `.so` は 1.27MB）。残=実機スモーク（人間）＋fetchmin の hal-android 配線（[`06`](06_http_state.md) 残）＋architecture 昇格 ratify · 設計＝確定済 · SoT: このdoc（実装記録は [`implement/18`](../../implement/18_hal_android_plan.md)）
 > **昇格予約**: 設計確定・実装・検証済で [`architecture/02 §Android 実装`](../architecture/02_hal_contract.md) へ吸収し、本 doc を撤去。
 > **確定事項**: 実装層は **Java(Android SDK)+JNI**（C/NDK は却下——[`却下案`](../却下案.md)）。エンジン層・HAL trait は **OS 非依存のまま**載せる（鉄律の検証。唯一の変更＝no_std の log facade 計装で、logger 実体は hal-android 側注入＝一方向依存を保つ）。
 > **対象 OS 下限＝Android 4.4+（API19）に確定**（user ratify 2026-07-17）: NDK r25 の下限が API19 であり、全実測（リンク・シンボル監査・実機）がこの前提。4.0〜4.3 は対象外（ring の getauxval 制約調査も不要になった）。
@@ -209,14 +209,25 @@ Content-Encoding ＝ いずれも `Io`（redirect 上限超過を `Io` にする
   自ページになり戻るが再読込に化ける——off-by-one 注意）。戻り先の再フェッチが失敗した場合は
   エラーページ表示のみでスタックはそれ以上触らない。
   **戻る＝再フェッチは Android の確定契約**（候補a-① を畳んだ決定・2026-07-18）。shell-host は履歴に
-  全 Document（DOM+sheets+images）を保持し再フェッチしないが、これは **desktop の潤沢な RAM を前提**とする。
-  レガシー Android 4.x はフルページ Bitmap だけで Java heap 23〜34MiB（§ライフサイクルのメモリ試算・
-  `largeHeap` 必須）を消費し、back スタック全体の Document を抱えると OOM に至る——**対象デバイスの
-  メモリ制約ゆえ、両シェルは意図的に分岐する**（鉄律に反しない＝OS 依存の shell 層の正当な差）。
-  再フェッチのコストは **fetchmin（HTTP キャッシュ層）の hal-android 配線**（[`roadmap/06`](06_http_state.md) 残）で
-  キャッシュヒット化して縮む——Document を RAM に抱えずに back を軽くする正筋。境界付き Document キャッシュ
-  （last-N／メモリ上限付き）は、HTTP キャッシュ後もなお遅い場合の **backlog**（[`04`](04_backlog.md) 起票済み）。
-  この分岐は architecture 昇格時に [`architecture/02`](../architecture/02_hal_contract.md) へ「意図的差」として記録する。
+  全 Document を保持し再フェッチしないが、これは **desktop の潤沢な RAM を前提**とする。
+  メモリの内訳を分けて見る: フルページ Bitmap/Frame は 23〜34MiB（§ライフサイクルのメモリ試算・`largeHeap`
+  必須）だが、これは **常に 1 枚ぶん（現在表示中・両シェル共通・back 深さに依存しない baseline）＝ヘッドルームの
+  狭さ**を示す量。back 保持で**線形に増える**のは各履歴 Entry の `Document`＝DOM＋sheets＋**デコード済み画像
+  （`Vec<imagedec::RgbaImage>`・生 RGBA）**で、画像の多いページを何枚も抱えると狭いヘッドルームを食い潰し OOM に
+  至る。——**対象デバイスのメモリ制約ゆえ、両シェルは意図的に分岐する**（鉄律に反しない＝OS 依存の shell 層の
+  正当な差。engine=core は Document を生む純計算で保持戦略を持たず、分岐は shell 層のみ）。
+  再フェッチの**ネットワーク**コストは **fetchmin（HTTP キャッシュ層）の hal-android 配線**
+  （[`roadmap/06`](06_http_state.md) 残）でキャッシュヒット化して縮む（Document を RAM に抱えずに back を軽くする正筋）。
+  **ただし** `no-store`・`Vary: Cookie` 等・（将来の）POST 結果・redirect を経た応答は fetchmin が原理的に
+  キャッシュしない（[`roadmap/06 §7`](06_http_state.md)）ため、配線後も back でフルネットワーク再フェッチが残る
+  ——モダンサイトは no-store/private を常用するのでこの層は無視できない。また fetchmin が縮めるのは**ネットワークのみ**で、
+  back のたびの再パース→再レイアウト→**画像再デコード**の CPU コスト（レガシー機は CPU も遅い）は残る。
+  内容鮮度の意味論差も生じる: desktop は**スナップショット再表示**・Android は**ライブ再取得**。
+  境界付き Document キャッシュ（last-N／メモリ上限付き）は、これら（キャッシュ不可クラス・CPU コスト）が
+  なお重い場合の **backlog**（[`04`](04_backlog.md) 起票済み・主対象はこの層）。
+  この分岐は architecture 昇格時に [`architecture/02`](../architecture/02_hal_contract.md) へ「意図的差」として記録する
+  （併せて [`architecture/01`](../architecture/01_engine_pipeline.md) の「戻る/進むで再フェッチしない」を
+  「Document を保持するシェルでは」へスコープ限定する）。
 - デモ範囲外（明示）: ブックマーク・履歴の永続化（Storage 配線ごと後続）・タブ・ズーム。
 - APK: `minSdkVersion 19`・`INTERNET` permission・`android:largeHeap="true"`・`abiFilters armeabi-v7a`。
   `.so` は cargo ビルド→ `jniLibs/` 配置（Gradle は現行版で可）。**4.4 で動く条件を明示宣言**:
