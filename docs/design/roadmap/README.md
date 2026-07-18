@@ -13,5 +13,6 @@
 | [07_charset.md](07_charset.md) | 実3 | 文字コード対応（Shift_JIS/EUC-JP デコード＋charset 検出。charsetmin 実装・ホスト検証済。残=架昇格 ratify） |
 | [08_inline_style.md](08_inline_style.md) | 実3 | インラインスタイル（`style` 属性を origin=2 でカスケード注入。実装・ホスト検証済。残=架昇格 ratify） |
 | [09_table_layout.md](09_table_layout.md) | 実3 | テーブルレイアウト（`<table>` 格子配置・fixed 風列幅・colspan・セル箱。実装・ホスト検証済。残=架昇格 ratify） |
+| [10_async_fetch.md](10_async_fetch.md) | 設2 | 取得の非同期化（shell-host を worker スレッド化。engine/Net 無改変・Android と同型モデル） |
 
 > 2026-07-17: MVP（旧 01_mvp.md）は完成・検証済で撤去。検証記録は [`implement/09`](../../implement/09_mvp_verification.md)、契約は architecture/00〜02（実3）。
