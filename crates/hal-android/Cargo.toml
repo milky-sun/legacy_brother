@@ -1,0 +1,22 @@
+[package]
+name = "hal-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Android(API19+) 向け JNI cdylib。no_std core 群＋httpmin＋rustls＋ring を同梱し
+# Engine を保持する OS adapter（roadmap/02）。DEVELOPMENT §4「unsafe 原則禁止」の
+# 明示的例外領域（JNI・libc・liblog 直叩き。全 unsafe に // SAFETY: を義務付ける）。
+#
+# 増分1（本コミット）＝crate 骨格＋ログ機構のみ。Net/JNI 境界/シェルは後続増分。
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# facade は vetted 標準の log（no_std・default-features 無効）。logger 実体は
+# 本 crate の __android_log_write 直叩き実装が JNI_OnLoad で注入する（一方向依存）。
+log = { version = "0.4", default-features = false }
+
+# NOTE: panic=abort は workspace member では [profile.*] に書けない（ルートで一括になり host を巻き込む）。
+# android target 限定で必要なため .cargo/config.toml の rustflags(-C panic=abort) に寄せている
+# （no_std cdylib は unwind を持ち込めない＝experiments 実測の流儀）。

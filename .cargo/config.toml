@@ -1,0 +1,21 @@
+# Android(API19/armv7) 向けリンク設定。hal-android を workspace member として
+# `cargo build -p hal-android --target armv7-linux-androideabi` でビルドするための設定。
+#
+# 注意: rustflags は [build] でなく [target.*] にスコープする。experiments/*/.cargo/config.toml は
+# standalone crate（android 専用ビルド）なので [build] で一律指定していたが、workspace では
+# ホスト（cargo test --workspace 等）ビルドまで壊してしまうため、android target 限定にする。
+#
+# リンカ流儀の根拠は implement/10（DT_NEEDED 明示・NDK r25 の API19 clang wrapper）。
+[target.armv7-linux-androideabi]
+linker = "/Users/shu/Library/Android/sdk/ndk/25.2.9519653/toolchains/llvm/prebuilt/darwin-x86_64/bin/armv7a-linux-androideabi19-clang"
+rustflags = [
+    # no_std cdylib は unwind を持ち込めない。workspace member は [profile.*] を持てないため
+    # panic=abort を target 限定でここに置く（host ビルドは影響を受けない）。
+    "-C", "panic=abort",
+    # DT_NEEDED の明示（Android 7+ の namespace 制約で必須・implement/10 教訓①）
+    "-C", "link-arg=-Wl,--no-as-needed",
+    "-C", "link-arg=-lc",
+    "-C", "link-arg=-ldl",
+    # ログ機構: liblog.so の __android_log_write を DT_NEEDED 明示でリンク（roadmap/02 §ログ機構）
+    "-C", "link-arg=-llog",
+]

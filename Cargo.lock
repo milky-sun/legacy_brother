@@ -566,6 +566,13 @@ name = "hal"
 version = "0.1.0"
 
 [[package]]
+name = "hal-android"
+version = "0.1.0"
+dependencies = [
+ "log",
+]
+
+[[package]]
 name = "hal-host"
 version = "0.1.0"
 dependencies = [

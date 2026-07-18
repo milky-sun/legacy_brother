@@ -13,6 +13,7 @@ members = [
     "crates/fetchmin",
     "crates/charsetmin",
     "crates/hal",
+    "crates/hal-android",
     "crates/engine",
     "crates/hal-host",
     "crates/shell-host",
