@@ -1,6 +1,7 @@
 # 取得の非同期化 — shell-host の worker スレッド化 [2026-7-18-async-fetch]
 
-> 状態: 設2 設計議論中 · 最終更新: 2026-07-18 · SoT: このdoc
+> 状態: 実2b 実装済・検証要 · 最終更新: 2026-07-18 · SoT: このdoc
+> 実装＝`crates/shell-host/src/main.rs`（worker/UI 分割・Request/UserEvent・mpsc+EventLoopProxy）。`cargo test -p shell-host`=8 passed・`--workspace` 非回帰・build/clippy 通過・起動スモーク 5s 非 panic。engine/hal/hal-host 無改変。**残＝実装の独立コードレビュー（未実施・要）・手動視覚確認（人間・要ディスプレイ：遅延 fetch 中の echo/scroll/再 navigate 非停止）・architecture 昇格 ratify**。
 > **核心**: shell-host は現在 winit の単一 UI スレッドで同期 `engine.load`（各リソース timeout 15s・直列）を呼ぶため、遅いサーバで UI が固まる。これを **hal-android と同型の「worker スレッド＋同期 load/render＋結果を UI へ通知」モデル**で解消する。**engine API（同期二段 load/render）も `hal::Net`（同期 fetch）も無改変**——変更は shell 層に閉じる（鉄律に整合）。
 > 昇格先予約: [`architecture/01 §8 engine API`](../architecture/01_engine_pipeline.md) に「UI を塞がない責務は shell 層（別スレッド駆動）」を 1 行追記＋**shell 層スレッド契約（host/android 共通モデル）** を [`architecture/02`](../architecture/02_hal_contract.md) の shell 契約節へ。関連 backlog（[`04`](04_backlog.md)）＝「取得の非同期化」（本 doc で消化）・「fetch の全体デッドライン」（キャンセル＝本 doc の割り切りの解消先）・「HostStorage の atomic 書き込み」（本 doc §7 で起票）。
 > 前提: [`architecture/00 §三層`](../architecture/00_overview.md)・[`01 §8`](../architecture/01_engine_pipeline.md)・[`roadmap/02 §スレッド契約`](02_android_port.md)（Android の既存モデル＝本設計の下敷き）。
