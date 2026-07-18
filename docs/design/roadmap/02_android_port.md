@@ -1,6 +1,6 @@
 # Android 4 移植 [2026-7-17-android-port]
 
-> 状態: 実装中（**増分1〜4 実装/検証済・2026-07-18**＝ログ機構・AndroidNet・JNI 境界(NativeEngine 11)・**Java シェル層＋署名済み APK ビルド**。エンジン+net 同梱 .so=1.27MB＋Java シェルで**インストール可能 APK が組み上がる**まで到達。残=増分5(戻るキャッシュ)＋実機スモーク)· 設計＝確定済 · SoT: このdoc（実装記録は [`implement/18`](../../implement/18_hal_android_plan.md)）
+> 状態: 実装中（**増分1〜5 実装/検証/レビュー回収済・2026-07-18**＝ログ機構・AndroidNet・JNI 境界(NativeEngine 11)・Java シェル層＋署名済み APK ビルド・戻るキャッシュ契約差の畳み込み。**インストール可能 APK=1.3MB（完全なエンジン+net 同梱）が armv7/API19 で組み上がる**まで到達。残=実機スモーク（人間）＋fetchmin の hal-android 配線（[`06`](06_http_state.md) 残）＋architecture 昇格 ratify）· 設計＝確定済 · SoT: このdoc（実装記録は [`implement/18`](../../implement/18_hal_android_plan.md)）
 > **昇格予約**: 設計確定・実装・検証済で [`architecture/02 §Android 実装`](../architecture/02_hal_contract.md) へ吸収し、本 doc を撤去。
 > **確定事項**: 実装層は **Java(Android SDK)+JNI**（C/NDK は却下——[`却下案`](../却下案.md)）。エンジン層・HAL trait は **OS 非依存のまま**載せる（鉄律の検証。唯一の変更＝no_std の log facade 計装で、logger 実体は hal-android 側注入＝一方向依存を保つ）。
 > **対象 OS 下限＝Android 4.4+（API19）に確定**（user ratify 2026-07-17）: NDK r25 の下限が API19 であり、全実測（リンク・シンボル監査・実機）がこの前提。4.0〜4.3 は対象外（ring の getauxval 制約調査も不要になった）。
@@ -208,8 +208,15 @@ Content-Encoding ＝ いずれも `Io`（redirect 上限超過を `Io` にする
   BACK は pop した URL へ **push しない navigate** で移動（「成功時に現在 URL を push」だと top が
   自ページになり戻るが再読込に化ける——off-by-one 注意）。戻り先の再フェッチが失敗した場合は
   エラーページ表示のみでスタックはそれ以上触らない。
-  **戻る＝再フェッチはデモ簡略の意図的逸脱**（shell-host は履歴に Document を保持し再フェッチしない契約——
-  Document キャッシュは昇格時に解消 or backlog）。
+  **戻る＝再フェッチは Android の確定契約**（候補a-① を畳んだ決定・2026-07-18）。shell-host は履歴に
+  全 Document（DOM+sheets+images）を保持し再フェッチしないが、これは **desktop の潤沢な RAM を前提**とする。
+  レガシー Android 4.x はフルページ Bitmap だけで Java heap 23〜34MiB（§ライフサイクルのメモリ試算・
+  `largeHeap` 必須）を消費し、back スタック全体の Document を抱えると OOM に至る——**対象デバイスの
+  メモリ制約ゆえ、両シェルは意図的に分岐する**（鉄律に反しない＝OS 依存の shell 層の正当な差）。
+  再フェッチのコストは **fetchmin（HTTP キャッシュ層）の hal-android 配線**（[`roadmap/06`](06_http_state.md) 残）で
+  キャッシュヒット化して縮む——Document を RAM に抱えずに back を軽くする正筋。境界付き Document キャッシュ
+  （last-N／メモリ上限付き）は、HTTP キャッシュ後もなお遅い場合の **backlog**（[`04`](04_backlog.md) 起票済み）。
+  この分岐は architecture 昇格時に [`architecture/02`](../architecture/02_hal_contract.md) へ「意図的差」として記録する。
 - デモ範囲外（明示）: ブックマーク・履歴の永続化（Storage 配線ごと後続）・タブ・ズーム。
 - APK: `minSdkVersion 19`・`INTERNET` permission・`android:largeHeap="true"`・`abiFilters armeabi-v7a`。
   `.so` は cargo ビルド→ `jniLibs/` 配置（Gradle は現行版で可）。**4.4 で動く条件を明示宣言**:

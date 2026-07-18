@@ -335,4 +335,39 @@ APK ビルド手順**はいずれも CONFIRMED 健全。Major 1・Minor 6 を全
 
 - **実機での install/起動/描画・logcat・回転・戻る・リンクタップの動作確認**は人間・実機タスク
   （KYV43/4.4・roadmap/02 §検証計画）。本セッションは APK が組み上がるまで。
-- 増分5＝戻る Document キャッシュ契約差の畳み込み（現状は「戻る＝再フェッチ」＝意図的逸脱）。
+
+## 増分5 — 戻る Document キャッシュ契約差の畳み込み（候補a-①）（2026-07-18・決定/文書）
+
+### 決定
+
+戻る時の Document 保持に関する **shell-host と hal-android の契約差を、根拠付きの明示的決定で畳んだ**
+（コード変更なし・設計判断＋文書更新の増分）。
+
+- **shell-host**: history に全 Document（DOM+sheets+images）を保持し、back/forward は再フェッチせず
+  キャッシュ Document を再 render（`crates/shell-host/src/main.rs` の `Vec<Entry{doc}>`）。desktop の
+  潤沢な RAM が前提。
+- **hal-android（確定）**: **戻る＝再フェッチ**（Java 側 back スタックは URL のみ保持）。理由＝レガシー
+  Android 4.x はフルページ Bitmap だけで Java heap 23〜34MiB（roadmap/02 §ライフサイクル試算・`largeHeap`
+  必須）を消費し、back スタック全体の Document を RAM に抱えると OOM に至る。**対象デバイスのメモリ制約
+  ゆえ両シェルは意図的に分岐する**（OS 依存の shell 層の正当な差＝鉄律に反しない）。
+
+### 畳み方（「同一化」ではなく「決定＋backlog」）
+
+roadmap/02 の設計が許容した二択（「Android にも Document キャッシュを入れる」or「backlog 起票で明文化」）の
+うち**後者を選択**。根拠: ①メモリ制約 ②再フェッチのコストは fetchmin（HTTP キャッシュ層）の hal-android
+配線（roadmap/06 残）で**キャッシュヒット化**して縮む＝Document を RAM に抱えずに back を軽くする正筋。
+境界付き Document キャッシュ（last-N／メモリ上限付き）は HTTP キャッシュ後もなお遅い場合の backlog。
+
+### 反映
+
+- `roadmap/02` §Java shell 層 戻る節を「確定契約＋メモリ根拠＋fetchmin で緩和＋境界付きキャッシュは backlog」に更新。
+- `roadmap/04_backlog.md` に「戻るの境界付き Document キャッシュ（Android）」を起票（昇格先＝architecture/02 §Android 実装）。
+- architecture 昇格時に architecture/02 へ「意図的差」として記録する（実機後・本セッション範囲外）。
+
+## まとめ（増分1〜5・hal-android のセッション到達点）
+
+crate 骨格＋ログ機構（1）→ AndroidNet(hal::Net)（2）→ JNI 境界 NativeEngine 11 メソッド（3）→
+Java シェル層＋署名済み APK ビルド（4）→ 戻るキャッシュ契約差の畳み込み（5）。**インストール可能な APK
+（1.3MB・完全なエンジン＋net 同梱）が armv7/API19 で組み上がるまで到達**。各増分は独立レビュー→回収済み。
+core 9 crate・hal trait は無改変（唯一の計装＝no_std log facade）＝**移植性の鉄律を実証**。
+残＝**実機スモーク**（人間・実機）＋ fetchmin の hal-android 配線（roadmap/06 残）＋ architecture 昇格 ratify。
