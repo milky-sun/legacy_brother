@@ -59,7 +59,8 @@ impl Default for AndroidNet {
 
 impl Net for AndroidNet {
     fn fetch(&self, url: &str) -> Result<Response, NetError> {
-        log::debug!("AndroidNet::fetch url={}", url);
+        // URL のクエリ以降は logcat に載せない（token 等の機微情報漏れ防止・レビュー Minor）。
+        log::debug!("AndroidNet::fetch url={}", redact_query(url));
         let mut connector = AndroidConnector {
             tls_config: self.tls_config.clone(),
         };
@@ -67,7 +68,7 @@ impl Net for AndroidNet {
         match &r {
             Ok(resp) => log::debug!(
                 "AndroidNet::fetch ok final_url={} body_len={}",
-                resp.final_url,
+                redact_query(&resp.final_url),
                 resp.body.len()
             ),
             Err(e) => log::warn!("AndroidNet::fetch error={:?}", e),
@@ -91,6 +92,12 @@ fn to_hal_response(res: FetchResponse) -> Response {
         final_url: res.final_url,
         content_type,
     }
+}
+
+/// ログ用に URL のクエリ・フラグメント以降を落とす（token 等の logcat 漏れ防止）。
+fn redact_query(url: &str) -> &str {
+    let end = url.find(['?', '#']).unwrap_or(url.len());
+    &url[..end]
 }
 
 /// `FetchError` → `NetError` の機械写像（roadmap/02 §エラー写像・hal-host と同一）。
@@ -178,10 +185,19 @@ fn os_errno() -> i32 {
     // SAFETY: __error() は Darwin の有効な errno ポインタを返す。
     unsafe { *libc::__error() }
 }
-#[cfg(all(target_os = "linux"))]
+#[cfg(target_os = "linux")]
 fn os_errno() -> i32 {
     // SAFETY: __errno_location() は glibc/musl の有効な errno ポインタを返す。
     unsafe { *libc::__errno_location() }
+}
+#[cfg(not(any(
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "linux"
+)))]
+fn os_errno() -> i32 {
+    compile_error!("os_errno: 未対応ターゲット（android/darwin/linux のみ）");
 }
 
 /// recv/send が返した非正値を StreamError へ写像する。SO_*TIMEO 起因（EAGAIN/EWOULDBLOCK）は
@@ -242,22 +258,90 @@ fn resolve_and_connect(host: &str, port: u16) -> Result<i32, StreamError> {
     Err(last_err)
 }
 
-/// 1 つの addrinfo に socket を作りタイムアウトを設定して connect する。
+/// 1 つの addrinfo に socket を作り、15s デッドラインで connect し、成否で recv/send タイムアウトを設定。
 fn try_connect(node: &libc::addrinfo) -> Result<i32, StreamError> {
     // SAFETY: node のフィールドは getaddrinfo が設定した有効な値。
     let fd = unsafe { libc::socket(node.ai_family, node.ai_socktype, node.ai_protocol) };
     if fd < 0 {
         return Err(StreamError::Connect);
     }
-    set_socket_timeouts(fd);
-    // SAFETY: fd は生成済み socket、ai_addr/ai_addrlen は getaddrinfo が設定した対の値。
-    let rc = unsafe { libc::connect(fd, node.ai_addr, node.ai_addrlen) };
-    if rc != 0 {
-        // SAFETY: fd は close 前の有効な socket。
-        unsafe { libc::close(fd) };
+    match connect_with_timeout(fd, node.ai_addr, node.ai_addrlen) {
+        Ok(()) => {
+            set_socket_timeouts(fd);
+            Ok(fd)
+        }
+        Err(e) => {
+            // SAFETY: fd は close 前の有効な socket。
+            unsafe { libc::close(fd) };
+            Err(e)
+        }
+    }
+}
+
+/// connect を 15s デッドラインで縛る（`SO_*TIMEO` は recv/send のみで connect を縛らないため
+/// hal-host の `connect_timeout` と非パリティになる——レビュー Major 回収）。
+/// non-blocking connect → `EINPROGRESS` → `poll(POLLOUT, 15s)` → `SO_ERROR` 確認 → blocking へ戻す。
+/// 期限超過は `Timeout`、拒否・エラーは `Connect`（分類も hal-host と揃える）。
+fn connect_with_timeout(
+    fd: i32,
+    addr: *const libc::sockaddr,
+    addrlen: libc::socklen_t,
+) -> Result<(), StreamError> {
+    // SAFETY: fd は有効な socket。F_GETFL/F_SETFL はフラグの取得・設定のみ。
+    let orig_flags = unsafe { libc::fcntl(fd, libc::F_GETFL, 0) };
+    if orig_flags < 0 {
         return Err(StreamError::Connect);
     }
-    Ok(fd)
+    // SAFETY: 同上。O_NONBLOCK を立てる。
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, orig_flags | libc::O_NONBLOCK) } < 0 {
+        return Err(StreamError::Connect);
+    }
+
+    // SAFETY: fd は socket、addr/addrlen は getaddrinfo が設定した対の値。
+    let rc = unsafe { libc::connect(fd, addr, addrlen) };
+    if rc != 0 {
+        // 非ブロッキング connect は通常 EINPROGRESS。それ以外（ECONNREFUSED 等）は即失敗。
+        if os_errno() != libc::EINPROGRESS {
+            return Err(StreamError::Connect);
+        }
+        // POLLOUT を 15s 待つ。
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        // SAFETY: pfd は 1 要素の有効な pollfd 配列。poll は revents を書き込むのみ。
+        let prc = unsafe { libc::poll(&mut pfd, 1, (SOCK_TIMEOUT_SECS * 1000) as libc::c_int) };
+        if prc == 0 {
+            return Err(StreamError::Timeout); // 期限超過（到達不能ホスト）
+        }
+        if prc < 0 {
+            return Err(StreamError::Connect);
+        }
+        // SO_ERROR で接続結果を確認（POLLERR/POLLHUP でもここで拾える）。
+        let mut soerr: libc::c_int = 0;
+        let mut len = core::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: fd は socket、&mut soerr は c_int・len はそのサイズ。getsockopt は書き込むのみ。
+        let grc = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_ERROR,
+                &mut soerr as *mut libc::c_int as *mut c_void,
+                &mut len,
+            )
+        };
+        if grc != 0 || soerr != 0 {
+            return Err(StreamError::Connect);
+        }
+    }
+
+    // blocking へ戻す（元フラグ復元＝O_NONBLOCK を落とす）。以降は SO_*TIMEO が効く。
+    // SAFETY: fd は有効な socket。F_SETFL はフラグ設定のみ。
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, orig_flags) } < 0 {
+        return Err(StreamError::Connect);
+    }
+    Ok(())
 }
 
 /// SO_RCVTIMEO / SO_SNDTIMEO を 15s に設定する（失敗は握り潰す＝タイムアウト無しで続行）。
@@ -330,8 +414,12 @@ impl Stream for TcpStream {
             let n = unsafe {
                 libc::send(self.fd, data.as_ptr() as *const c_void, data.len(), 0)
             };
-            if n <= 0 {
+            if n < 0 {
                 return Err(classify_socket_error());
+            }
+            if n == 0 {
+                // send==0 は errno を更新しないため classify で誤判定し得る→無条件 Io（レビュー Minor）。
+                return Err(StreamError::Io);
             }
             data = &data[n as usize..];
         }
@@ -374,6 +462,8 @@ impl TlsStream {
     /// unbuffered 状態機械を進める。until_writable=true はハンドシェイク完了（WriteTraffic 到達）まで、
     /// false は平文が取れる or EOF まで。
     fn drive(&mut self, until_writable: bool) -> Result<(), StreamError> {
+        // outgoing はループ外で 1 本確保して再利用する（Encode ごとの再確保を避ける・レビュー Minor）。
+        let mut outgoing = vec![0u8; TLS_BUF_INIT];
         loop {
             let UnbufferedStatus { discard, state } =
                 self.conn.process_tls_records(&mut self.incoming);
@@ -382,12 +472,13 @@ impl TlsStream {
             match state {
                 ConnectionState::EncodeTlsData(mut e) => {
                     // レビュー注意①: InsufficientSize はバッファ拡張で再試行。
-                    let mut outgoing = vec![0u8; TLS_BUF_INIT];
                     let n = loop {
                         match e.encode(&mut outgoing) {
                             Ok(n) => break n,
                             Err(EncodeError::InsufficientSize(is)) => {
-                                outgoing.resize(is.required_size, 0);
+                                if outgoing.len() < is.required_size {
+                                    outgoing.resize(is.required_size, 0);
+                                }
                             }
                             Err(_) => return Err(StreamError::Tls),
                         }
@@ -550,6 +641,40 @@ mod tests {
     fn to_cstring_rejects_interior_nul() {
         assert_eq!(to_cstring("ok"), Some(b"ok\0".to_vec()));
         assert_eq!(to_cstring("a\0b"), None);
+    }
+
+    #[test]
+    fn redact_query_strips_query_and_fragment() {
+        assert_eq!(redact_query("https://ex.com/p"), "https://ex.com/p");
+        assert_eq!(redact_query("https://ex.com/p?token=secret"), "https://ex.com/p");
+        assert_eq!(redact_query("https://ex.com/p#frag"), "https://ex.com/p");
+        assert_eq!(redact_query("https://ex.com/p?a=1#f"), "https://ex.com/p");
+    }
+
+    // ---- 実 socket 経路（DNS 数値解決＋non-blocking connect＋poll）をホストで決定的に検証 ----
+
+    #[test]
+    fn resolve_and_connect_localhost_succeeds() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // getaddrinfo("127.0.0.1") は数値解決（DNS 不要）→ connect_with_timeout 成功経路。
+        let fd = resolve_and_connect("127.0.0.1", port).expect("listener へ接続成功");
+        assert!(fd >= 0);
+        // SAFETY: fd は resolve_and_connect が返した有効な socket。
+        unsafe { libc::close(fd) };
+    }
+
+    #[test]
+    fn resolve_and_connect_refused_port_is_error() {
+        use std::net::TcpListener;
+        // bind してポート番号を得てから drop＝そのポートは閉じている→接続拒否。
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        // 拒否は即時（ECONNREFUSED）で Timeout でなく Connect 側に落ちる。
+        let r = resolve_and_connect("127.0.0.1", port);
+        assert!(r.is_err(), "閉じたポートは Err");
     }
 
     // ---- mock connector で httpmin 統合を決定的に検証（ネット不要）----

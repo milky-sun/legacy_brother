@@ -151,6 +151,29 @@ httpmin 統合を決定的にテスト。
    整合）。増分3 で JNI が呼び手を配線した時点でリンクすることを de-risk。
 4. **ワークスペース無傷**: `cargo test --workspace` = **229 passed**（増分1 の 223 から net の +6）。
 
+### 独立レビュー（reviewer サブエージェント・REQUEST_CHANGES→回収）
+
+コミット 9837c13 を独立レビュー。unsafe 健全性・リソース漏れ（freeaddrinfo/fd）・契約整合
+（Ok(0)=EOF・close_notify・timeout 写像）・レビュー注意 2 点はいずれも CONFIRMED で合格。
+指摘（Major 1・Minor 5）を全件回収:
+
+- **【Major・CONFIRMED】connect が 15s に縛られない**（`SO_*TIMEO` は recv/send のみ）→ 到達不能ホストで
+  OS 既定（数十秒〜数分）ハング・hal-host の `connect_timeout(15s)` と非パリティ。→ `connect_with_timeout`
+  を実装（O_NONBLOCK→connect→`EINPROGRESS`→`poll(POLLOUT, 15s)`→`SO_ERROR` 確認→blocking 復元）。
+  期限超過は `Timeout`、拒否は `Connect`（分類も hal-host と一致）。**Minor（connect 分類の非対称）も同時解消**。
+- **【Minor・PLAUSIBLE】send==0 で stale errno 誤分類** → `n<0` のみ errno 参照・`n==0` は無条件 `Io`。
+- **【Minor・CONFIRMED】EncodeTlsData ごとの 16KiB 再確保** → `outgoing` を drive ループ外で 1 本確保し
+  Encode 腕で resize（縮小しない）再利用。
+- **【Minor・PLAUSIBLE】URL クエリの logcat 漏れ**（token 等）→ `redact_query`（`?`/`#` 以降を落とす）を
+  fetch の debug ログに適用。
+- **【Minor・CONFIRMED】os_errno の未対応ターゲット・`all()` 冗長** → `all()` 除去＋
+  `#[cfg(not(any(...)))] compile_error!` で明示失敗。
+
+回収後の追加検証: ホスト単体 +3 件（`redact_query`・**実 socket で `resolve_and_connect` の成功
+（127.0.0.1 数値解決＋non-blocking connect＋poll）と拒否ポート Err**）。armv7/API19 ビルド警告ゼロ、
+使い捨て probe で `poll`/`fcntl`/`getsockopt`/`getaddrinfo`/`connect` の bionic 解決を再確認。
+`cargo test --workspace` = **232 passed**。
+
 ### 残（増分2 の範囲外）
 
 - 実行時の DNS/socket/TLS スモークは実機タスク（getaddrinfo 実測は roadmap/02 の既存残・実機/Wi-Fi 待ち）。
