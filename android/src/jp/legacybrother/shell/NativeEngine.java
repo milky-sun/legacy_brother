@@ -1,0 +1,50 @@
+package jp.legacybrother.shell;
+
+import java.nio.ByteBuffer;
+
+/**
+ * hal-android（liblegacy_brother.so）への JNI 面。
+ *
+ * <p>全 native メソッドは <b>static</b>（Rust 側は {@code Java_..._<method>(env, jclass, ...)} の
+ * 静的解決・RegisterNatives 不使用）。Session は Send/Sync でないため、これらは
+ * {@link EngineThread} の単一 HandlerThread からのみ呼ぶ契約（roadmap/02 §スレッド契約）。
+ * 契約を機械的に守るため本クラスは package-private とし、呼び手を EngineThread に限定する。
+ *
+ * <p>文字列は方向を問わず生 UTF-8 の {@code byte[]}（Modified UTF-8 の落とし穴回避・roadmap/02:144）。
+ * エラーコード表: 0=成功／-1 Dns／-2 Connect／-3 Tls／-4 Timeout／-5 Io／-6 UnsupportedScheme／
+ * -7 UnsupportedContent／-8 InvalidUrl／-9 内部状態エラー（framePixels は加えて -10 非 direct／-11 容量不足）。
+ */
+final class NativeEngine {
+    static {
+        System.loadLibrary("legacy_brother");
+    }
+
+    private NativeEngine() {}
+
+    /** フォント TTF を渡して Session を確保。失敗はハンドル 0。 */
+    static native long create(byte[] fontTtf);
+
+    /** load＋render。戻り＝エラーコード（0=成功）。エラーでも Frame は有効（エラーページ）。 */
+    static native int navigate(long h, byte[] urlUtf8, int cssWidth, float scale);
+
+    /** 再フェッチせず再レイアウト（回転・幅変更）。Document 未保持は -9。 */
+    static native int rerender(long h, int cssWidth, float scale);
+
+    static native int frameWidth(long h);
+
+    static native int frameHeight(long h);
+
+    static native boolean frameTruncated(long h);
+
+    /** direct ByteBuffer へ RGBA を memcpy。戻り＝コピーバイト数／-10 非 direct／-11 容量不足／-9 内部。 */
+    static native int framePixels(long h, ByteBuffer dst);
+
+    /** ページ座標のヒットテスト。href(UTF-8) or null。 */
+    static native byte[] hitLink(long h, int pageX, int pageY);
+
+    static native byte[] currentTitleUtf8(long h);
+
+    static native byte[] currentUrlUtf8(long h);
+
+    static native void destroy(long h);
+}

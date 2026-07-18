@@ -1,0 +1,104 @@
+package jp.legacybrother.shell;
+
+import android.app.Application;
+import android.util.Log;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayDeque;
+
+/**
+ * Application スコープのシングルトン。engine thread と Session・戻るスタックを保持し、
+ * Activity 再生成（回転）を跨いで生存させる（roadmap/02 §ライフサイクル）。
+ */
+public final class BrowserApp extends Application {
+    private static final String TAG = "legacy_brother";
+
+    /** システムフォント候補（CJK フォールバック優先・roadmap/02 §Storage/FontProvider）。 */
+    private static final String[] FONT_CANDIDATES = {
+        "/system/fonts/DroidSansJapanese.ttf",   // 日本語字形（一部機種のみ）
+        "/system/fonts/NotoSansCJK-Regular.ttc", // Noto CJK（新しめの機種）
+        "/system/fonts/DroidSansFallback.ttf",   // Han 統合フォールバック（広く存在）
+        "/system/fonts/DroidSans.ttf",           // 最低限（CJK 欠く可能性）
+    };
+
+    private EngineThread engine;
+
+    // 戻るスタック（roadmap/02:206-211）: 新規ナビゲーション直前に「遷移前の現在 URL」を push、
+    // BACK は pop した URL へ push しない navigate で戻る（off-by-one 回避）。
+    private final ArrayDeque<String> backStack = new ArrayDeque<>();
+    private String currentUrl;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        engine = new EngineThread();
+        byte[] font = loadSystemFont();
+        Log.i(TAG, "onCreate: font bytes=" + font.length);
+        engine.createSession(font);
+    }
+
+    EngineThread engine() {
+        return engine;
+    }
+
+    // ---- 戻るスタック ----
+
+    /** 新規ナビゲーション（リンク/Go）の直前に呼ぶ。現在 URL を戻る先として積む。 */
+    void pushForNavigation() {
+        if (currentUrl != null && !currentUrl.isEmpty()) {
+            backStack.push(currentUrl);
+        }
+    }
+
+    boolean canGoBack() {
+        return !backStack.isEmpty();
+    }
+
+    /** BACK 用: 戻る先 URL を取り出す（無ければ null）。呼び手は push しない navigate をする。 */
+    String popBack() {
+        return backStack.isEmpty() ? null : backStack.pop();
+    }
+
+    void setCurrentUrl(String url) {
+        currentUrl = url;
+    }
+
+    String currentUrl() {
+        return currentUrl;
+    }
+
+    // ---- フォント読込 ----
+
+    private byte[] loadSystemFont() {
+        for (String path : FONT_CANDIDATES) {
+            File f = new File(path);
+            if (f.exists()) {
+                try {
+                    byte[] data = readAll(f);
+                    Log.i(TAG, "font: " + path + " (" + data.length + " bytes)");
+                    return data;
+                } catch (IOException e) {
+                    Log.e(TAG, "font read failed: " + path, e);
+                }
+            }
+        }
+        Log.e(TAG, "no system font found");
+        return new byte[0]; // create はハンドル 0 を返す（Activity がエラー表示）
+    }
+
+    private static byte[] readAll(File f) throws IOException {
+        try (InputStream in = new FileInputStream(f)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream((int) f.length());
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        }
+    }
+}

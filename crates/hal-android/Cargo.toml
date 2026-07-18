@@ -10,6 +10,9 @@ license.workspace = true
 #
 # 増分1（本コミット）＝crate 骨格＋ログ機構のみ。Net/JNI 境界/シェルは後続増分。
 [lib]
+# 出力を liblegacy_brother.so にし、Java 側 System.loadLibrary("legacy_brother") と揃える
+# （roadmap/02:170・ログタグ/パッケージ jp.legacybrother とも一致）。
+name = "legacy_brother"
 crate-type = ["cdylib"]
 
 [dependencies]

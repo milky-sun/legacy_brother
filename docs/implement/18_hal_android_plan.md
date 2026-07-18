@@ -251,3 +251,63 @@ workspace 238 passed。
   人間・実機タスク。JNI の実呼び出し（JVM からの引数授受）はホストで検証不能＝実機まで残る。
 - 増分4＝Java シェル層（Activity・SurfaceView・engine thread・Bitmap blit・戻るスタック）／
   増分5＝戻る Document キャッシュ契約差の畳み込み（handoff §4）。
+
+## 増分4 — Java シェル層＋APK ビルド（2026-07-18・実装/ビルド検証済）
+
+### 到達点
+
+`android/` に Java シェル一式＋hand-roll ビルドスクリプトを新設し、**署名済み・インストール可能な APK
+（1.3MB・native エンジン .so 同梱）が組み上がることを検証**（Gradle 不使用）。実機 install/run は保留
+（実機タスク）。lib 出力名を `liblegacy_brother.so` に変更し `System.loadLibrary("legacy_brother")` と整合。
+
+### Java 構成（`android/src/jp/legacybrother/shell/`）
+
+- **`NativeEngine`**（package-private）: 11 static native 宣言＋`System.loadLibrary("legacy_brother")`。
+  呼び手を EngineThread に限定して単一スレッド契約を機械的に守る。文字列は生 UTF-8 `byte[]`。
+- **`EngineThread`**: エンジン専用 HandlerThread＝NativeEngine の唯一の呼び手。Session ハンドル・
+  フルページ Bitmap(ARGB_8888・`setHasAlpha(false)`)・direct ByteBuffer・SurfaceHolder・scrollY を
+  engine thread 上でのみ保持。navigate/rerender→`framePixels`→Bitmap 更新→`lockCanvas`(null ガード)→
+  `drawBitmap(0,-scrollY)`→unlock。scroll は `scrollBy(dy)`＋再 blit のみ（scrollY の唯一の所有者＝
+  engine thread。UI と二重管理しない）。`hitLink(viewX,viewY)` は engine 側で scrollY を足してページ座標へ。
+  `detachSurface()` は `runSync`（CountDownLatch）で in-flight blit を待ってから holder をクリア（握手）。
+  結果は mainHandler 経由で Listener へ。
+- **`BrowserApp`**（Application）: engine thread・Session・**戻るスタック**を Application スコープで保持
+  （回転で破棄されない）。`/system/fonts/` の CJK フォント候補を探索して `createSession` に一度渡す。
+  戻る＝「新規ナビゲーション直前に現在 URL を push、BACK は pop へ push しない navigate」（off-by-one 回避・
+  roadmap/02:206-211。**戻る＝再フェッチはデモ簡略の意図的逸脱＝増分5 で畳む**）。
+- **`BrowserActivity`**: 単一 Activity・プログラム的 UI（EditText＋Go＋SurfaceView・res 無し）。
+  GestureDetector（onScroll→`scrollBy`・onSingleTapUp→`hitLink`）。SurfaceHolder.Callback で
+  surfaceChanged 時 `cssWidth=round(width/density)`・`scale=density`（roadmap/02:152）→ 初回 navigate/
+  以降 rerender。surfaceDestroyed→`detachSurface`。onBackPressed→戻るスタック。onNavigated で
+  アドレスバー・タイトル更新。
+
+### AndroidManifest / APK 条件（roadmap/02:213-216）
+
+`minSdkVersion 19`・`targetSdkVersion 19`・`INTERNET`・`largeHeap="true"`・`extractNativeLibs="true"`
+（minSdk<23 は非抽出型 .so を読めない）・`BrowserApp`/`BrowserActivity`（LAUNCHER）。abiFilter=armeabi-v7a
+（.so を lib/armeabi-v7a/ に格納）・**v1(JAR) 署名有効**（minSdk<24 必須・apksigner）。
+
+### hand-roll ビルド（`android/build_apk.sh`・Gradle 不使用）
+
+ツールチェーンは [[android-build-toolchain]] memory 準拠。手順: ①cargo で liblegacy_brother.so
+（armv7/API19）②`javac --release 8`（android.jar は classpath・lambda は d8 が desugar）③`jar`→
+`d8 --min-api 19`（build-tools 35.0.0＝34.0.0 の d8 は匿名クラスで NPE の既知バグ）④`aapt2 link`
+（res 無し・manifest のみ）⑤classes.dex と .so を APK へ zip 格納（.so は `-0` 無圧縮）⑥`zipalign 4`
+⑦keytool で debug keystore 生成⑧`apksigner`（v1/v2/v3）。生成物は `.gitignore`。
+
+### 検証記録
+
+1. **APK ビルド成功**（`bash android/build_apk.sh`）: javac 警告のみ（`-source 8` obsolete・onBackPressed
+   deprecation）でエラーゼロ→署名済み `legacy_brother.apk`（約 1.3MB）。
+2. **`aapt dump badging`**: package=`jp.legacybrother.shell`・`sdkVersion:'19'`・`targetSdkVersion:'19'`・
+   `uses-permission INTERNET`・`launchable-activity BrowserActivity`。
+3. **APK 内容**: `classes.dex`（18.9KB）・`lib/armeabi-v7a/liblegacy_brother.so`（1.27MB）・
+   `AndroidManifest.xml`・`META-INF/*.SF/.RSA`（v1 署名）。
+4. **`apksigner verify`**: **v1(JAR)=true**（minSdk<24 必須）・v2=true・v3=true。
+5. **ワークスペース無傷**: lib 名変更後も `cargo test -p hal-android`=21 件緑・Java_ 全 11 本エクスポート維持。
+
+### 残（増分4 の範囲外）
+
+- **実機での install/起動/描画・logcat・回転・戻る・リンクタップの動作確認**は人間・実機タスク
+  （KYV43/4.4・roadmap/02 §検証計画）。本セッションは APK が組み上がるまで。
+- 増分5＝戻る Document キャッシュ契約差の畳み込み（現状は「戻る＝再フェッチ」＝意図的逸脱）。

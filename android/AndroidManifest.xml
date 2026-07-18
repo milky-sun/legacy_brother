@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- legacy_brother デモ APK。roadmap/02 §APK 条件: minSdk19・INTERNET・largeHeap・
+     extractNativeLibs=true（minSdk<23 は非抽出型 .so を読めない）・armeabi-v7a（build 時 abiFilter）。
+     v1(JAR) 署名は minSdk<24 の必須（apksigner で有効化）。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="jp.legacybrother.shell"
+    android:versionCode="1"
+    android:versionName="1.0">
+
+    <uses-sdk android:minSdkVersion="19" android:targetSdkVersion="19" />
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:name=".BrowserApp"
+        android:label="legacy_brother"
+        android:largeHeap="true"
+        android:extractNativeLibs="true"
+        android:allowBackup="false">
+        <activity
+            android:name=".BrowserActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

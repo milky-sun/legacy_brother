@@ -1,0 +1,5 @@
+# hand-roll ビルドの生成物（build_apk.sh が再生成する）
+/build/
+/legacy_brother.apk
+/legacy_brother.apk.idsig
+/debug.keystore
