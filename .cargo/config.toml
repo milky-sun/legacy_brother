@@ -6,6 +6,11 @@
 # ホスト（cargo test --workspace 等）ビルドまで壊してしまうため、android target 限定にする。
 #
 # リンカ流儀の根拠は implement/10（DT_NEEDED 明示・NDK r25 の API19 clang wrapper）。
+#
+# 注意（マシン依存）: 下の linker は**このマシン固有の絶対パス**。別マシン/CI/NDK 更新では壊れる。
+# 書き換え不要で上書きするには環境変数 `CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER` に
+# 各自の armv7a-linux-androideabi19-clang パスを設定する（cargo が config.toml より優先する）。
+# 単独 demo 環境前提のため既定はこのパスを committed 値として残す（experiments/* と同流儀）。
 [target.armv7-linux-androideabi]
 linker = "/Users/shu/Library/Android/sdk/ndk/25.2.9519653/toolchains/llvm/prebuilt/darwin-x86_64/bin/armv7a-linux-androideabi19-clang"
 rustflags = [

@@ -61,6 +61,22 @@ Net(hal::Net)・JNI 境界・Java シェルは後続増分（handoff §4 の増�
 4. **ワークスペース無傷**: `cargo test --workspace` = **222 passed**（従来 217 ＋ hal-android 5）。
    ルート config.toml の target スコープが host ビルドに波及しないことを実証。
 
+### 独立レビュー（reviewer サブエージェント・APPROVE）
+
+コミット 66e5252 を独立レビューに付し **APPROVE**（Blocker/Major 0・Minor 3・nit 1）。重点観点
+（正しさ・unsafe 健全性・移植性鉄律・ビルド設定）は正典と整合を CONFIRMED。回収:
+
+- **NUL サニタイズの二重実装**（Minor・CONFIRMED）→ `to_cstring_bytes(&str)` 共通ヘルパへ集約し
+  `format_message`・panic handler の双方から呼ぶ。ホスト単体テスト 1 件追加（計 6 件）。
+- **`_Unwind_Resume` の busy-hang**（Minor・PLAUSIBLE）→ `loop {}` を `abort_process()` へ変更し
+  「黙って落ちない」方針と一貫させた（panic handler も同じ abort 経路へ集約）。
+- **NDK リンカの絶対パスがマシン依存**（Minor・CONFIRMED）→ 機能ブロックしないため committed 値は
+  残しつつ、`.cargo/config.toml` に環境変数 `CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER` での
+  上書き手段を明記（単独 demo 環境前提・experiments/* と同流儀）。
+- nit（logcat 4KB トランケーション）は記録のみ（正しさ影響なし・据え置き）。
+
+回収後再検証: ホスト 6 件緑・armv7/API19 ビルド成功・`JNI_OnLoad`/`_Unwind_Resume`/`abort` シンボル健全。
+
 ### 残（増分1 の範囲外・後続）
 
 - **実機スモーク**（KYV43・7.1.2 での dlopen・logcat に `JNI_OnLoad` ログ・故意 panic の FATAL 確認）と

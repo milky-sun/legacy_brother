@@ -37,12 +37,13 @@ fn android_priority(level: Level) -> i32 {
     }
 }
 
-/// ログレコードを `__android_log_write` 用の NUL 終端バイト列へ整形する。
+/// 文字列を C 文字列（NUL 終端バイト列）へ変換する。
 ///
-/// 書式は `"<target>: <message>"`（target で logcat フィルタしやすくする）。
-/// C 文字列で途中終端されないよう**内部 NUL は空白へ置換**し、末尾に NUL を 1 個付ける。
-fn format_message(record: &Record) -> Vec<u8> {
-    let mut bytes = alloc::format!("{}: {}", record.target(), record.args()).into_bytes();
+/// `__android_log_write` は NUL 終端 C 文字列を要求する。C 文字列で途中終端されないよう
+/// **内部 NUL は空白へ置換**し、末尾に NUL を 1 個付ける（必ず非空＝`as_ptr()` は非 NULL）。
+/// logger と panic handler の双方から使う共通ヘルパ（契約の非対称崩れを防ぐ）。
+fn to_cstring_bytes(s: &str) -> Vec<u8> {
+    let mut bytes = s.as_bytes().to_vec();
     for b in bytes.iter_mut() {
         if *b == 0 {
             *b = b' ';
@@ -50,6 +51,13 @@ fn format_message(record: &Record) -> Vec<u8> {
     }
     bytes.push(0);
     bytes
+}
+
+/// ログレコードを `__android_log_write` 用の NUL 終端バイト列へ整形する。
+///
+/// 書式は `"<target>: <message>"`（target で logcat フィルタしやすくする）。
+fn format_message(record: &Record) -> Vec<u8> {
+    to_cstring_bytes(&alloc::format!("{}: {}", record.target(), record.args()))
 }
 
 // ---- log::Log 実装（logger 実体。JNI_OnLoad で注入）----
@@ -159,24 +167,23 @@ mod android_alloc {
 
 // ---- panic handler（FATAL を logcat へ書いてから abort。黙って落ちない）----
 
+/// プロセスを即終了する（bionic `abort`）。panic handler と unwind スタブから使う。
 #[cfg(target_os = "android")]
-#[panic_handler]
-fn panic(info: &core::panic::PanicInfo) -> ! {
-    const ANDROID_LOG_FATAL: i32 = 7;
-    let mut bytes = alloc::format!("FATAL panic: {}", info).into_bytes();
-    for b in bytes.iter_mut() {
-        if *b == 0 {
-            *b = b' ';
-        }
-    }
-    bytes.push(0);
-    write_log_raw(ANDROID_LOG_FATAL, &bytes);
-
+fn abort_process() -> ! {
     extern "C" {
         fn abort() -> !;
     }
     // SAFETY: abort は bionic に存在し、戻らない（プロセスを即終了する）。
     unsafe { abort() }
+}
+
+#[cfg(target_os = "android")]
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    const ANDROID_LOG_FATAL: i32 = 7;
+    let bytes = to_cstring_bytes(&alloc::format!("FATAL panic: {}", info));
+    write_log_raw(ANDROID_LOG_FATAL, &bytes);
+    abort_process()
 }
 
 // ---- unwind シンボルのスタブ ----
@@ -190,7 +197,9 @@ extern "C" fn rust_eh_personality() {}
 #[cfg(target_os = "android")]
 #[no_mangle]
 extern "C" fn _Unwind_Resume() -> ! {
-    loop {}
+    // panic=abort ＋ panic handler が全 panic を横取りするため到達不能。万一到達しても
+    // busy-hang でなく abort する（「黙って落ちない」方針と一貫させる）。
+    abort_process()
 }
 
 // ============================================================================
@@ -216,6 +225,19 @@ mod tests {
     fn tag_is_nul_terminated() {
         assert_eq!(*TAG.last().unwrap(), 0);
         assert_eq!(&TAG[..TAG.len() - 1], b"legacy_brother");
+    }
+
+    #[test]
+    fn to_cstring_bytes_terminates_and_sanitizes() {
+        // 通常文字列: 末尾 NUL 1 個・本文一致。
+        let b = to_cstring_bytes("abc");
+        assert_eq!(b, b"abc\0");
+        // 内部 NUL は空白へ。末尾 NUL は 1 個のみ。
+        let b = to_cstring_bytes("a\0b\0c");
+        assert_eq!(b, b"a b c\0");
+        assert_eq!(b.iter().filter(|&&x| x == 0).count(), 1);
+        // 空文字列でも非空（as_ptr が非 NULL である契約）。
+        assert_eq!(to_cstring_bytes(""), b"\0");
     }
 
     #[test]
