@@ -25,5 +25,6 @@
 | 恒久 redirect のキャッシュ | 301/308 の redirect 先記憶（現設計は redirect を経た応答を保存しない——[`06 §キャッシュ`](06_http_state.md)） | architecture/02 §HTTP 状態層 |
 | 戻るの境界付き Document キャッシュ（Android） | Android は「戻る＝再フェッチ」が確定契約（メモリ制約・[`02`](02_android_port.md)）。fetchmin でも縮まないキャッシュ不可応答（no-store 等）や再パース/再デコードの CPU がなお重ければ last-N／メモリ上限付きの Document 保持を検討。**POST 対応時の再訪意味論差も要検討**（desktop は POST 結果を再表示・Android は URL を GET 再フェッチ＝別内容） | architecture/02 §Android 実装 |
 | Cookie・キャッシュの消去 UI | shell 層の設定操作（プライバシー・障害時の復旧手段） | architecture/00（shell 層） |
+| エラー overlay からの Reload の履歴破壊 | ページ A 表示中に B へ navigate 失敗（overlay=error(B)・履歴=[A]）→Cmd+R すると reload が url=B で load し成功時 `history[pos]`（=A）を B で置換＝A が履歴から消える（shell-host・旧来同一挙動）。エラーページの「再試行」導線で踏まれ得る。overlay からの reload は in-place 置換でなく navigate 扱いにするか要検討 | architecture/01（shell 層ナビ状態） |
 | HostStorage の atomic 書き込み | 現 `put` は `std::fs::write`（非 atomic）。プロセス強制終了・worker detach（[`10`](10_async_fetch.md) §7）中断で単一キーファイルが部分書きになり得る（読取は寛容ゆえ致命でないが）。temp 書き＋rename 化 | architecture/02 §Storage |
 | CI | cargo build/test＋no_std 純度チェックの自動化 | user_guide or tools/ |

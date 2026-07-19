@@ -597,8 +597,11 @@ impl App {
     // --- worker への依頼 ---
 
     fn dispatch(&self, req: Request) {
-        // worker 停止（プロセス終了間際）は無視
-        let _ = self.to_worker.send(req);
+        // 通常の worker 停止はプロセス終了間際だが、panic 由来の停止は
+        // ここでしか気づけない（依頼が無反応化する）ので stderr へ記録
+        if self.to_worker.send(req).is_err() {
+            eprintln!("worker への依頼送信に失敗（worker 停止）");
+        }
     }
 
     /// アドレスバー入力の正規化（scheme 無しは https:// 補完）→ Navigate 送出
@@ -734,7 +737,9 @@ impl App {
             Key::Character(s) => {
                 if cmd {
                     match s.as_str() {
-                        "r" => {
+                        // ページ未表示での reload は worker 側 no-op で Rendered が
+                        // 返らず loading が張りっぱなしになるため、guard で弾く
+                        "r" if self.page_frame.is_some() => {
                             self.address_dirty = false;
                             self.loading = true;
                             self.dispatch(Request::Reload { width, scale });
@@ -1033,6 +1038,40 @@ mod tests {
         assert_eq!(w.pos, 1);
         // 履歴末尾で forward は不可
         assert!(w.forward(800, 1.0).is_none());
+    }
+
+    /// navigate 失敗はエラーページを overlay に置き履歴へ積まない（reset_scroll=true）
+    #[test]
+    fn worker_navigate_failure_sets_overlay_not_history() {
+        let mut w = EngineWorker::new().expect("worker");
+        // 存在しない file:// はネット不要で即エラー（DNS/接続を伴わない）
+        let ev = w
+            .navigate("file:///lb_no_such_file_xyz.html", 800, 1.0)
+            .expect("rendered");
+        match ev {
+            UserEvent::Rendered { reset_scroll, .. } => assert!(reset_scroll),
+            _ => panic!("expected Rendered"),
+        }
+        assert!(w.overlay.is_some(), "エラーは overlay に載る");
+        assert_eq!(w.history.len(), 0, "エラーは履歴へ積まない");
+    }
+
+    /// reload は履歴位置を保って in-place 置換（len/pos 不変）
+    #[test]
+    fn worker_reload_replaces_in_place() {
+        let mut w = EngineWorker::new().expect("worker");
+        w.navigate("about:home", 800, 1.0);
+        w.navigate("about:bookmarks", 800, 1.0);
+        assert_eq!(w.history.len(), 2);
+        assert_eq!(w.pos, 1);
+        let ev = w.reload(800, 1.0).expect("rendered");
+        match ev {
+            // reload は scroll を維持（reset_scroll=false）
+            UserEvent::Rendered { reset_scroll, .. } => assert!(!reset_scroll),
+            _ => panic!("expected Rendered"),
+        }
+        assert_eq!(w.history.len(), 2, "reload は履歴を増やさない");
+        assert_eq!(w.pos, 1, "履歴位置を保つ");
     }
 
     /// rerender は doc 無しで None・doc ありで reset_scroll=false
