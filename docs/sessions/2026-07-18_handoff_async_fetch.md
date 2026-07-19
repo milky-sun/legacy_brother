@@ -15,6 +15,7 @@
 | 設計 Minor 回収 | 9bfc334 | Minor5（font 失敗 fatal・spawn 1 回・send_event Err・二重ロードコスト・detach blast） | **独立再レビュー APPROVE** |
 | 実装 | d93b8c9 | main.rs 全面改修（EngineWorker/App 分割・Request/UserEvent・mpsc+proxy） | test 8・build・clippy・起動スモーク |
 | 状態 bump | 8559ac2 | roadmap/10 設2→実2b・README | — |
+| 実装レビュー回収 | 7694732 | dispatch 失敗ログ・Cmd+R guard・doc drift・backlog 起票・test+2 | **実装 独立レビュー APPROVE**（Minor4 回収）・test 10 |
 
 - **設計正典**: [`roadmap/10_async_fetch.md`](../design/roadmap/10_async_fetch.md)（実2b・2 Round APPROVE 済）。**実装 Plan**: [`implement/19`](../implement/19_async_fetch_plan.md)。
 - working tree クリーン・全 commit 済み。`cargo test -p shell-host`=8 passed・`--workspace` 非回帰・起動スモーク（perl alarm 5s）非 panic（exit 142=SIGALRM）。
@@ -36,16 +37,16 @@
 
 ## 4. 残タスク（明示）
 
-- **実装の独立コードレビュー（要・未実施）**: 本セッションで **サブエージェントがセッション上限**（"resets 1:20pm Asia/Tokyo"）で 2 度停止し実施できず。次セッション（上限解除後）で `git show d93b8c9` を対象に reviewer サブエージェントへ（観点＝並行性/Send・設計忠実性・非回帰・borrow・エッジ）。§3 の self-audit を検証。
+- ~~実装の独立コードレビュー~~ **完了（APPROVE・commit 7694732）**: 上限解除後に実施し §3 self-audit を裏取り確認（データ競合なし・latch self-heal・Send 境界いずれも当を得ている）。Minor4 件（dispatch 失敗ログ・Cmd+R guard・doc drift・エラー overlay reload の履歴破壊 backlog）を回収済。
 - **手動視覚確認（人間・要ディスプレイ）**: この端末はスクリーン収録権限なし＋GUI 視認不可。`cargo run -p shell-host`＋遅い HTTPS or 遅延 mock で「fetch 中にアドレスバー echo・スクロール・別ページ再 navigate 受理が固まらない」を確認。ただし新ページ表示は先行 load 完了まで最大 15s 待つ（FIFO・キャンセル無し＝意図的割り切り）。
 - **architecture 昇格 ratify**（人間・検証後）: [`architecture/01 §8`](../design/architecture/01_engine_pipeline.md) に「UI 非停止は shell 層の責務（別スレッド駆動）」1 行＋shell 層スレッド契約（host/android 共通）を [`architecture/02`](../design/architecture/02_hal_contract.md) へ（roadmap/10 冒頭の昇格先予約）。
 - **backlog 派生**: [`04`](../design/roadmap/04_backlog.md) に「fetch 全体デッドライン（キャンセル）」「HostStorage の atomic 書込」を起票済（本設計の割り切りの解消先）。
 
 ## 5. 次の一手（おすすめ順の続き・user 方針＝全部）
 
-1. **上限解除後にまず a-② 実装の独立コードレビュー**を回し APPROVE 回収（§4）。
-2. **d 動画**（[`roadmap/03`](../design/roadmap/03_video.md)・設0・最重量）: 設計から。プラットフォームオーバーレイ矩形の借用（[`architecture/02`](../design/architecture/02_hal_contract.md)）。
-3. **実機スモーク準備**（hal-android の検証項目整備・実行は人間）。
+a-② はレビュー完了。次候補（設計から独立レビューで進める）:
+1. **d 動画**（[`roadmap/03`](../design/roadmap/03_video.md)・設0・最重量）: 設計から。プラットフォームオーバーレイ矩形の借用（[`architecture/02`](../design/architecture/02_hal_contract.md)）。
+2. **実機スモーク準備**（hal-android の検証項目整備・実行は人間）。
 
 ## 6. 検証の型（本セッションで使用）
 
