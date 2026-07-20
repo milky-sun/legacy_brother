@@ -8,7 +8,10 @@ use alloc::vec::Vec;
 
 use dom::{Element, NodeId, NodeKind};
 
-use crate::{is_cjk, Ctx, ImageBox, ImageRef, LayoutTree, Rect, TextRun};
+use crate::{
+    is_cjk, Ctx, ImageBox, ImageRef, LayoutTree, Rect, TextRun, VideoBox,
+    DEFAULT_VIDEO_H, DEFAULT_VIDEO_W,
+};
 
 /// 折り返し単位
 struct Unit {
@@ -27,6 +30,10 @@ enum UnitKind {
     /// 置換インライン画像（表示寸法は属性・intrinsic から決定済み。
     /// コンテナ幅クランプは行詰め時——roadmap/05 §レイアウト）
     Image { store: usize, w: f32, h: f32 },
+    /// 置換インライン動画（プラットフォームオーバーレイ矩形——roadmap/03）。
+    /// poster ＝静止画ストア index（無ければ None）。表示寸法は属性・既定
+    /// 300×150 から決定済み（intrinsic は持たない）。
+    Video { poster: Option<usize>, w: f32, h: f32 },
 }
 
 /// `<img>` の表示寸法（CSS px）。width/height 属性（正の整数のみ）
@@ -47,6 +54,28 @@ fn img_display_size(el: &Element, r: ImageRef) -> (f32, f32) {
         (Some(w), None) => (w, w * ih / iw),
         (None, Some(h)) => (h * iw / ih, h),
         (None, None) => (iw, ih),
+    }
+}
+
+/// `<video>` の表示寸法（CSS px）。width/height 属性（正の整数のみ・img と
+/// 同じパース規則）→ 片方なら既定アスペクト（300:150＝2:1）で補完 → 無ければ
+/// 既定 300×150。intrinsic は持たない（poster 寸法に箱を合わせない
+/// ——roadmap/03 §3.1）。
+fn video_display_size(el: &Element) -> (f32, f32) {
+    let attr_dim = |name: &str| -> Option<f32> {
+        let v = el.attr(name)?.trim();
+        let n: u32 = v.parse().ok()?;
+        if n == 0 {
+            return None;
+        }
+        Some(n as f32)
+    };
+    let aspect = DEFAULT_VIDEO_W / DEFAULT_VIDEO_H; // 2:1
+    match (attr_dim("width"), attr_dim("height")) {
+        (Some(w), Some(h)) => (w, h),
+        (Some(w), None) => (w, w / aspect),
+        (None, Some(h)) => (h * aspect, h),
+        (None, None) => (DEFAULT_VIDEO_W, DEFAULT_VIDEO_H),
     }
 }
 
@@ -173,6 +202,23 @@ fn collect_units(ctx: &Ctx, group: &[NodeId]) -> Vec<Unit> {
                             }
                         }
                     }
+                    "video" => {
+                        // 置換インライン（プラットフォームオーバーレイ矩形
+                        // ——roadmap/03）。子（<source>/<track>/フォールバック
+                        // テキスト）は版面に流さない＝ここで葉として止め、
+                        // 汎用降下（_ =>）へ落とさない。poster があれば静止画
+                        // ストア index を引く（無ければ None）。
+                        let poster =
+                            ctx.images.get(&id.index()).map(|r| r.store);
+                        let (w, h) = video_display_size(el);
+                        finish_word!();
+                        units.push(Unit {
+                            text: String::new(),
+                            style: id.index(),
+                            link,
+                            kind: UnitKind::Video { poster, w, h },
+                        });
+                    }
                     _ => {
                         let child_link = if el.name == "a" {
                             Some(id.index())
@@ -203,7 +249,8 @@ fn place_lines(
     y: f32,
     width: f32,
 ) -> f32 {
-    // 行内に置く実体: (text, style, link, w)。image は (store, 表示高)
+    // 行内に置く実体: (text, style, link, w)。image は (store, 表示高)、
+    // video は (poster ストア index, 表示高)
     struct Placed {
         text: String,
         style: usize,
@@ -211,6 +258,7 @@ fn place_lines(
         w: f32,
         is_space: bool,
         image: Option<(usize, f32)>,
+        video: Option<(Option<usize>, f32)>,
     }
     let mut cur_y = y;
     let mut line: Vec<Placed> = Vec::new();
@@ -236,11 +284,16 @@ fn place_lines(
                 // 画像下端はベースライン（roadmap/05 §レイアウトの式）
                 let text_ascent = ctx.measurer.line_metrics(max_fs).ascent;
                 let text_descent = (max_fs * 1.2 - text_ascent).max(0.0);
-                let max_img_h = line
+                // 置換要素（画像・動画）の表示高は行 ascent に寄与する
+                let max_replaced_h = line
                     .iter()
-                    .filter_map(|p| p.image.map(|(_, h)| h))
+                    .filter_map(|p| {
+                        p.image
+                            .map(|(_, h)| h)
+                            .or_else(|| p.video.map(|(_, h)| h))
+                    })
                     .fold(0.0f32, f32::max);
-                let ascent = text_ascent.max(max_img_h);
+                let ascent = text_ascent.max(max_replaced_h);
                 let line_h = ascent + text_descent;
                 let baseline = cur_y + ascent;
                 // 同一 (style, link) の連続を 1 run に統合。画像は統合せず
@@ -265,6 +318,23 @@ fn place_lines(
                         i += 1;
                         continue;
                     }
+                    if let Some((poster, vh)) = line[i].video {
+                        let p = &line[i];
+                        tree.videos.push(VideoBox {
+                            node: p.style,
+                            poster,
+                            rect: Rect {
+                                x: cx,
+                                y: baseline - vh,
+                                w: p.w,
+                                h: vh,
+                            },
+                            link: p.link,
+                        });
+                        cx += p.w;
+                        i += 1;
+                        continue;
+                    }
                     let (s, l) = (line[i].style, line[i].link);
                     let mut text = String::new();
                     let mut w = 0.0f32;
@@ -272,6 +342,7 @@ fn place_lines(
                         && line[i].style == s
                         && line[i].link == l
                         && line[i].image.is_none()
+                        && line[i].video.is_none()
                     {
                         text.push_str(&line[i].text);
                         w += line[i].w;
@@ -324,6 +395,7 @@ fn place_lines(
                     w,
                     is_space: true,
                     image: None,
+                    video: None,
                 });
                 line_w += w;
             }
@@ -347,6 +419,30 @@ fn place_lines(
                     w: dw,
                     is_space: false,
                     image: Some((store, dh)),
+                    video: None,
+                });
+                line_w += dw;
+            }
+            UnitKind::Video { poster, w, h } => {
+                // 画像と同型: コンテナ幅クランプ（等比）→ 行あふれ flush →
+                // Placed.video に (poster, 表示高) を載せる。
+                let (mut dw, mut dh) = (w, h);
+                if width > 0.0 && dw > width {
+                    let s = width / dw;
+                    dw = width;
+                    dh = (h * s).max(1.0);
+                }
+                if line_w + dw > width && !line.is_empty() {
+                    flush_line!(fs);
+                }
+                line.push(Placed {
+                    text: String::new(),
+                    style: u.style,
+                    link: u.link,
+                    w: dw,
+                    is_space: false,
+                    image: None,
+                    video: Some((poster, dh)),
                 });
                 line_w += dw;
             }
@@ -368,6 +464,7 @@ fn place_lines(
                         w,
                         is_space: false,
                         image: None,
+                        video: None,
                     });
                 } else {
                     // 行幅超過の巨大単語: 文字単位で強制分割（無限ループ防止）
@@ -383,6 +480,7 @@ fn place_lines(
                                 w: part_w,
                                 is_space: false,
                                 image: None,
+                                video: None,
                             });
                             line_w += part_w;
                             part_w = 0.0;
@@ -399,6 +497,7 @@ fn place_lines(
                             w: part_w,
                             is_space: false,
                             image: None,
+                            video: None,
                         });
                         line_w += part_w;
                     }

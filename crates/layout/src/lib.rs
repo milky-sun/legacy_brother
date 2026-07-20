@@ -84,6 +84,20 @@ pub struct ImageBox {
     pub link: Option<usize>,
 }
 
+/// 配置済み動画（置換インライン要素・プラットフォームオーバーレイ矩形）。
+/// エンジンは動画を復号せず、矩形の位置・サイズだけを出す。src/poster の
+/// 解決は engine の責務（collect_videos）——契約は roadmap/03 §3。
+#[derive(Debug)]
+pub struct VideoBox {
+    /// dom arena index（video 要素。engine が src/source を引く）
+    pub node: usize,
+    /// poster 静止画の画像ストア index（無ければ None）
+    pub poster: Option<usize>,
+    pub rect: Rect,
+    /// 最近傍 `<a>` の arena index（テキスト run と同じ link 伝播）
+    pub link: Option<usize>,
+}
+
 /// 配置済みテキスト
 #[derive(Debug)]
 pub struct TextRun {
@@ -107,9 +121,16 @@ pub struct LayoutTree {
     pub runs: Vec<TextRun>,
     /// 配置済み画像（描画順は背景・ボーダー→画像→テキスト）
     pub images: Vec<ImageBox>,
+    /// 配置済み動画（描画順は画像と同じ層＝背景・ボーダー→画像/動画→テキスト）
+    pub videos: Vec<VideoBox>,
     /// コンテンツ全体の高さ
     pub height: f32,
 }
+
+/// `<video>` の既定寸法（CSS px）。intrinsic を持たない置換要素の CSS 既定
+/// （300×150。roadmap/03 §3.1）。width/height 属性が無いときの箱寸法。
+pub const DEFAULT_VIDEO_W: f32 = 300.0;
+pub const DEFAULT_VIDEO_H: f32 = 150.0;
 
 /// 再帰深さ上限（敵対的入れ子でのスタックオーバーフロー予防）
 const MAX_DEPTH: usize = 256;
@@ -168,10 +189,11 @@ fn layout_children(
             NodeKind::Comment(_) | NodeKind::Document => {}
             NodeKind::Text(_) => group.push(child),
             NodeKind::Element(el) => {
-                // img は display:none 以外は置換インライン扱い
+                // img/video は display:none 以外は置換インライン扱い
                 // （img{display:block} reset で画像が消えない——roadmap/05 の
-                // 意図的簡略。ブロック画像の正式対応は将来）
-                let force_inline = el.name == "img";
+                // 意図的簡略。ブロック画像の正式対応は将来。video も同型
+                // ——roadmap/03 §3.1）
+                let force_inline = el.name == "img" || el.name == "video";
                 let is_table = el.name == "table";
                 match ctx.styles[child.index()].display {
                     Display::None => {}
@@ -1067,6 +1089,137 @@ mod tests {
         images.insert(img_idx, ImageRef { store: 0, width: 8, height: 8 });
         let tree = layout(&dom, &styles, 100.0, &mut Fake, &images);
         assert_eq!(tree.images.len(), 1);
+    }
+
+    /// video の poster を張ってレイアウトする（poster=Some のとき ImageMap に
+    /// video 要素の arena index で ImageRef を張る）
+    fn lay_video(
+        html_src: &str,
+        width: f32,
+        poster_store: Option<usize>,
+    ) -> (Dom, LayoutTree) {
+        let dom = html::parse(html_src.as_bytes());
+        let mut sheets = alloc::vec![style::ua_stylesheet()];
+        sheets.push(css::parse_stylesheet(FLAT));
+        let styles = style::compute(&dom, &sheets);
+        let mut images = ImageMap::new();
+        if let Some(store) = poster_store {
+            let v_idx = dom.find_first("video").unwrap().index();
+            images.insert(
+                v_idx,
+                ImageRef { store, width: 48, height: 32 },
+            );
+        }
+        let tree = layout(&dom, &styles, width, &mut Fake, &images);
+        (dom, tree)
+    }
+
+    #[test]
+    fn video_default_size_box() {
+        // 属性なし → 既定 300×150（コンテナ幅 800 で収まる）
+        let (_, t) = lay_video(
+            "<body><p><video src=movie.mp4></video></p></body>",
+            800.0,
+            None,
+        );
+        assert_eq!(t.videos.len(), 1);
+        let vb = &t.videos[0];
+        assert!(close(vb.rect.w, 300.0) && close(vb.rect.h, 150.0));
+        assert_eq!(vb.poster, None);
+        // 高さは動画箱が支配（150 + descent）
+        assert!(t.height >= 150.0);
+    }
+
+    #[test]
+    fn video_attr_size_and_one_side() {
+        // width/height 両指定
+        let (_, t) = lay_video(
+            "<body><p><video width=240 height=135 src=x></video></p></body>",
+            800.0,
+            None,
+        );
+        assert!(close(t.videos[0].rect.w, 240.0) && close(t.videos[0].rect.h, 135.0));
+        // width のみ → 既定アスペクト 2:1 で h=w/2
+        let (_, t) = lay_video(
+            "<body><p><video width=200 src=x></video></p></body>",
+            800.0,
+            None,
+        );
+        assert!(close(t.videos[0].rect.w, 200.0) && close(t.videos[0].rect.h, 100.0));
+        // height のみ → w=h*2
+        let (_, t) = lay_video(
+            "<body><p><video height=80 src=x></video></p></body>",
+            800.0,
+            None,
+        );
+        assert!(close(t.videos[0].rect.w, 160.0) && close(t.videos[0].rect.h, 80.0));
+    }
+
+    #[test]
+    fn video_children_not_laid_out() {
+        // <source>/<track>/フォールバックテキストは版面に出ない（置換要素）
+        let (_, t) = lay_video(
+            "<body><p><video width=100 height=50>\
+             <source src=clip.webm><source src=clip.mp4>\
+             再生できません</video></p></body>",
+            800.0,
+            None,
+        );
+        assert_eq!(t.videos.len(), 1);
+        // フォールバックテキストが runs に流れない
+        let joined: String = t.runs.iter().map(|r| r.text.as_str()).collect();
+        assert!(
+            !joined.contains("再生できません"),
+            "フォールバックが版面に漏れた: {joined:?}"
+        );
+    }
+
+    #[test]
+    fn video_poster_store_carried() {
+        let (_, t) = lay_video(
+            "<body><p><video width=120 height=60 poster=p.png src=x></video></p></body>",
+            800.0,
+            Some(3),
+        );
+        assert_eq!(t.videos[0].poster, Some(3));
+        // poster があっても箱は属性寸法（intrinsic に合わせない）
+        assert!(close(t.videos[0].rect.w, 120.0) && close(t.videos[0].rect.h, 60.0));
+    }
+
+    #[test]
+    fn video_clamped_to_container_width() {
+        // 既定 300 幅 → コンテナ 100 に等比縮小（300×150 → 100×50）
+        let (_, t) = lay_video(
+            "<body><p><video src=x></video></p></body>",
+            100.0,
+            None,
+        );
+        let vb = &t.videos[0];
+        assert!(close(vb.rect.w, 100.0) && close(vb.rect.h, 50.0), "w={} h={}", vb.rect.w, vb.rect.h);
+    }
+
+    #[test]
+    fn video_in_anchor_carries_link() {
+        let (d, t) = lay_video(
+            "<body><p><a href=\"/x\"><video width=80 height=40 src=x></video></a></p></body>",
+            800.0,
+            None,
+        );
+        let a_idx = d.find_first("a").unwrap().index();
+        assert_eq!(t.videos[0].link, Some(a_idx));
+    }
+
+    #[test]
+    fn video_wraps_to_next_line() {
+        // "aaaa"=20px + 動画 300px > 幅 50 → 動画は次行（クランプ後 50 幅）
+        let (_, t) = lay_video(
+            "<body><p>aaaaaa<video src=x></video></p></body>",
+            50.0,
+            None,
+        );
+        let vb = &t.videos[0];
+        assert!(vb.rect.y > 0.0, "動画が折り返されていない y={}", vb.rect.y);
+        assert!(close(vb.rect.x, 0.0));
     }
 
     #[test]
