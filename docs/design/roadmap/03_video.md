@@ -1,18 +1,130 @@
 # 動画 — プラットフォームサーフェス合成 [2026-7-16-video-overlay]
 
-> 状態: 設0 調査済 · 最終更新: 2026-07-16 · SoT: このdoc
-> **昇格予約**: 設計確定で [`architecture/02 §trait 契約`](../architecture/02_hal_contract.md)（VideoSurface 行の追加）と [`architecture/01 §描画`](../architecture/01_engine_pipeline.md)（video 矩形の合成）へ吸収し、本 doc を撤去。
+> 状態: 設2 設計議論中 · 最終更新: 2026-07-21 · SoT: このdoc
+> **核心**: `<video>` はエンジンにとって「**プラットフォームの動画サーフェスを重ねる矩形**」に過ぎない。エンジンは動画を復号せず、矩形の位置・サイズ（＋src/poster のメタ）を `Frame` に出すだけ。実際の再生（矩形へネイティブ動画ビューを重ね、スクロールに追従させ、play/pause を駆動）は**シェル・プラットフォーム層の責務**であり、リンク領域リスト（[`architecture/01 §8`](../architecture/01_engine_pipeline.md) の `Frame.links`）と blit（[`architecture/02 §1`](../architecture/02_hal_contract.md)）の既存パターンをそのまま踏襲する。
+> **昇格先予約（改訂・§2 の結論を反映）**: 設計確定・実装・検証で ①[`architecture/01 §8 engine API`](../architecture/01_engine_pipeline.md)（`Frame.videos` の追加）＋[`§6 描画`](../architecture/01_engine_pipeline.md)（video 矩形プリミティブ／プレースホルダ）②[`architecture/02 §1 shell プラットフォーム層`](../architecture/02_hal_contract.md)（動画サーフェスの配置・追従を shell 責務として明記）へ吸収し、本 doc を撤去する。**HAL trait 表（[`02 §2`](../architecture/02_hal_contract.md)）へ `VideoSurface` 行は追加しない**——§2 の結論により、動画サーフェスは engine が借りる HAL trait ではなく shell 層の機能だからである（[`02 §2`](../architecture/02_hal_contract.md) の予約記述を昇格時に撤回）。
+> **前提**: [`architecture/00 §三層`](../architecture/00_overview.md)・[`01 §4 レイアウト`](../architecture/01_engine_pipeline.md)（置換インライン `<img>` の扱い＝本設計の下敷き）・[`01 §6 描画`](../architecture/01_engine_pipeline.md)（ディスプレイリスト・全ページ RGBA・blit）・[`01 §8 engine API`](../architecture/01_engine_pipeline.md)（`Frame`/`LinkArea`）・[`02 §1`](../architecture/02_hal_contract.md)（HAL trait と shell 層の二層区別）・[`roadmap/02 §確定方針`](02_android_port.md)（Android shell＝SurfaceView blit・タッチ JNI）。関連 backlog（[`04`](04_backlog.md)）＝「フォーム部品オーバーレイ」（input/button を同型の「プラットフォームオーバーレイ矩形」で借用——本 doc §2 の結論が同じ棚に載る）。
 
-## 方針（調査済の骨子） [2026-7-16-video-overlay]
+## 1. 課題と制約 [2026-7-21-video-overlay]
 
-🔗依存: hal-boundary（VideoSurface スロット）; render-pipeline（ディスプレイリストに video 矩形）
+`<video>` を「動く動画」として自前で再生するには **復号（H.264/VP8/…）・音声・タイミング同期**が要る。これらは巨大・危険・プラットフォーム依存であり、**鉄律（[`DEVELOPMENT §1.2`](../DEVELOPMENT.md)「動画復号はプラットフォーム機能へ委譲」）** により**エンジンは一切触れない**。エンジンが no_std 純粋計算である以上、コーデックも音声出力もエンジンには載らない。
 
-- **エンジンは動画を復号しない**。`<video>` はレイアウト上「プラットフォームの動画サーフェスを重ねる矩形」として扱い、エンジンは矩形の位置・サイズだけを出力する。
-- 再生の実体はプラットフォーム: Android=`MediaPlayer`+Surface、ホスト=後日選定。
-- ディスプレイリストを描画の中間表現に挟んである（[`architecture/01 §描画`](../architecture/01_engine_pipeline.md)）のはこの合成への進化点を確保するため。
+したがって設計の骨子は当初調査（設0）どおり:
 
-## 未設計 [2026-7-16-video-overlay]
+- 🔗依存: render-pipeline（ディスプレイリスト／`Frame` に video 矩形）; url-resolution（src/poster の絶対化）
+- **エンジンは `<video>` をレイアウト上「置換インライン要素の矩形」として箱化**し（`<img>` と同系——[`01 §4`](../architecture/01_engine_pipeline.md)）、矩形の位置・サイズと付随メタ（再生元 src・静止画 poster）だけを出力する。
+- **再生の実体はプラットフォーム**: Android=`MediaPlayer`+`Surface`（[`roadmap/02`](02_android_port.md)）、ホスト=後日選定（§6）。
+- ディスプレイリストを描画の中間表現に挟んである（[`01 §6`](../architecture/01_engine_pipeline.md)）のは、この矩形合成への進化点を確保するため。
 
-- スクロールと動画矩形の追従（サーフェス位置の同期）。
-- HAL `VideoSurface` trait の具体契約（生成・破棄・再生制御）。
-- ホスト側の再生実体の選定。
+**制約（鉄律の帰結）**:
+- エンジンは動画を復号しない・音声を出さない・プラットフォームサーフェスを所有しない。出力は `Frame` に載る**純粋なデータ（矩形＋メタ）**に限る。
+- エンジン API（同期二段 `load`/`render`——[`01 §8`](../architecture/01_engine_pipeline.md)）は無改変を目指す。`render` の戻り `Frame` に矩形リストを 1 本足すだけで、呼び手（shell）の契約面は `links` と同じ流儀で拡張される。
+
+## 2. 論点＝動画サーフェスは HAL trait か shell 層か [2026-7-21-video-overlay]
+
+当初（設0）は [`architecture/02 §2`](../architecture/02_hal_contract.md) が `VideoSurface` を**将来の HAL trait スロット**として予約していた。設計を詰めた結果、**これは HAL trait にすべきでない**と結論する。理由は「**その trait を借りる可搬な Rust 呼び手が存在しない**」——HAL trait の存在意義（[`02 §1`](../architecture/02_hal_contract.md)）に照らして空だからである。
+
+### 2.1 HAL trait の存在条件（[`02 §1`](../architecture/02_hal_contract.md) の再確認）
+
+HAL trait は「**エンジンと shell が共有する OS 機能**を列挙し、**同一の Rust コードがホストと Android で無改変に動く**よう実装を差し替える」ためにある。逆に、**画面 blit・入力・ウィンドウ生成は trait にしていない**——エンジンは画面を知らずピクセルバッファを返すだけで、blit と入力は**プラットフォームごとの shell 実装が各自の流儀で行う**（ホスト=winit+softbuffer、Android=Java の SurfaceView）から、共有する Rust 呼び手が無い。
+
+### 2.2 動画サーフェスは blit と同じ側にある
+
+| 側面 | 判定 |
+|---|---|
+| エンジンは動画サーフェスを呼ぶか | **否**。エンジンは復号せず、矩形（`Frame.videos`）を出すだけ。play/pause も駆動しない。 |
+| 再生制御（play/pause/seek）を誰が起こすか | **shell**。ユーザのタッチ/クリックを shell がヒットテストして駆動する——スクロール・リンククリックが shell 責務なのと同じ（[`01 §8`](../architecture/01_engine_pipeline.md)「ナビ状態は shell」）。 |
+| ホスト shell（Rust）はどう再生するか | shell-host が**ホスト再生バックエンドを直接使う**（§6）。shell-host 自身がホストプラットフォームであり、trait 抽象は要らない（winit/softbuffer を直接使うのと同じ）。 |
+| Android shell（Java）はどう再生するか | Java が **`MediaPlayer`+`Surface` を直接駆動**する。エンジンの矩形は JNI getter（`framePixels`/`hitLink` と同型の `frameVideos`）で Java へ渡すだけ。Rust 側に動画 trait は介在しない。 |
+| Java の `Surface` を Rust に渡す既存パターンはあるか | **無い**（`grep` で確認済——`ANativeWindow`/jobject Surface を Rust が受ける実装は皆無）。Android の描画は「**Surface は Java に留め、Rust は可搬な RGBA を pull で出す**」（`framePixels`）モデル。動画も同型にすべき。 |
+
+→ **可搬な Rust 呼び手が存在しない**。ホスト再生は shell-host（Rust ホスト）が直接、Android 再生は Java が直接。エンジンは矩形を出すだけ。ゆえに `VideoSurface` を **HAL trait（engine が `&dyn` で借りる面）にしても呼び手が無く、空の抽象**になる。
+
+### 2.3 結論と方式選定
+
+| 案 | 内容 | 判定 |
+|---|---|---|
+| A. HAL trait `VideoSurface` | engine が `&dyn VideoSurface` を借り、生成/破棄/play/pause を呼ぶ | **却下**。engine は復号もサーフェス操作もしない＝呼び手が無い。Net/FontProvider（engine が借りる入力）と本質が違う。 |
+| B. shell 層の機能（採用） | engine は `Frame.videos`（矩形＋メタ）を出すだけ。サーフェス生成・配置・追従・再生制御は各 shell が自前で行う（blit と同列） | **採用**。既存の二層区別（[`02 §1`](../architecture/02_hal_contract.md)）に自然に嵌り、鉄律（engine 無知・OS は端に閉じる）を補強する。a-② の「UI 非停止＝shell 責務」（[`roadmap/10`](10_async_fetch.md)）と同型。 |
+
+**採用＝案 B**。この結論は**「フォーム部品オーバーレイ」（[`04 backlog`](04_backlog.md)）にも波及する**——input/button/select も同じ「プラットフォームオーバーレイ矩形」であり、同様に engine が矩形を出し shell が部品を重ねる（HAL trait 化しない）。本 doc がその棚のパターンを確立する。
+
+## 3. エンジンの矩形出力 [2026-7-21-video-overlay]
+
+🔗依存: render-pipeline（`LayoutTree`/`Frame`/`DisplayList`）; url-resolution（src/poster 絶対化）
+
+`<img>`（置換インライン画像）と `Frame.links`（矩形＋メタを `Frame` に載せる）の既存実装を雛形に、**同型の経路**を 1 本足す。
+
+### 3.1 レイアウト（`crates/layout`）
+
+- **`<video>` を置換インライン要素として箱化**する（`<img>` と同じく強制インライン扱い）。`ImageBox`（配置済み矩形＋付随情報）と同型の **`VideoBox`** を `LayoutTree` に追加する（フィールド＝video 要素の arena index・配置矩形〔CSS px〕・poster の画像ストア index〔`Option`〕・最近傍 `<a>` の index）。
+- **子孫を版面に流さない**: `<video>` の子（`<source>`・`<track>`・フォールバックテキスト）は**レイアウトの対象にしない**（置換要素ゆえ内部は箱の内側＝プラットフォームが描く）。`<img>` が子を持たないのに対し `<video>` は子を持つため、**layout の子降下で `<video>` を葉として止める**のが `<img>` との差分。
+- **寸法決定**: `width`/`height` 属性（正整数のみ・`<img>` の `img_display_size` と同じ規則）があればそれ、無ければ**既定 300×150 CSS px**（CSS の置換要素の既定寸法——[参考](#参考文献)。intrinsic を持たない `<video>`/`<canvas>`/`<iframe>` の慣例）。コンテナ幅超過時は等比縮小（`<img>` の `max-width:100%` 相当の既存クランプを流用）。**意図的簡略**: poster の intrinsic 寸法に box を合わせることはしない（メタデータ取得前の慣例に倣い既定 300×150 を基準にし、poster は箱に scale して敷く）。
+
+### 3.2 poster の再利用（既存画像パイプライン）
+
+`<video poster="URL">` の静止画は、**既存の画像取得・デコード経路をそのまま再利用**する:
+- `load` 時の画像収集（`collect_images`）を拡張し、`<img src>` に加え `<video poster>` の URL も取得・デコードして Document の画像ストアへ入れる。
+- レイアウトの画像マップ（node index → 画像参照）に video の poster を載せ、`VideoBox.poster` はそのストア index を指す（`ImageBox.store` と同型）。
+- 取得失敗・非画像・poster 無しは `None`（`<img>` の実体なし時と同じ寛容扱い）。
+
+### 3.3 `Frame` への矩形出力（`crates/engine`）
+
+- `Frame` に **`videos: Vec<VideoArea>`** を追加する（`links: Vec<LinkArea>` と同型）。`VideoArea` ＝ 矩形〔ページ座標・物理 px〕＋再生元 src〔絶対 URL〕＋poster〔絶対 URL の `Option`〕。
+- **`collect_videos(doc, tree)`** を `collect_links` と同じ要領で作る: `tree.videos` を走査し、各 video 要素の arena index から src を引く（`<video src>` 属性、無ければ最初の `<source src>` 子）。`resolve_href` と同じ基底（最終 URL）で絶対化する。poster も同様に絶対化する。
+- **scale 適用**: `render` 内で `scale != 1` のとき `links` と同じ位置で `scale_rect` を `videos` にも適用する（矩形はページ座標・物理 px が正準——[`01 §8`](../architecture/01_engine_pipeline.md)）。
+- エンジンは**純粋計算のまま**（Net/FontProvider を借りる以外の OS 依存を増やさない）。`videos` はデータであってサーフェスではない。
+
+## 4. プレースホルダ描画 [2026-7-21-video-overlay]
+
+再生バックエンド未選定（§6）でも「そこに動画がある」ことを**全ページ RGBA に焼く**ことで、ホストで視覚検証でき（`render_fixture` の PNG）、再生前の見た目も成立させる:
+
+- **ディスプレイリスト生成（`crates/paint` の `build_display_list`）を拡張**し、`tree.videos` の各矩形に対し ①暗色の矩形塗り（`DisplayItem::Rect`・既存プリミティブ）で箱を塗り、②poster ストアがあれば `DisplayItem::Image`（既存・最近傍 scale blit）で poster を箱に敷き、③中央に小さな再生マーカー（既存 `Rect` プリミティブの組み合わせ）を置く。**新規ディスプレイリストプリミティブは追加しない**（既存の `Rect`/`Image` で足りる）。
+- 描画順は既存規約（背景→ボーダー→画像→テキスト）に**video を画像相当の層**として差し込む（テキストの下）。
+- **再生時の合成との関係**: 再生バックエンドが載った段階では、このプレースホルダの上に**プラットフォームのネイティブ動画サーフェスが別レイヤで重なる**（Android=SurfaceView の z-order、ホスト=後日選定のオーバーレイ）。エンジンの RGBA はプレースホルダを焼くだけで、α 合成はしない（現行 blit は α 破棄の単純上書き——[`02 §1`](../architecture/02_hal_contract.md)）。**この割り切りにより paint に α 合成経路を新設せずに済む**。
+
+## 5. スクロール追従と合成レイヤ [2026-7-21-video-overlay]
+
+🔗依存: shell 層（`Frame.videos` を読む・サーフェス配置）
+
+再生バックエンドが載った将来、**動画サーフェスをスクロールに追従させる**のは shell の責務。追従は既に確立した一次変換 1 本で足りる:
+
+- **画面 Y = ツールバー高 + 矩形のページ Y − スクロール量**。これはリンクのヒットテスト（画面→ページ座標）`ページ Y = カーソル Y − ツールバー高 + スクロール量` の**完全な逆変換**であり、shell-host の redraw（現 Frame をスクロール量でスライス blit する箇所）と同一座標系。
+- **shell の追従経路**: shell は `Frame.videos`（ページ座標）を保持し、redraw／スクロールのたびに上式で各動画の**画面矩形を再計算**し、プラットフォームの動画サーフェスをその位置・サイズへ移動する（Android=`SurfaceView`/`TextureView` のレイアウト更新、ホスト=選定バックエンドのオーバーレイ矩形更新）。**ページ Frame（RGBA）と動画サーフェスは別レイヤ**で、OS の合成器が重ねる。
+- **ビューポート外のクリップ**: 画面矩形がツールバー帯やウィンドウ外にかかる場合、shell はサーフェスを隠す/クリップする（スクロールで画面外に出た動画を止める/隠すのは shell 判断）。
+- **a-② の Frame/scroll モデルとの整合**: a-②（[`roadmap/10`](10_async_fetch.md)）で確立したとおり、**スクロールは UI スレッド側で現 Frame をスライス再 blit するだけ**（worker 往復・再 render 無し）。動画サーフェスの位置更新も同じ UI スレッドの redraw に相乗りする（worker に依頼を出さない）。ゆえに追従はネット非依存で滑らかに効く。
+
+## 6. 再生バックエンドの選定（次段・未決） [2026-7-21-video-overlay]
+
+**実際に動く動画**は本 closure の範囲外とし、次段へ分離する（§7 の割り切り）。
+
+- **Android**: `MediaPlayer`+`Surface`（[`roadmap/02`](02_android_port.md)）。Java シェル層が `SurfaceView`/`TextureView` を動画矩形に配置し `MediaPlayer` に src を渡す。**設計のみ・実装は実機検証段で**（メモリ・コーデック対応は機種依存＝実測要）。
+- **ホスト**: **未決**。純 Rust/vetted 前提（鉄律・[`DEVELOPMENT §1.2`](../DEVELOPMENT.md)）だが、動画復号＋音声同期の純 Rust スタックは巨大で、ホストは開発・検証用途ゆえ優先度が低い。候補調査（プラットフォームメディアフレームワーク委譲 vs 純 Rust デコーダ）を次段の Blocker として先に計測する（go/no-go は理屈で・規模は実測で——[`DEVELOPMENT §5.2`](../DEVELOPMENT.md)）。**本 closure ではプレースホルダ表示に留める**。
+
+## 7. スコープの割り切り（target / current 二段） [2026-7-21-video-overlay]
+
+skew を rollback でなく target/current の二段明示で透明化する（[`DEVELOPMENT §1.2`](../DEVELOPMENT.md)）。
+
+- **target（最終像）**: `<video>` の矩形にプラットフォームのネイティブ動画が再生され、スクロールに追従し、タッチ/クリックで play/pause できる。
+- **current（本 closure で到達する所）**:
+  - エンジンが `<video>` を置換インライン矩形として箱化し、`Frame.videos`（矩形＋src＋poster）を出力する（§3）。
+  - poster/プレースホルダを全ページ RGBA に焼き、ホストで視覚検証できる（§4）。
+  - スクロール追従・サーフェス配置は**設計として確定**し（§5）、実装は再生バックエンド選定（§6）と同じ次段へ分ける。
+  - **「動く動画」は再生バックエンド選定（ホスト）／実機（Android=MediaPlayer）まで残る**。
+- 進め方は既存と同一（[`DEVELOPMENT §5`](../DEVELOPMENT.md)）: 本 doc の設計を独立レビュー APPROVE → 実装できる分（§3・§4）を実装 → ホスト検証。再生バックエンドは次段 closure で起票。
+
+## 8. 検証方針 [2026-7-21-video-overlay]
+
+- **ホスト決定的テスト**（`cargo test`）: `<video>`（src 属性・`<source>` 子・poster 有無・width/height 属性有無・既定 300×150・子孫を版面に流さないこと）を含む HTML を `load`→`render` し、`Frame.videos` の件数・矩形・絶対化された src/poster を検証。既存 `cargo test --workspace` を非回帰に保つ。
+- **視覚確認**（`cargo run -p shell-host --example render_fixture -- <file://…> out.png [幅] [scale]`）: `<video>` を含む fixture HTML をレンダリングし、PNG にプレースホルダ（poster が敷かれ／無ければ暗色箱＋再生マーカー）が正しい位置・サイズで出ることを Read で視認。scale≠1 での矩形の物理 px 一致も確認。
+- **起動スモーク**（`perl -e 'alarm N; exec @ARGV' ./target/debug/shell-host <url>`）: `<video>` を含むページで非 panic（exit 142=SIGALRM 到達）。
+- **非回帰**: 既存の `<img>`・リンク・テーブル等の描画が従前どおり（video 追加が既存経路を割らない）。
+- **独立レビュー**（reviewer サブエージェント・[`DEVELOPMENT §5.4`](../DEVELOPMENT.md)）: まず**本設計 doc**を APPROVE まで（観点＝§2 の trait 却下判断の妥当性・他 doc 整合・既存実装整合・実装十分性）、実装後に**コード**を APPROVE まで（blocker/Major/Minor＋CONFIRMED/PLAUSIBLE）。
+- **残（人間・次段）**: 実機での MediaPlayer 再生・ホスト再生バックエンド選定後の実再生・architecture 昇格 ratify。
+
+## 参考文献
+
+- WHATWG HTML Standard「The video element」（`<video>`/`<source>`/`poster`/`src`・フォールバック内容の意味論の原典）: <https://html.spec.whatwg.org/multipage/media.html#the-video-element>
+- CSS「Replaced elements」の既定寸法（intrinsic を持たない置換要素は 300×150 に既定化）: <https://www.w3.org/TR/CSS22/visudet.html#inline-replaced-width>
+- Android `MediaPlayer`（プラットフォーム動画再生・Surface 合成）: <https://developer.android.com/reference/android/media/MediaPlayer>
+- 既存の同型パターン: `Frame.links`／リンク領域（[`architecture/01 §8`](../architecture/01_engine_pipeline.md)）・置換インライン `<img>`（[`01 §4`](../architecture/01_engine_pipeline.md)）・shell 層 blit の二層区別（[`architecture/02 §1`](../architecture/02_hal_contract.md)）。
