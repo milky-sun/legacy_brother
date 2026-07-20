@@ -1,17 +1,18 @@
-# 動画 — プラットフォームサーフェス合成 [2026-7-16-video-overlay]
+# 動画 — プラットフォームサーフェス合成 [2026-7-21-video-overlay]
 
 > 状態: 設2 設計議論中 · 最終更新: 2026-07-21 · SoT: このdoc
 > **核心**: `<video>` はエンジンにとって「**プラットフォームの動画サーフェスを重ねる矩形**」に過ぎない。エンジンは動画を復号せず、矩形の位置・サイズ（＋src/poster のメタ）を `Frame` に出すだけ。実際の再生（矩形へネイティブ動画ビューを重ね、スクロールに追従させ、play/pause を駆動）は**シェル・プラットフォーム層の責務**であり、リンク領域リスト（[`architecture/01 §8`](../architecture/01_engine_pipeline.md) の `Frame.links`）と blit（[`architecture/02 §1`](../architecture/02_hal_contract.md)）の既存パターンをそのまま踏襲する。
-> **昇格先予約（改訂・§2 の結論を反映）**: 設計確定・実装・検証で ①[`architecture/01 §8 engine API`](../architecture/01_engine_pipeline.md)（`Frame.videos` の追加）＋[`§6 描画`](../architecture/01_engine_pipeline.md)（video 矩形プリミティブ／プレースホルダ）②[`architecture/02 §1 shell プラットフォーム層`](../architecture/02_hal_contract.md)（動画サーフェスの配置・追従を shell 責務として明記）へ吸収し、本 doc を撤去する。**HAL trait 表（[`02 §2`](../architecture/02_hal_contract.md)）へ `VideoSurface` 行は追加しない**——§2 の結論により、動画サーフェスは engine が借りる HAL trait ではなく shell 層の機能だからである（[`02 §2`](../architecture/02_hal_contract.md) の予約記述を昇格時に撤回）。
+> **昇格先予約（改訂・§2 の結論を反映）**: 設計確定・実装・検証で ①[`architecture/01 §8 engine API`](../architecture/01_engine_pipeline.md)（`Frame.videos` の追加）＋[`§6 描画`](../architecture/01_engine_pipeline.md)（video 矩形プリミティブ／プレースホルダ）②[`architecture/02 §1 shell プラットフォーム層`](../architecture/02_hal_contract.md)（動画サーフェスの配置・追従を shell 責務として明記）へ吸収し、本 doc を撤去する。**HAL trait 表（[`02 §2`](../architecture/02_hal_contract.md)）へ `VideoSurface` 行は追加しない**——§2 の結論により、動画サーフェスは engine が借りる HAL trait ではなく shell 層の機能だからである。昇格時に [`02 §2`](../architecture/02_hal_contract.md) の予約記述（「VideoSurface は将来スロットとして予約……確定時に本表へ 1 行追加する」）を**撤回**し、「動画サーフェスは shell 層（§1）の機能ゆえ trait 表に載せない」旨へ置き換える。
 > **前提**: [`architecture/00 §三層`](../architecture/00_overview.md)・[`01 §4 レイアウト`](../architecture/01_engine_pipeline.md)（置換インライン `<img>` の扱い＝本設計の下敷き）・[`01 §6 描画`](../architecture/01_engine_pipeline.md)（ディスプレイリスト・全ページ RGBA・blit）・[`01 §8 engine API`](../architecture/01_engine_pipeline.md)（`Frame`/`LinkArea`）・[`02 §1`](../architecture/02_hal_contract.md)（HAL trait と shell 層の二層区別）・[`roadmap/02 §確定方針`](02_android_port.md)（Android shell＝SurfaceView blit・タッチ JNI）。関連 backlog（[`04`](04_backlog.md)）＝「フォーム部品オーバーレイ」（input/button を同型の「プラットフォームオーバーレイ矩形」で借用——本 doc §2 の結論が同じ棚に載る）。
 
 ## 1. 課題と制約 [2026-7-21-video-overlay]
+
+🔗依存: render-pipeline（ディスプレイリスト／`Frame` に video 矩形）; url-resolution（src/poster の絶対化）
 
 `<video>` を「動く動画」として自前で再生するには **復号（H.264/VP8/…）・音声・タイミング同期**が要る。これらは巨大・危険・プラットフォーム依存であり、**鉄律（[`DEVELOPMENT §1.2`](../DEVELOPMENT.md)「動画復号はプラットフォーム機能へ委譲」）** により**エンジンは一切触れない**。エンジンが no_std 純粋計算である以上、コーデックも音声出力もエンジンには載らない。
 
 したがって設計の骨子は当初調査（設0）どおり:
 
-- 🔗依存: render-pipeline（ディスプレイリスト／`Frame` に video 矩形）; url-resolution（src/poster の絶対化）
 - **エンジンは `<video>` をレイアウト上「置換インライン要素の矩形」として箱化**し（`<img>` と同系——[`01 §4`](../architecture/01_engine_pipeline.md)）、矩形の位置・サイズと付随メタ（再生元 src・静止画 poster）だけを出力する。
 - **再生の実体はプラットフォーム**: Android=`MediaPlayer`+`Surface`（[`roadmap/02`](02_android_port.md)）、ホスト=後日選定（§6）。
 - ディスプレイリストを描画の中間表現に挟んである（[`01 §6`](../architecture/01_engine_pipeline.md)）のは、この矩形合成への進化点を確保するため。
@@ -57,9 +58,9 @@ HAL trait は「**エンジンと shell が共有する OS 機能**を列挙し�
 
 ### 3.1 レイアウト（`crates/layout`）
 
-- **`<video>` を置換インライン要素として箱化**する（`<img>` と同じく強制インライン扱い）。`ImageBox`（配置済み矩形＋付随情報）と同型の **`VideoBox`** を `LayoutTree` に追加する（フィールド＝video 要素の arena index・配置矩形〔CSS px〕・poster の画像ストア index〔`Option`〕・最近傍 `<a>` の index）。
-- **子孫を版面に流さない**: `<video>` の子（`<source>`・`<track>`・フォールバックテキスト）は**レイアウトの対象にしない**（置換要素ゆえ内部は箱の内側＝プラットフォームが描く）。`<img>` が子を持たないのに対し `<video>` は子を持つため、**layout の子降下で `<video>` を葉として止める**のが `<img>` との差分。
-- **寸法決定**: `width`/`height` 属性（正整数のみ・`<img>` の `img_display_size` と同じ規則）があればそれ、無ければ**既定 300×150 CSS px**（CSS の置換要素の既定寸法——[参考](#参考文献)。intrinsic を持たない `<video>`/`<canvas>`/`<iframe>` の慣例）。コンテナ幅超過時は等比縮小（`<img>` の `max-width:100%` 相当の既存クランプを流用）。**意図的簡略**: poster の intrinsic 寸法に box を合わせることはしない（メタデータ取得前の慣例に倣い既定 300×150 を基準にし、poster は箱に scale して敷く）。
+- **`<video>` を置換インライン要素として箱化**する（`<img>` と同じく強制インライン扱い＝`layout_children` の `force_inline` 判定に `"video"` を足す）。`ImageBox`（配置済み矩形＋付随情報）と同型の **`VideoBox`** を `LayoutTree` に追加する（フィールド＝video 要素の arena index・配置矩形〔CSS px〕・poster の画像ストア index〔`Option`〕・最近傍 `<a>` の index）。
+- **子孫を版面に流さない**: `<video>` の子（`<source>`・`<track>`・フォールバックテキスト）は**レイアウトの対象にしない**（置換要素ゆえ内部は箱の内側＝プラットフォームが描く）。`<img>` が子を持たないのに対し `<video>` は子を持つため、**layout の子降下（inline flatten の `<img>` 分岐と同型の `<video>` 分岐を足し、汎用降下アームに落とさない）で `<video>` を葉として止める**のが `<img>` との差分。
+- **寸法決定**: `width`/`height` 属性（正整数のみ・`<img>` の `img_display_size` と**同じ属性パース規則**）があればそれ、無ければ**既定 300×150 CSS px**（CSS の置換要素の既定寸法——[参考](#参考文献)。intrinsic を持たない `<video>`/`<canvas>`/`<iframe>` の慣例）。コンテナ幅超過時は等比縮小（`<img>` の `max-width:100%` 相当の既存クランプを流用）。**`img_display_size` は intrinsic 寸法（`ImageRef`）を必須引数に取り video では呼べない**ため、**同じ規則を持つ video 用の寸法関数を新設**する（属性→既定 300×150→行詰め時の既存クランプ）。**意図的簡略**: poster の intrinsic 寸法に box を合わせることはしない（メタデータ取得前の慣例に倣い既定 300×150 を基準にし、poster は箱に scale して敷く）。
 
 ### 3.2 poster の再利用（既存画像パイプライン）
 
@@ -79,7 +80,7 @@ HAL trait は「**エンジンと shell が共有する OS 機能**を列挙し�
 
 再生バックエンド未選定（§6）でも「そこに動画がある」ことを**全ページ RGBA に焼く**ことで、ホストで視覚検証でき（`render_fixture` の PNG）、再生前の見た目も成立させる:
 
-- **ディスプレイリスト生成（`crates/paint` の `build_display_list`）を拡張**し、`tree.videos` の各矩形に対し ①暗色の矩形塗り（`DisplayItem::Rect`・既存プリミティブ）で箱を塗り、②poster ストアがあれば `DisplayItem::Image`（既存・最近傍 scale blit）で poster を箱に敷き、③中央に小さな再生マーカー（既存 `Rect` プリミティブの組み合わせ）を置く。**新規ディスプレイリストプリミティブは追加しない**（既存の `Rect`/`Image` で足りる）。
+- **ディスプレイリスト生成（`crates/paint` の `build_display_list`）を拡張**し、`tree.videos` の各矩形に対し ①暗色の矩形塗り（`DisplayItem::Rect`・既存プリミティブ）で箱を塗り、②poster ストアがあれば `DisplayItem::Image`（既存・最近傍 scale blit）で poster を箱に敷き、③中央に小さな再生マーカーを置く。**新規ディスプレイリストプリミティブは追加しない**（既存の `Rect`/`Image` で足りる）。**マーカーは矩形近似**（`DisplayItem::Rect` は軸並行矩形塗りのみ——三角形▶は描けないため、中央に明色の小箱を置く矩形状の意匠にする）。三角形の再生記号が要る場合は将来のプリミティブ拡張として割り切る（本 closure は矩形近似）。
 - 描画順は既存規約（背景→ボーダー→画像→テキスト）に**video を画像相当の層**として差し込む（テキストの下）。
 - **再生時の合成との関係**: 再生バックエンドが載った段階では、このプレースホルダの上に**プラットフォームのネイティブ動画サーフェスが別レイヤで重なる**（Android=SurfaceView の z-order、ホスト=後日選定のオーバーレイ）。エンジンの RGBA はプレースホルダを焼くだけで、α 合成はしない（現行 blit は α 破棄の単純上書き——[`02 §1`](../architecture/02_hal_contract.md)）。**この割り切りにより paint に α 合成経路を新設せずに済む**。
 

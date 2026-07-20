@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+<head>
+  <title>動画テスト</title>
+  <style>
+    body { font-size: 16px; }
+    .box { border: 2px solid #333333; padding: 8px; margin: 8px 0; }
+  </style>
+</head>
+<body>
+  <h1>&lt;video&gt; プラットフォームオーバーレイ矩形の検証</h1>
+  <div class="box">
+    <p>既定寸法（属性なし＝300×150）の動画:</p>
+    <video src="movie.mp4"></video>
+  </div>
+  <div class="box">
+    <p>width/height 属性で寸法指定（240×135）＋poster:</p>
+    <video width="240" height="135" poster="img/stripes_48x32.png" src="movie.mp4"></video>
+  </div>
+  <div class="box">
+    <p>インライン中の動画 →<video width="120" height="60" src="movie.webm"></video>← テキスト継続。
+       日本語も混ぜて折り返しの確認をする。</p>
+  </div>
+  <div class="box">
+    <p>&lt;source&gt; 子から src 解決:</p>
+    <video width="200" height="100">
+      <source src="clip.webm" type="video/webm">
+      <source src="clip.mp4" type="video/mp4">
+      お使いの環境では動画を再生できません。
+    </video>
+  </div>
+  <div class="box">
+    <p>リンク内動画: <a href="basic.html"><video width="160" height="90" poster="img/photo_48x32.jpg" src="movie.mp4"></video></a></p>
+  </div>
+</body>
+</html>
