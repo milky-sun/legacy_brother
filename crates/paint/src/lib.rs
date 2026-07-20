@@ -23,6 +23,13 @@ use style::Color;
 /// （architecture/01 §描画。幅 720 で約 23MB）。
 pub const MAX_PAGE_HEIGHT_PX: u32 = 8192;
 
+/// `<video>` プレースホルダの箱の色（暗色。再生前・poster 無し時の下地
+/// ——roadmap/03 §4）。
+const VIDEO_PLACEHOLDER_BG: Color = Color::rgb(0x22, 0x22, 0x22);
+/// 再生マーカーの色（明色の小箱＝矩形近似。三角形▶は Rect で描けないため
+/// ——roadmap/03 §4）。
+const VIDEO_MARKER_FG: Color = Color::rgb(0xEE, 0xEE, 0xEE);
+
 #[derive(Debug)]
 pub enum DisplayItem {
     Rect { rect: Rect, color: Color },
@@ -95,6 +102,34 @@ pub fn build_display_list(tree: &LayoutTree) -> DisplayList {
             rect: img.rect,
             store: img.store,
         });
+    }
+    // 動画は画像と同じ層。プラットフォームサーフェスが将来この矩形に重なる
+    // が、本 closure ではプレースホルダを焼く（暗色箱→poster→矩形マーカー
+    // ——roadmap/03 §4。α 合成はせず既存 Rect/Image のみ）。
+    for v in &tree.videos {
+        items.push(DisplayItem::Rect {
+            rect: v.rect,
+            color: VIDEO_PLACEHOLDER_BG,
+        });
+        if let Some(store) = v.poster {
+            items.push(DisplayItem::Image {
+                rect: v.rect,
+                store,
+            });
+        }
+        // 中央の再生マーカー（矩形近似）。一辺 = min(w,h)*0.2
+        let ms = v.rect.w.min(v.rect.h) * 0.2;
+        if ms > 0.0 {
+            items.push(DisplayItem::Rect {
+                rect: Rect {
+                    x: v.rect.x + (v.rect.w - ms) / 2.0,
+                    y: v.rect.y + (v.rect.h - ms) / 2.0,
+                    w: ms,
+                    h: ms,
+                },
+                color: VIDEO_MARKER_FG,
+            });
+        }
     }
     for run in &tree.runs {
         items.push(DisplayItem::Text {
@@ -510,6 +545,64 @@ mod tests {
         t2.height = 4.0;
         let dl2 = build_display_list(&t2);
         let _ = rasterize(&dl2, 10, t2.height, &mut font, &[]);
+    }
+
+    #[test]
+    fn video_placeholder_box_and_marker() {
+        // poster 無し: 暗色箱 + 中央マーカーの 2 要素（画像層＝テキストの前）
+        let mut t = LayoutTree::default();
+        t.videos.push(layout::VideoBox {
+            node: 5,
+            poster: None,
+            rect: Rect { x: 10.0, y: 10.0, w: 100.0, h: 50.0 },
+            link: None,
+        });
+        t.height = 70.0;
+        let dl = build_display_list(&t);
+        // 箱(Rect) + マーカー(Rect) の 2 要素
+        assert_eq!(dl.items.len(), 2);
+        assert!(matches!(
+            dl.items[0],
+            DisplayItem::Rect { color, .. } if color == VIDEO_PLACEHOLDER_BG
+        ));
+        assert!(matches!(
+            dl.items[1],
+            DisplayItem::Rect { color, .. } if color == VIDEO_MARKER_FG
+        ));
+
+        // poster 有り: 箱 + poster(Image) + マーカー の 3 要素
+        let mut t2 = LayoutTree::default();
+        t2.videos.push(layout::VideoBox {
+            node: 5,
+            poster: Some(2),
+            rect: Rect { x: 0.0, y: 0.0, w: 40.0, h: 20.0 },
+            link: None,
+        });
+        t2.height = 20.0;
+        let dl2 = build_display_list(&t2);
+        assert_eq!(dl2.items.len(), 3);
+        assert!(matches!(dl2.items[0], DisplayItem::Rect { .. }));
+        assert!(matches!(
+            dl2.items[1],
+            DisplayItem::Image { store: 2, .. }
+        ));
+        assert!(matches!(dl2.items[2], DisplayItem::Rect { .. }));
+    }
+
+    #[test]
+    fn video_placeholder_drawn_before_text() {
+        // 動画は画像層＝テキストの前（テキストが上に来る）
+        let mut t = tree_with_block_and_text();
+        t.videos.push(layout::VideoBox {
+            node: 9,
+            poster: None,
+            rect: Rect { x: 60.0, y: 0.0, w: 20.0, h: 10.0 },
+            link: None,
+        });
+        let dl = build_display_list(&t);
+        // 背景 1 + ボーダー 4 + 動画(箱+マーカー 2) + テキスト 1 = 8
+        assert_eq!(dl.items.len(), 8);
+        assert!(matches!(dl.items[7], DisplayItem::Text { .. }));
     }
 
     #[test]
