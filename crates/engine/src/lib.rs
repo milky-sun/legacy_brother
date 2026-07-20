@@ -57,6 +57,10 @@ pub struct Frame {
     pub height: u32,
     /// リンク領域（ページ座標——shell がスクロールを加味してヒットテスト）
     pub links: Vec<LinkArea>,
+    /// 動画のプラットフォームオーバーレイ矩形（ページ座標）。shell が
+    /// この矩形にネイティブ動画サーフェスを重ねる（エンジンは復号しない
+    /// ——roadmap/03）。本 closure では paint がプレースホルダを RGBA に焼く。
+    pub videos: Vec<VideoArea>,
     /// 高さ上限で切り詰めたか
     pub truncated: bool,
 }
@@ -66,6 +70,15 @@ pub struct LinkArea {
     pub rect: Rect,
     /// 絶対 URL 解決済み
     pub href: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct VideoArea {
+    pub rect: Rect,
+    /// 再生元（絶対 URL 解決済み。`<video src>`・無ければ最初の `<source src>`）
+    pub src: String,
+    /// 静止画 poster（絶対 URL・無ければ None）
+    pub poster: Option<String>,
 }
 
 #[derive(Debug)]
@@ -206,9 +219,13 @@ impl Engine {
             &doc.images,
         );
         let mut links = collect_links(doc, &tree);
+        let mut videos = collect_videos(doc, &tree);
         if scale != 1.0 {
             for l in &mut links {
                 l.rect = scale_rect(l.rect, scale);
+            }
+            for v in &mut videos {
+                v.rect = scale_rect(v.rect, scale);
             }
         }
         Frame {
@@ -216,6 +233,7 @@ impl Engine {
             width: width_px.max(1),
             height,
             links,
+            videos,
             truncated,
         }
     }
@@ -384,10 +402,20 @@ fn collect_images(
     let mut stack: Vec<dom::NodeId> = alloc::vec![dom.root()];
     while let Some(id) = stack.pop() {
         if let NodeKind::Element(el) = &dom.node(id).kind {
-            if el.name == "img" {
+            // <img src> と <video poster> を同一経路でデコード・ストアする
+            // （video の poster は静止画＝画像パイプラインをそのまま再利用
+            // ——roadmap/03 §3.2）。ref は要素の arena index に張る。
+            let img_src = if el.name == "img" {
+                el.attr("src")
+            } else if el.name == "video" {
+                el.attr("poster")
+            } else {
+                None
+            };
+            if let Some(raw_src) = img_src {
                 // data:/javascript: は対象外（相対解決すると同一ホストへの
                 // 無意味な fetch になるため resolve 前に弾く——レビュー FB）
-                let src = el.attr("src").filter(|s| {
+                let src = Some(raw_src).filter(|s| {
                     let t = s.trim_start();
                     !(starts_with_ignore_case(t, "data:")
                         || starts_with_ignore_case(t, "javascript:"))
@@ -484,16 +512,69 @@ fn collect_links(doc: &Document, tree: &layout::LayoutTree) -> Vec<LinkArea> {
             href: abs,
         });
     }
+    // リンク内動画（<a><video></a>）もリンク領域を持つ（roadmap/03）。
+    // 動画矩形はプラットフォームサーフェスが重なるが、poster/プレースホルダ
+    // 上のクリックは shell がヒットテストで遷移に使える。
+    for v in &tree.videos {
+        let Some(anchor_idx) = v.link else { continue };
+        let Some(href) = find_href(&doc.dom, anchor_idx) else {
+            continue;
+        };
+        let Some(abs) = resolve_href(&base, &href) else {
+            continue;
+        };
+        out.push(LinkArea {
+            rect: v.rect,
+            href: abs,
+        });
+    }
     out
 }
 
-/// arena index の要素の href を取得（明示スタック走査）
-fn find_href(dom: &Dom, target_index: usize) -> Option<String> {
+/// tree.videos → VideoArea（src/poster の絶対 URL 解決）。roadmap/03 §3.3。
+/// src が解決できない video は出力に含めない（寛容）。
+fn collect_videos(doc: &Document, tree: &layout::LayoutTree) -> Vec<VideoArea> {
+    let base = Url::parse(&doc.final_url);
+    let mut out = Vec::new();
+    for v in &tree.videos {
+        let Some(src) = find_video_src(&doc.dom, v.node) else {
+            continue;
+        };
+        let Some(abs_src) = resolve_href(&base, &src) else {
+            continue;
+        };
+        // poster 属性（あれば絶対化。解決不能なら None）
+        let poster = find_attr(&doc.dom, v.node, "poster")
+            .and_then(|p| resolve_href(&base, &p));
+        out.push(VideoArea {
+            rect: v.rect,
+            src: abs_src,
+            poster,
+        });
+    }
+    out
+}
+
+/// video 要素の再生元 URL: `<video src>` 属性、無ければ最初の子
+/// `<source src>`（`<source>` は void ゆえ video の直下子——html/tree.rs）。
+fn find_video_src(dom: &Dom, video_index: usize) -> Option<String> {
     let mut stack: Vec<dom::NodeId> = alloc::vec![dom.root()];
     while let Some(id) = stack.pop() {
-        if id.index() == target_index {
+        if id.index() == video_index {
             if let NodeKind::Element(el) = &dom.node(id).kind {
-                return el.attr("href").map(String::from);
+                if let Some(src) = el.attr("src") {
+                    return Some(String::from(src));
+                }
+                // 最初の子 <source src>
+                for &c in dom.children(id) {
+                    if let NodeKind::Element(ce) = &dom.node(c).kind {
+                        if ce.name == "source" {
+                            if let Some(src) = ce.attr("src") {
+                                return Some(String::from(src));
+                            }
+                        }
+                    }
+                }
             }
             return None;
         }
@@ -502,6 +583,28 @@ fn find_href(dom: &Dom, target_index: usize) -> Option<String> {
         }
     }
     None
+}
+
+/// arena index の要素の指定属性を取得（明示スタック走査。find_href の一般形）
+fn find_attr(dom: &Dom, target_index: usize, name: &str) -> Option<String> {
+    let mut stack: Vec<dom::NodeId> = alloc::vec![dom.root()];
+    while let Some(id) = stack.pop() {
+        if id.index() == target_index {
+            if let NodeKind::Element(el) = &dom.node(id).kind {
+                return el.attr(name).map(String::from);
+            }
+            return None;
+        }
+        for &c in dom.children(id).iter().rev() {
+            stack.push(c);
+        }
+    }
+    None
+}
+
+/// arena index の要素の href を取得（find_attr の特化・明示スタック走査）
+fn find_href(dom: &Dom, target_index: usize) -> Option<String> {
+    find_attr(dom, target_index, "href")
 }
 
 /// 内部生成 HTML 用のエスケープ（shell のエラーページ・about: ページ用）
@@ -778,6 +881,125 @@ mod tests {
             .links
             .iter()
             .any(|l| l.href == "https://ex.jp/next"));
+    }
+
+    #[test]
+    fn video_poster_fetched_via_collect_images() {
+        // <video poster> は画像パイプラインで取得・デコードされ ref が張られる
+        let html_body = br#"<body><video poster="/p.png" src="m.mp4"></video></body>"#;
+        let net = BytesNet {
+            pages: vec![
+                ("https://ex.jp/", html_body.to_vec()),
+                ("https://ex.jp/p.png", PNG_2X2.to_vec()),
+            ],
+            log: RefCell::new(vec![]),
+        };
+        let mut e = Engine::new();
+        let doc = e.load("https://ex.jp/", &net).unwrap();
+        assert_eq!(doc.images.len(), 1);
+        // video 要素の arena index に poster ref が張られる
+        let v_idx = doc.dom.find_first("video").unwrap().index();
+        assert!(doc.image_refs.contains_key(&v_idx));
+    }
+
+    #[test]
+    fn parse_html_does_not_fetch_video_poster() {
+        let mut e = Engine::new();
+        let doc = e.parse_html(
+            br#"<body><video poster="https://ex.jp/p.png" src="m.mp4"></video></body>"#,
+            "about:test",
+        );
+        assert!(doc.images.is_empty());
+        assert!(doc.image_refs.is_empty());
+    }
+
+    #[test]
+    fn render_collects_video_areas() {
+        let Some(bytes) = load_font_bytes() else {
+            eprintln!("skip: フォント無し");
+            return;
+        };
+        let net = MockNet {
+            pages: vec![(
+                "https://ex.jp/dir/",
+                "text/html",
+                r#"<body>
+                   <video width="200" height="100" src="a.mp4"></video>
+                   <video width="120" height="60">
+                     <source src="b.webm"><source src="c.mp4"></video>
+                   </body>"#,
+            )],
+            log: RefCell::new(vec![]),
+        };
+        let mut e = Engine::new();
+        e.ensure_font(&BytesFont(bytes)).unwrap();
+        let doc = e.load("https://ex.jp/dir/", &net).unwrap();
+        let frame = e.render(&doc, 800, 1.0);
+        assert_eq!(frame.videos.len(), 2);
+        let srcs: Vec<&str> =
+            frame.videos.iter().map(|v| v.src.as_str()).collect();
+        // <video src> と 最初の <source src> がそれぞれ絶対化される
+        assert!(srcs.contains(&"https://ex.jp/dir/a.mp4"));
+        assert!(srcs.contains(&"https://ex.jp/dir/b.webm"));
+        // scale=2 で矩形が 2 倍（links と同じ物理 px 契約）
+        let frame2 = e.render(&doc, 800, 2.0);
+        assert!(
+            (frame2.videos[0].rect.w - frame.videos[0].rect.w * 2.0).abs() < 0.5
+        );
+        assert!(
+            (frame2.videos[0].rect.x - frame.videos[0].rect.x * 2.0).abs() < 0.5
+        );
+    }
+
+    #[test]
+    fn render_video_poster_absolute() {
+        let Some(bytes) = load_font_bytes() else {
+            eprintln!("skip: フォント無し");
+            return;
+        };
+        let net = BytesNet {
+            pages: vec![
+                (
+                    "https://ex.jp/",
+                    br#"<body><video width="100" height="50" poster="/p.png" src="m.mp4"></video></body>"#.to_vec(),
+                ),
+                ("https://ex.jp/p.png", PNG_2X2.to_vec()),
+            ],
+            log: RefCell::new(vec![]),
+        };
+        let mut e = Engine::new();
+        e.ensure_font(&BytesFont(bytes)).unwrap();
+        let doc = e.load("https://ex.jp/", &net).unwrap();
+        let frame = e.render(&doc, 400, 1.0);
+        assert_eq!(frame.videos.len(), 1);
+        assert_eq!(frame.videos[0].src, "https://ex.jp/m.mp4");
+        assert_eq!(
+            frame.videos[0].poster.as_deref(),
+            Some("https://ex.jp/p.png")
+        );
+    }
+
+    #[test]
+    fn render_video_in_anchor_is_link() {
+        let Some(bytes) = load_font_bytes() else {
+            eprintln!("skip: フォント無し");
+            return;
+        };
+        let net = MockNet {
+            pages: vec![(
+                "https://ex.jp/",
+                "text/html",
+                r#"<body><a href="/next"><video width="80" height="40" src="m.mp4"></video></a></body>"#,
+            )],
+            log: RefCell::new(vec![]),
+        };
+        let mut e = Engine::new();
+        e.ensure_font(&BytesFont(bytes)).unwrap();
+        let doc = e.load("https://ex.jp/", &net).unwrap();
+        let frame = e.render(&doc, 400, 1.0);
+        // 動画は矩形として videos に、リンクとして links にも出る
+        assert_eq!(frame.videos.len(), 1);
+        assert!(frame.links.iter().any(|l| l.href == "https://ex.jp/next"));
     }
 
     /// content_type を返せる SJIS バイト応答ネット（charset 結合テスト用）
