@@ -537,15 +537,14 @@ fn collect_videos(doc: &Document, tree: &layout::LayoutTree) -> Vec<VideoArea> {
     let base = Url::parse(&doc.final_url);
     let mut out = Vec::new();
     for v in &tree.videos {
-        let Some(src) = find_video_src(&doc.dom, v.node) else {
-            continue;
-        };
+        // src と poster を 1 回の DOM 走査で取る（低速機での per-video
+        // 二重走査を避ける——レビュー Minor2）
+        let (src, poster_raw) = find_video_media(&doc.dom, v.node);
+        let Some(src) = src else { continue };
         let Some(abs_src) = resolve_href(&base, &src) else {
             continue;
         };
-        // poster 属性（あれば絶対化。解決不能なら None）
-        let poster = find_attr(&doc.dom, v.node, "poster")
-            .and_then(|p| resolve_href(&base, &p));
+        let poster = poster_raw.and_then(|p| resolve_href(&base, &p));
         out.push(VideoArea {
             rect: v.rect,
             src: abs_src,
@@ -555,34 +554,41 @@ fn collect_videos(doc: &Document, tree: &layout::LayoutTree) -> Vec<VideoArea> {
     out
 }
 
-/// video 要素の再生元 URL: `<video src>` 属性、無ければ最初の子
-/// `<source src>`（`<source>` は void ゆえ video の直下子——html/tree.rs）。
-fn find_video_src(dom: &Dom, video_index: usize) -> Option<String> {
+/// video 要素の (再生元 src, poster) を 1 走査で取得。
+/// src ＝ `<video src>` 属性、無ければ src を持つ最初の子 `<source>`
+/// （`<source>` は void ゆえ video の直下子——html/tree.rs）。
+/// poster ＝ `<video poster>` 属性（無ければ None）。
+fn find_video_media(
+    dom: &Dom,
+    video_index: usize,
+) -> (Option<String>, Option<String>) {
     let mut stack: Vec<dom::NodeId> = alloc::vec![dom.root()];
     while let Some(id) = stack.pop() {
         if id.index() == video_index {
             if let NodeKind::Element(el) = &dom.node(id).kind {
-                if let Some(src) = el.attr("src") {
-                    return Some(String::from(src));
-                }
-                // 最初の子 <source src>
-                for &c in dom.children(id) {
-                    if let NodeKind::Element(ce) = &dom.node(c).kind {
-                        if ce.name == "source" {
-                            if let Some(src) = ce.attr("src") {
-                                return Some(String::from(src));
+                let poster = el.attr("poster").map(String::from);
+                let src = el.attr("src").map(String::from).or_else(|| {
+                    // src を持つ最初の子 <source>
+                    for &c in dom.children(id) {
+                        if let NodeKind::Element(ce) = &dom.node(c).kind {
+                            if ce.name == "source" {
+                                if let Some(s) = ce.attr("src") {
+                                    return Some(String::from(s));
+                                }
                             }
                         }
                     }
-                }
+                    None
+                });
+                return (src, poster);
             }
-            return None;
+            return (None, None);
         }
         for &c in dom.children(id).iter().rev() {
             stack.push(c);
         }
     }
-    None
+    (None, None)
 }
 
 /// arena index の要素の指定属性を取得（明示スタック走査。find_href の一般形）
@@ -977,6 +983,46 @@ mod tests {
             frame.videos[0].poster.as_deref(),
             Some("https://ex.jp/p.png")
         );
+    }
+
+    #[test]
+    fn video_src_attr_wins_over_source_child() {
+        let Some(bytes) = load_font_bytes() else {
+            eprintln!("skip: フォント無し");
+            return;
+        };
+        let net = MockNet {
+            pages: vec![(
+                "https://ex.jp/",
+                "text/html",
+                r#"<body><video width=100 height=50 src="direct.mp4">
+                   <source src="child.webm"></video></body>"#,
+            )],
+            log: RefCell::new(vec![]),
+        };
+        let mut e = Engine::new();
+        e.ensure_font(&BytesFont(bytes)).unwrap();
+        let doc = e.load("https://ex.jp/", &net).unwrap();
+        let frame = e.render(&doc, 400, 1.0);
+        assert_eq!(frame.videos.len(), 1);
+        // <video src> が <source> より優先
+        assert_eq!(frame.videos[0].src, "https://ex.jp/direct.mp4");
+    }
+
+    #[test]
+    fn video_data_poster_not_fetched() {
+        // <video poster="data:..."> は img と同じ経路で fetch されない
+        let net = BytesNet {
+            pages: vec![(
+                "https://ex.jp/",
+                br#"<body><video poster="data:image/png;base64,AAAA" src="m.mp4"></video></body>"#.to_vec(),
+            )],
+            log: RefCell::new(vec![]),
+        };
+        let mut e = Engine::new();
+        let doc = e.load("https://ex.jp/", &net).unwrap();
+        assert!(doc.images.is_empty());
+        assert_eq!(net.log.borrow().len(), 1); // 文書本体のみ
     }
 
     #[test]

@@ -1199,6 +1199,19 @@ mod tests {
     }
 
     #[test]
+    fn video_display_none_hidden() {
+        // display:none の video は VideoBox を作らない
+        let (_, t) = lay_video(
+            "<body><p><video src=x style=\"display:none\"></video>後続</p></body>",
+            800.0,
+            None,
+        );
+        assert_eq!(t.videos.len(), 0);
+        // 後続テキストは残る
+        assert!(t.runs.iter().any(|r| r.text.contains("後続")));
+    }
+
+    #[test]
     fn video_in_anchor_carries_link() {
         let (d, t) = lay_video(
             "<body><p><a href=\"/x\"><video width=80 height=40 src=x></video></a></p></body>",

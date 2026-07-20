@@ -36,20 +36,23 @@ enum UnitKind {
     Video { poster: Option<usize>, w: f32, h: f32 },
 }
 
+/// 寸法属性（`width`/`height`）を CSS px に解決（正の整数のみ・0/不正は None）。
+/// `<img>`・`<video>` の表示寸法決定で共用（parity 維持）。
+fn parse_dim_attr(el: &Element, name: &str) -> Option<f32> {
+    let v = el.attr(name)?.trim();
+    let n: u32 = v.parse().ok()?;
+    if n == 0 {
+        return None;
+    }
+    Some(n as f32)
+}
+
 /// `<img>` の表示寸法（CSS px）。width/height 属性（正の整数のみ）
 /// → 片方なら等比 → 無ければ intrinsic。
 fn img_display_size(el: &Element, r: ImageRef) -> (f32, f32) {
-    let attr_dim = |name: &str| -> Option<f32> {
-        let v = el.attr(name)?.trim();
-        let n: u32 = v.parse().ok()?;
-        if n == 0 {
-            return None;
-        }
-        Some(n as f32)
-    };
     let iw = (r.width.max(1)) as f32;
     let ih = (r.height.max(1)) as f32;
-    match (attr_dim("width"), attr_dim("height")) {
+    match (parse_dim_attr(el, "width"), parse_dim_attr(el, "height")) {
         (Some(w), Some(h)) => (w, h),
         (Some(w), None) => (w, w * ih / iw),
         (None, Some(h)) => (h * iw / ih, h),
@@ -62,16 +65,8 @@ fn img_display_size(el: &Element, r: ImageRef) -> (f32, f32) {
 /// 既定 300×150。intrinsic は持たない（poster 寸法に箱を合わせない
 /// ——roadmap/03 §3.1）。
 fn video_display_size(el: &Element) -> (f32, f32) {
-    let attr_dim = |name: &str| -> Option<f32> {
-        let v = el.attr(name)?.trim();
-        let n: u32 = v.parse().ok()?;
-        if n == 0 {
-            return None;
-        }
-        Some(n as f32)
-    };
     let aspect = DEFAULT_VIDEO_W / DEFAULT_VIDEO_H; // 2:1
-    match (attr_dim("width"), attr_dim("height")) {
+    match (parse_dim_attr(el, "width"), parse_dim_attr(el, "height")) {
         (Some(w), Some(h)) => (w, h),
         (Some(w), None) => (w, w / aspect),
         (None, Some(h)) => (h * aspect, h),
