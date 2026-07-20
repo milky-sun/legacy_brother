@@ -74,6 +74,7 @@ HAL trait は「**エンジンと shell が共有する OS 機能**を列挙し�
 - `Frame` に **`videos: Vec<VideoArea>`** を追加する（`links: Vec<LinkArea>` と同型）。`VideoArea` ＝ 矩形〔ページ座標・物理 px〕＋再生元 src〔絶対 URL〕＋poster〔絶対 URL の `Option`〕。
 - **`collect_videos(doc, tree)`** を `collect_links` と同じ要領で作る: `tree.videos` を走査し、各 video 要素の arena index から src を引く（`<video src>` 属性、無ければ最初の `<source src>` 子）。`resolve_href` と同じ基底（最終 URL）で絶対化する。poster も同様に絶対化する。
 - **scale 適用**: `render` 内で `scale != 1` のとき `links` と同じ位置で `scale_rect` を `videos` にも適用する（矩形はページ座標・物理 px が正準——[`01 §8`](../architecture/01_engine_pipeline.md)）。
+- **リンク内動画のリンク領域**: `<a><video></a>` は `<a><img></a>`（[`01 §4`](../architecture/01_engine_pipeline.md)）と同じく `Frame.links` にも矩形を持つ。`collect_links` に `tree.videos` の走査を足す（VideoBox.link が Some のものを href 絶対化）。動画サーフェスが重なっても、poster/プレースホルダ上のクリックを shell がヒットテストで遷移に使える。
 - エンジンは**純粋計算のまま**（Net/FontProvider を借りる以外の OS 依存を増やさない）。`videos` はデータであってサーフェスではない。
 
 ## 4. プレースホルダ描画 [2026-7-21-video-overlay]

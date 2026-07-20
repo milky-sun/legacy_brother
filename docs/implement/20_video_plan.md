@@ -23,7 +23,8 @@
 - **`Frame.videos: Vec<VideoArea>`** を追加（`links` の隣）。
 - **`VideoArea`**（`LinkArea` の隣・`#[derive(Debug, Clone)]`）: `rect: Rect`・`src: String`（絶対 URL）・`poster: Option<String>`（絶対 URL）。
 - **`collect_images`（`lib.rs`）拡張**: DOM 走査の `el.name == "img"` に加え **`el.name == "video"` で `poster` 属性**を同経路で取得・デコード・ストア。ref は video 要素の arena index に張る（`img` と同じ表・`by_url` dedup／予算ガード共用）。data:/javascript: 除外も流用。
-- **`collect_videos(doc, tree) -> Vec<VideoArea>`**（`collect_links` の隣）: `tree.videos` を走査し、各 `node` から src を解決（**`find_video_src(dom, node_index)`**＝`find_href` と同型で `<video src>` 属性→無ければ最初の子 `<source src>`）、`resolve_href(&base, ..)` で絶対化。poster は `video.poster` 属性を同基底で絶対化（`Option`）。src が解決不能な video は出力に含めない（寛容）。
+- **`collect_videos(doc, tree) -> Vec<VideoArea>`**（`collect_links` の隣）: `tree.videos` を走査し、各 `node` から src を解決（**`find_video_src(dom, node_index)`**＝`<video src>` 属性→無ければ最初の子 `<source src>`）、`resolve_href(&base, ..)` で絶対化。poster は `video.poster` 属性を **`find_attr(dom, node, "poster")`** で引き同基底で絶対化（`Option`）。src が解決不能な video は出力に含めない（寛容）。`find_href` は `find_attr` の特化に集約（重複除去）。
+- **`collect_links` 拡張**: `tree.images` ループの後に **`tree.videos` ループ**を足す（`<a><video></a>` のリンク領域＝`<a><img></a>` と同型）。※当初 Plan の抜け——実装時の自テストで検出し追加（[`roadmap/03 §3.3`](../design/roadmap/03_video.md)）。
 - **`render`（`lib.rs`）**: `let videos = collect_videos(doc, &tree)` を追加し、`scale != 1.0` のとき `links` と同じループで `v.rect = scale_rect(v.rect, scale)`。`Frame{..., videos}` に載せる。
 
 ### paint（`crates/paint/src/lib.rs`）
