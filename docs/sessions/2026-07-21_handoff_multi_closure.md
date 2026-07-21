@@ -1,0 +1,32 @@
+# handoff 2026-07-21（4）— 5 closure 連続完遂（tap play/pause＋禁則＋URL衛生＋#anchor＋unmute）
+
+> **これは何か**: fresh セッション再開用 pointer 集＝**現在の入口**。user 指示「全部・いけるところまで handoff で」を受け、**5 つの closure を設計→独立設計レビュー→実装→検証→独立コードレビュー→回収→commit のフルサイクルで連続完遂**。実機未接続のため、ホスト完全検証できるもの（layout/urlmin/engine）を優先し、Android のみのもの（tap/unmute）は実装＋APK ビルド検証まで（device 検証は実機提供後）。
+> **必読順**: ルート `CLAUDE.md` → [`design/DEVELOPMENT.md`](../design/DEVELOPMENT.md) → [`architecture/00`](../design/architecture/00_overview.md)・[`01`](../design/architecture/01_engine_pipeline.md)・[`02`](../design/architecture/02_hal_contract.md) → 各 closure の roadmap/implement（下記）→ 本 doc。前 handoff＝[`2026-07-21_handoff_video_playback.md`](2026-07-21_handoff_video_playback.md)（動画 第2 closure＝Android 再生バックエンド）。
+
+## 1. 本セッションで完遂した closure（新しい順・working tree クリーン）
+
+すべて **鉄律実証**（engine は no_std 純粋計算のまま・OS 依存を増やさない）。各 closure 独立設計レビュー＋独立コードレビュー APPROVE、指摘は回収済み。`cargo test --workspace` 全緑（268）。
+
+1. **動画 unmute（target・§10）** — commit `fd7566f`。手動 play した動画 1 本だけ音声を鳴らす（単一・一時的音源＋音声フォーカス管理・レガシー AudioManager API/minSdk19）。あらゆる pause/画面外/フォーカス喪失/onError/遷移で無音化＋フォーカス放棄（`pauseIfPlaying`/`releaseOverlay` 先頭に集約）。engine 無改変・`VideoOverlayManager` のみ。設計＝[`roadmap/03 §10`](../design/roadmap/03_video.md)。**device 検証は保留**（実機未接続）。
+
+2. **ページ内リンク（#anchor）** — commit `4ae6ed7`/`1642056`。同一ページ `#foo` を engine が分類し目標 Y を `LinkArea.anchor_y` に焼く。shell-host はヒットテストで得た anchor_y へ絶対スクロール（再フェッチ無し）。box（block/img/video）＋内容つき `<a name>`/`<a id>`（run 経由）を解決。hal-android は `hit_link` がアンカーリンクを skip（reload 退行防止）。**engine＋shell-host はホスト完全検証**（engine テスト2件）。設計＝[`roadmap/13`](../design/roadmap/13_in_page_anchor.md)。**残＝Android 実スクロール UI（device follow-up）・cross-page `path#foo` スクロール・空`<a name>`/インライン id**。
+
+3. **URL 入力衛生（urlmin）** — commit `796606c`/`e0e0232`。CRLF 注入（CWE-93）等を URL 層で無害化（責務を httpmin `wire_safe` から urlmin へ引き上げ・wire_safe は defense-in-depth 残置）。タブ/改行除去＋C0制御/空白/DEL の percent-encode（http/https のみ・**file は encode 免除**＝fetch_file が literal path）＋host 禁止バイト reject。**ホスト完全検証**（urlmin テスト6件＋httpmin テスト更新）。設計＝[`roadmap/12`](../design/roadmap/12_url_hygiene.md)。
+
+4. **禁則処理（日本語組版）** — commit `b717dad`/`c91bb10`。行頭禁則（`。、）」』`・小書き仮名・長音）はぶら下げ、行末禁則（開き括弧）は次行へ追い出し。layout crate 内で完結（engine/hal/paint 無改変）。**ホスト完全検証**（layout テスト4件＋render_fixture 視覚確認）。設計＝[`roadmap/11`](../design/roadmap/11_kinsoku.md)。
+
+5. **動画 タップ play/pause（target・§9）** — commit `c88bbcf`/`1a1eb59`/`8d3807b`。裸動画タップで play/pause トグル・link 内動画はタップで遷移（link 優先）。案 B＝既存 `hitLink` の href 有無で判別＝engine 無改変。`onLink` にページ座標エコーバック・`userPaused`(sticky)/手動 play 優先/未タップ短絡。設計＝[`roadmap/03 §9`](../design/roadmap/03_video.md)・Plan＝[`implement/22`](../implement/22_video_tap_playpause_plan.md)。**device 検証は保留**。
+
+## 2. 次の一手（おすすめ順）
+
+1. **実機タスク（device 提供後にまとめて）**: ①API19（Android 4.4）実機スモーク〔未検証・レビュー Minor-5〕 ②tap play/pause の device 検証 ③unmute の device 検証（音・フォーカス）④#anchor の Android 実スクロール UI 実装（`setScrollY`＋onLink 分岐＋anchor Y の JNI getter）。すべて実機必須。[[android-build-toolchain]] §実機テストの型。
+2. **architecture 昇格 ratify**（人間・§昇格先予約が揃った）: 05/07/08/09/02/10/03/11/12/13 を architecture/01・02 へ吸収し roadmap を撤去。
+3. **backlog の残ホスト検証可テーマ**: 禁則の分離禁則/追い込み・ビューポート単位描画・CSS 拡張・禁則の `<a name>` 完全対応（run に要素 node index）等（[`roadmap/04`](../design/roadmap/04_backlog.md)）。
+4. **ホスト動画再生バックエンド選定**（[`roadmap/03 §6`](../design/roadmap/03_video.md)・優先度低）。
+
+## 3. 環境・検証の型
+
+- **実機未接続**（前セッションで切断・後日提供待ち）。エミュレータは本ホスト（Apple M2）で API19 起動不可（[[android-build-toolchain]] 記録）。
+- ホスト検証: `cargo test --workspace`（268 緑）・`cargo run -p shell-host --example render_fixture -- <URL> <out.png> [幅] [scale]`（スクリーン収録権限無し→PNG を Read で視認）。
+- APK ビルド: `android/build_apk.sh`（`.so`＋Java・署名まで）。この端末で毎回ビルド成功を確認。
+- レビュー規約: DEVELOPMENT §5.4（多観点・独立 reviewer サブエージェント・blocker/Major/Minor＋CONFIRMED/PLAUSIBLE）。デモ段階特例（§5.1）で人間 ratify 不要（独立レビュー APPROVE＋ログ機構）。
