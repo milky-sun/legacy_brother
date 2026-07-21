@@ -226,14 +226,19 @@ public final class BrowserActivity extends Activity
     }
 
     @Override
-    public void onLink(String href, int imageNode, int pageX, int pageY) {
+    public void onLink(String href, int anchorY, int imageNode, int pageX, int pageY) {
         if (destroyed) {
             return; // 破棄後に届いた遅延 hitLink post は無視（onVideos/onScroll と対称・Nit）
         }
-        // 1 タップの解決順＝link → video → image（roadmap/20 §4・動画 §9 と同居）。
-        // 3 者の hit 領域は互いに素だが documented 順序を保つ。
+        // 1 タップの解決順＝link → anchor → video → image（roadmap/13・20・動画 §9 と同居）。
+        // 各 hit 領域は互いに素だが documented 順序を保つ。
         if (href != null) {
             loadUrl(href, true); // link 優先（link 内動画/画像はここで遷移＝取得/トグルしない）
+            return;
+        }
+        // 同一ページアンカー（#foo）＝絶対スクロール（navigate しない＝reload 退行防止・roadmap/13）。
+        if (anchorY >= 0) {
+            engine.scrollTo(anchorY);
             return;
         }
         // 裸動画（link 矩形なし）のタップ＝play/pause トグル（roadmap/03 §9.2）。ヒットしたら消費。

@@ -335,6 +335,25 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_hitImage(
     }
 }
 
+/// `int hitAnchor(long h, int pageX, int pageY)` — 同一ページアンカー（`#foo`）のヒットテスト
+/// （roadmap/13→architecture/01 §7・§8）。ヒットしたアンカーの目標スクロール Y（physical px・非負）。
+/// アンカー無し/無効ハンドルは -1（有効な Y は非負ゆえ -1 と衝突しない・Y=0=先頭も区別可能）。
+/// リンク判定の後・動画/画像判定の前に呼ぶ契約（`hitLink` と排他）。読み取りのみ＝session_ref。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_hitAnchor(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+    page_x: jint,
+    page_y: jint,
+) -> jint {
+    // SAFETY: 単一スレッド契約。読み取りのみ＝session_ref。
+    let Some(session) = (unsafe { session_ref(h) }) else {
+        return -1;
+    };
+    session.hit_anchor(page_x as f32, page_y as f32).unwrap_or(-1)
+}
+
 /// `int frameVideoCount(long h)` — 現在 Frame の動画オーバーレイ矩形の数。無効/Frame 無しは 0。
 #[no_mangle]
 pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_frameVideoCount(

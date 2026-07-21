@@ -45,6 +45,9 @@ final class NativeEngine {
     /** 未取得画像プレースホルダのヒットテスト。対象 img の DOM ノード index。無し/無効は -1。 */
     static native int hitImage(long h, int pageX, int pageY);
 
+    /** 同一ページアンカー（#foo）のヒットテスト。目標スクロール Y（physical px・非負）。無し/無効は -1。 */
+    static native int hitAnchor(long h, int pageX, int pageY);
+
     /** node の未取得画像を取得して再フェッチせず再 render。戻り＝エラーコード（0=成功）。 */
     static native int loadImage(long h, int node, int cssWidth, float scale);
 

@@ -112,6 +112,21 @@ impl Session {
             .map(|l| l.href.as_str())
     }
 
+    /// 同一ページアンカー（`#foo`）のヒットテスト（roadmap/13→architecture/01 §7・§8）。
+    /// ヒットしたアンカーリンクの目標スクロール Y（physical px・非負）を返す。JNI 側が
+    /// scrollTo に渡す。`hit_link`（`anchor_y.is_none` の navigate リンクのみ）と排他で、
+    /// こちらは `anchor_y.is_some` のアンカーリンクのみを見る。ホスト `hit_link`→
+    /// `ClickAction::Anchor(y)`（`shell-host/src/main.rs:637`）と同じ意味。
+    pub fn hit_anchor(&self, page_x: f32, page_y: f32) -> Option<i32> {
+        let frame = self.frame.as_ref()?;
+        frame
+            .links
+            .iter()
+            .find(|l| l.anchor_y.is_some() && l.rect.contains(page_x, page_y))
+            .and_then(|l| l.anchor_y)
+            .map(floor_i32)
+    }
+
     /// 未取得画像プレースホルダのヒットテスト（roadmap/20）。ページ座標（スクロール加算は
     /// Java 側）でヒットした `<img>` の DOM arena index を返す。リンク判定の後に呼ぶ契約
     /// （`<a><img>` は遷移が優先——shell-host `hit_image` と同型）。取得済み img は engine が
@@ -327,10 +342,45 @@ mod tests {
             anchor.rect.y + anchor.rect.h / 2.0,
         );
         let (nx, ny) = (nav.rect.x + nav.rect.w / 2.0, nav.rect.y + nav.rect.h / 2.0);
-        // アンカーリンクの中心では hit_link は None（reload 退行防止・architecture/01 §2.3）。
+        // アンカーリンクの中心では hit_link は None（reload 退行防止・architecture/01 §7）。
         assert_eq!(s.hit_link(ax, ay), None);
         // navigate リンクの中心では href を返す（従来どおり）。
         assert_eq!(s.hit_link(nx, ny), Some("http://e/next"));
+    }
+
+    #[test]
+    fn hit_anchor_returns_target_y_only_for_in_page_anchor() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        // navigate リンク（/next）と同一ページアンカー（#sec→h2 id）を 1 本ずつ。
+        let net = html_net(
+            "<body><p><a href=\"/next\">外</a> <a href=\"#sec\">内</a></p>\
+             <h2 id=\"sec\">節</h2></body>",
+            "http://e/",
+        );
+        let mut s = Session::new(&font, net).unwrap();
+        assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
+        let frame = s.frame().unwrap();
+        let nav = frame.links.iter().find(|l| l.anchor_y.is_none()).unwrap();
+        let anchor = frame.links.iter().find(|l| l.anchor_y.is_some()).unwrap();
+        let (ax, ay) = (
+            anchor.rect.x + anchor.rect.w / 2.0,
+            anchor.rect.y + anchor.rect.h / 2.0,
+        );
+        let (nx, ny) = (nav.rect.x + nav.rect.w / 2.0, nav.rect.y + nav.rect.h / 2.0);
+        // アンカーリンク中心では目標 Y・hit_link は None（排他）。
+        let y = s.hit_anchor(ax, ay).expect("アンカーは目標 Y を返す");
+        // 目標 Y は当該リンクの anchor_y を floor した pass-through（Nit 回収＝非負の自明成立でなく
+        // 実際の目標値を締める）。h2 は数セクション下ゆえ正値。
+        assert_eq!(y, floor_i32(anchor.anchor_y.unwrap()), "anchor_y の floor を返す");
+        assert!(y > 0, "本 fixture では目標は先頭より下＝正値");
+        assert_eq!(s.hit_link(ax, ay), None);
+        // navigate リンク中心では hit_anchor は None・hit_link が href。
+        assert_eq!(s.hit_anchor(nx, ny), None);
+        assert_eq!(s.hit_link(nx, ny), Some("http://e/next"));
+        // どちらでもない遥か外は両方 None。
+        assert_eq!(s.hit_anchor(nx + 100000.0, ny + 100000.0), None);
     }
 
     #[test]

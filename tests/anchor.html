@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+<head>
+  <title>アンカーテスト</title>
+  <style>
+    body { font-size: 16px; }
+    .sec { border: 2px solid #333333; padding: 12px; margin: 12px 0; }
+    #bottom { color: #cc0000; }
+  </style>
+</head>
+<body>
+  <h1>ページ内リンク #anchor の検証</h1>
+  <p><a href="#bottom">→ 最下部セクションへジャンプ</a></p>
+  <p><a href="basic.html">（比較）通常リンク: basic.html へ遷移</a></p>
+
+  <div class="sec"><p>セクション 1。折り返し確認のため長めの文章。The quick brown fox jumps over the lazy dog. 日本語と Latin の混在テキストを敷き詰めて、ページを縦に十分長くしてスクロール余地を作る。あいうえおかきくけこさしすせそたちつてとなにぬねの。</p></div>
+  <div class="sec"><p>セクション 2。The quick brown fox jumps over the lazy dog. まみむめもやゆよらりるれろわをん。折り返しと縦の伸長を確保するための埋め草テキスト。</p></div>
+  <div class="sec"><p>セクション 3。Lorem ipsum dolor sit amet, consectetur adipiscing elit. 日本語の段落も混ぜる。かきくけこさしすせそ。</p></div>
+  <div class="sec"><p>セクション 4。埋め草。The quick brown fox jumps over the lazy dog. たちつてと。</p></div>
+  <div class="sec"><p>セクション 5。埋め草。あいうえお。Lorem ipsum dolor sit amet.</p></div>
+  <div class="sec"><p>セクション 6。埋め草。なにぬねの。The quick brown fox.</p></div>
+  <div class="sec"><p>セクション 7。埋め草。はひふへほ。Lorem ipsum.</p></div>
+  <div class="sec"><p>セクション 8。埋め草。まみむめも。The quick brown fox jumps.</p></div>
+
+  <h2 id="bottom">最下部セクション（アンカー目標）</h2>
+  <p>ここが <code>#bottom</code> の目標。アンカーリンクをタップすると、この見出しが画面上端付近へ来る（clamp されない＝上端着地）。</p>
+  <!-- #bottom の後にビューポート 1 画面分以上の後続本文を置き、anchorY < max_scroll を保証して
+       「上端着地」を決定的に検証する（レビュー Minor 回収）。 -->
+  <div class="sec"><p>後続 1。埋め草。The quick brown fox jumps over the lazy dog. あいうえおかきくけこさしすせそ。縦の余地を作るための本文。</p></div>
+  <div class="sec"><p>後続 2。埋め草。たちつてとなにぬねの。Lorem ipsum dolor sit amet, consectetur adipiscing elit.</p></div>
+  <div class="sec"><p>後続 3。埋め草。はひふへほまみむめも。The quick brown fox jumps over the lazy dog.</p></div>
+  <div class="sec"><p>後続 4。埋め草。やゆよらりるれろわをん。Lorem ipsum dolor sit amet.</p></div>
+  <div class="sec"><p>後続 5。埋め草。あいうえおかきくけこ。The quick brown fox.</p></div>
+  <div class="sec"><p>後続 6。埋め草。さしすせそたちつてと。Lorem ipsum.</p></div>
+</body>
+</html>

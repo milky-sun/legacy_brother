@@ -35,13 +35,15 @@ final class EngineThread {
         /** navigate/rerender 完了。code=エラーコード（0=成功・負でもエラーページ表示済み）。 */
         void onNavigated(String url, String title, int code, boolean truncated);
         /**
-         * hitLink＋hitImage の結果。href＝ヒットしたリンク（無しは null）。imageNode＝未取得画像
-         * プレースホルダのヒットノード index（無しは -1・roadmap/20）。pageX/pageY＝両ヒットテストが
-         * 使ったページ座標（物理 px・view 座標＋権威 scrollY）。href==null のとき pageX/pageY で裸動画の
-         * play/pause 判定に使う（roadmap/03 §9.2）。UI は link→video→image の順で 1 タップを解決する。
-         * 座標を 1 往復でエコーバックし共有フィールド退避を避ける（連続タップ取り違え/scrollY 二重出所を排除）。
+         * hitLink＋hitAnchor＋hitImage の結果。href＝ヒットしたリンク（無しは null）。anchorY＝同一
+         * ページアンカーの目標スクロール Y（無しは -1・>=0=絶対スクロール先・roadmap/13）。imageNode＝
+         * 未取得画像プレースホルダのヒットノード index（無しは -1・roadmap/20）。pageX/pageY＝各ヒット
+         * テストが使ったページ座標（物理 px・view 座標＋権威 scrollY）。href==null のとき pageX/pageY で
+         * 裸動画の play/pause 判定に使う（roadmap/03 §9.2）。UI は link→anchor→video→image の順で 1 タップ
+         * を解決する。座標を 1 往復でエコーバックし共有フィールド退避を避ける（連続タップ取り違え/scrollY
+         * 二重出所を排除）。
          */
-        void onLink(String href, int imageNode, int pageX, int pageY);
+        void onLink(String href, int anchorY, int imageNode, int pageX, int pageY);
         /**
          * navigate/rerender 完了時の動画オーバーレイ矩形リスト（無ければ空）。
          * shell がこの矩形にネイティブ動画サーフェスを重ねる（roadmap/03 §2）。破壊的 rebuild。
@@ -181,6 +183,20 @@ final class EngineThread {
     }
 
     /**
+     * 同一ページアンカー（#foo）の絶対スクロール（roadmap/13）。目標 Y（physical px・page 座標）へ
+     * scrollY を設定し clamp して再 blit のみ（再フェッチ・再 render しない＝reload 退行防止）。
+     * scrollY の唯一の所有者は engine thread（scrollBy と対称・絶対指定）。
+     */
+    void scrollTo(final int targetY) {
+        engineHandler.post(() -> {
+            scrollY = targetY;
+            clampScroll();
+            blit();
+            notifyScroll(); // 動画オーバーレイをスクロールに追従（roadmap/03 §5）
+        });
+    }
+
+    /**
      * ヒットテスト。引数は SurfaceView 相対の view 座標で、engine 側で scrollY を足して
      * ページ座標に直す（scrollY を UI と二重管理しないため）。結果を onLink で通知。
      */
@@ -192,13 +208,14 @@ final class EngineThread {
             final int pageX = viewX;
             final int pageY = viewY + scrollY;
             byte[] href = NativeEngine.hitLink(handle, pageX, pageY);
-            // 同一 pageX/pageY で画像プレースホルダも引く（1 往復・座標一貫）。無し/無効は -1。
+            // 同一 pageX/pageY でアンカー・画像プレースホルダも引く（1 往復・座標一貫）。無し/無効は -1。
+            final int anchorY = NativeEngine.hitAnchor(handle, pageX, pageY);
             final int imageNode = NativeEngine.hitImage(handle, pageX, pageY);
             final String s = (href == null) ? null : new String(href, StandardCharsets.UTF_8);
             final Listener l = listener;
             if (l != null) {
-                // ページ座標＋画像ノードをエコーバック（UI が link→video→image の順で解決）。
-                mainHandler.post(() -> l.onLink(s, imageNode, pageX, pageY));
+                // 座標＋アンカー Y＋画像ノードをエコーバック（UI が link→anchor→video→image の順で解決）。
+                mainHandler.post(() -> l.onLink(s, anchorY, imageNode, pageX, pageY));
             }
         });
     }
