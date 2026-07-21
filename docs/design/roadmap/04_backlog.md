@@ -19,7 +19,7 @@
 | ~~取得の非同期化~~（[`10`](10_async_fetch.md) へ起票済） | 現状ナビゲーション時に UI スレッドで同期 fetch（timeout 15s）。大きなページで固まる → shell-host の worker スレッド化で消化 | architecture/01 §engine API |
 | HTTP keep-alive | httpmin は Connection: close 固定（roadmap/02）。接続再利用で多資源ページを高速化 | architecture/02 §Net |
 | fetch の全体デッドライン | socket 単位 timeout では slow-drip サーバに切れない（httpmin 経路＝hal-android・一本化後は hal-host も同様——[`06`](06_http_state.md)） | architecture/02 §Net |
-| urlmin の入力衛生 | 制御文字を reject/percent-encode しない（httpmin 側の wire ガードで防御中——責務の正筋は urlmin） | architecture/01 §URL 解決 |
+| ~~urlmin の入力衛生~~（[`12`](12_url_hygiene.md) へ起票・実装/ホスト検証済） | 制御文字を reject/percent-encode しない（httpmin 側の wire ガードで防御中——責務の正筋は urlmin） | architecture/01 §URL 解決 |
 | PSL 縮約版の同梱 | Public Suffix List 不採用の逸脱（[`06 §意図的逸脱`](06_http_state.md)）。マルチラベル suffix へのスーパークッキーを塞ぐ | architecture/02 §HTTP 状態層 |
 | SameSite 判定・third-party 制限 | fetch に first-party 文脈が要る（trait 面変更）。**フォーム対応（POST）時に必須化**（[`06 §意図的逸脱`](06_http_state.md)） | architecture/02 §HTTP 状態層 |
 | 恒久 redirect のキャッシュ | 301/308 の redirect 先記憶（現設計は redirect を経た応答を保存しない——[`06 §キャッシュ`](06_http_state.md)） | architecture/02 §HTTP 状態層 |
