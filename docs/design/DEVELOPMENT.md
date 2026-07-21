@@ -157,6 +157,7 @@ doc 単位でなく**節（見出し）単位で設計の鮮度を可視化**し
 1. **feature unification による std 混入**: no_std クレートの依存が、ワークスペース内の別クレート経由で std feature を有効化されて壊れる。`cargo build -p <crate>` の単体ビルドと `cargo tree` で検査する。
 2. **usize 減算の underflow**: レイアウト演算（`width - margin` 等）は負になり得る。`saturating_sub`/`checked_sub` を既定にする（release では wrap して「無限幅」バグとして顕在化する）。
 3. **全ページ RGBA のメモリ爆発**: バッファは 幅×高さ×4 byte。高さ上限ガードを必ず入れる（上限なしだと巨大ページで OOM）。
+4. **非 atomic な永続化書き込み**: 設定・履歴・Cookie・キャッシュ等のファイル永続化を `std::fs::write` 等で本体へ直接 truncate→write すると、プロセス中断（kill/panic/worker detach）で**部分書き**になりデータ損失。**temp 書き＋同一 dir rename**（POSIX rename は atomic）で本体を「旧完全 or 新完全」に保つ。レビュー観点＝**crash consistency（プロセス死・ページキャッシュ生存＝rename atomicity で十分）と power-loss durability（電源断＝temp の `sync_all`＋親 dir fsync が要）を分離**して過不足を判定する／temp+rename は crash 時に orphan temp を残す→GC 要否と、read・列挙経路が temp を拾わないか（許可キー集合外・`read_dir` 不在）を確認する／`std::fs::rename` は Windows でも `MOVEFILE_REPLACE_EXISTING` で既存を置換する（生 `rename(2)`/`MoveFile` と混同しない）。出自＝roadmap/16 HostStorage atomic 化のレビュー（2026-07-21）。
 
 ## 5. 進め方（設計↔実装の循環・多観点レビュー）
 
