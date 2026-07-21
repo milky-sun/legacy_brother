@@ -4,8 +4,13 @@
 //! JSON 化は shell の責務（architecture/02 §trait 契約）。
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use hal::Storage;
+
+/// temp ファイル名の連番（プロセス内一意化。`pid` と併せ temp 衝突を排除する。
+/// correctness には非依存で並行 writer の temp 相互破壊を避ける安全策——roadmap/16）
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub struct HostStorage {
     dir: PathBuf,
@@ -54,13 +59,28 @@ impl Storage for HostStorage {
     }
 
     fn put(&mut self, key: &str, value: &[u8]) {
-        if let Some(path) = self.path_for(key) {
-            // 書き込み失敗は黙殺せず stderr へ（shell はブラウザ継続）
-            if let Err(e) = std::fs::write(&path, value) {
-                eprintln!("storage put failed: {}: {e}", path.display());
-            }
-        } else {
+        // キー検証を先行（不正キーは temp も本体も作らない——挙動不変）
+        let Some(path) = self.path_for(key) else {
             eprintln!("storage put rejected: invalid key {key:?}");
+            return;
+        };
+        // atomic 置換: temp へ書き切ってから同一 dir 内で rename する。
+        // プロセス中断（kill/panic/worker detach）で本体が部分書きに
+        // ならないことを保証する（roadmap/16）。temp 名は許可キー集合
+        // （[A-Za-z0-9_-]）外の '.' を含むため get からは読まれない。
+        // 書き込み/rename 失敗は黙殺せず stderr へ（shell はブラウザ継続）。
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = self
+            .dir
+            .join(format!(".{key}.tmp.{}.{seq}", std::process::id()));
+        if let Err(e) = std::fs::write(&tmp, value) {
+            eprintln!("storage put failed (tmp write): {}: {e}", tmp.display());
+            let _ = std::fs::remove_file(&tmp);
+            return;
+        }
+        if let Err(e) = std::fs::rename(&tmp, &path) {
+            eprintln!("storage put failed (rename): {}: {e}", path.display());
+            let _ = std::fs::remove_file(&tmp);
         }
     }
 
@@ -122,5 +142,56 @@ mod tests {
         assert_eq!(s.get("../evil"), None);
         assert_eq!(s.get("a/b"), None);
         assert_eq!(s.get(""), None);
+    }
+
+    /// クリーンな dir を用意（列挙検証用・parallel test の相互干渉を避け一意名）
+    fn clean_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("lb_storage_{tag}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// 既存キーへの再 put は rename 上書きで新内容へ差し替わる（roadmap/16）
+    #[test]
+    fn put_overwrites_atomically() {
+        let dir = clean_dir("overwrite");
+        let mut s = HostStorage::with_dir(dir.clone()).unwrap();
+        s.put("cache_a", b"old");
+        s.put("cache_a", b"newer-and-longer");
+        assert_eq!(s.get("cache_a").as_deref(), Some(&b"newer-and-longer"[..]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// put 成功後に temp 残骸（`.tmp.` を含む名前）が残らない（rename 済み）
+    #[test]
+    fn put_leaves_no_temp_files() {
+        let dir = clean_dir("notmp");
+        let mut s = HostStorage::with_dir(dir.clone()).unwrap();
+        s.put("bookmarks", b"[1]");
+        s.put("history", b"[]");
+        s.put("bookmarks", b"[1,2]"); // 上書き
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names.iter().all(|n| !n.contains(".tmp.")),
+            "temp 残骸なし: {names:?}"
+        );
+        // 本体は最新内容で残る
+        assert_eq!(s.get("bookmarks").as_deref(), Some(&b"[1,2]"[..]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 不正キーの put は本体も temp も作らない（キー検証先行）
+    #[test]
+    fn put_rejects_invalid_key_without_temp() {
+        let dir = clean_dir("invalidkey");
+        let mut s = HostStorage::with_dir(dir.clone()).unwrap();
+        s.put("../evil", b"x");
+        s.put("a/b", b"y");
+        let count = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(count, 0, "不正キーは本体も temp も作らない");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
