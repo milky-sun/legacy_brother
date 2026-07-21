@@ -34,8 +34,13 @@ final class EngineThread {
     interface Listener {
         /** navigate/rerender 完了。code=エラーコード（0=成功・負でもエラーページ表示済み）。 */
         void onNavigated(String url, String title, int code, boolean truncated);
-        /** hitLink の結果（href、ヒット無しは null）。 */
-        void onLink(String href);
+        /**
+         * hitLink の結果（href、ヒット無しは null）。pageX/pageY＝hitLink が使ったページ座標
+         * （物理 px・view 座標＋権威 scrollY）。href==null のとき裸動画の play/pause 判定に使う
+         * （roadmap/03 §9.2・座標をエコーバックして共有フィールド退避を避ける＝連続タップ取り違え/
+         * scrollY 二重出所を排除）。
+         */
+        void onLink(String href, int pageX, int pageY);
         /**
          * navigate/rerender 完了時の動画オーバーレイ矩形リスト（無ければ空）。
          * shell がこの矩形にネイティブ動画サーフェスを重ねる（roadmap/03 §2）。
@@ -177,13 +182,14 @@ final class EngineThread {
             if (handle == 0) {
                 return;
             }
-            int pageX = viewX;
-            int pageY = viewY + scrollY;
+            final int pageX = viewX;
+            final int pageY = viewY + scrollY;
             byte[] href = NativeEngine.hitLink(handle, pageX, pageY);
             final String s = (href == null) ? null : new String(href, StandardCharsets.UTF_8);
             final Listener l = listener;
             if (l != null) {
-                mainHandler.post(() -> l.onLink(s));
+                // ページ座標をエコーバック（href==null なら UI が裸動画の play/pause 判定に使う）。
+                mainHandler.post(() -> l.onLink(s, pageX, pageY));
             }
         });
     }

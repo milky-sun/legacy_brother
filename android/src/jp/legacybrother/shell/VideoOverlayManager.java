@@ -9,6 +9,7 @@ import android.view.View;
 import android.widget.FrameLayout;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -38,6 +39,14 @@ final class VideoOverlayManager {
     private final FrameLayout container;
     private final List<Overlay> overlays = new ArrayList<>();
     private int scrollY;
+    /** タップ play/pause の手動再生優先度に使う単調増加カウンタ（トグル毎に ++・roadmap/03 §9.3）。 */
+    private long playSeqCounter;
+    /**
+     * このページでユーザがタップ play/pause を一度でも行ったか（{@link #togglePlaybackAt} で立てる・
+     * 新ページの {@link #setVideos} でリセット）。未タップ（＝共通ケース）は reposition を
+     * 現行の挿入順単一走査へ短絡し、スクロール毎の確保／ソートを避ける（レビュー Minor-2）。
+     */
+    private boolean userInteracted;
 
     VideoOverlayManager(FrameLayout container) {
         this.container = container;
@@ -52,6 +61,8 @@ final class VideoOverlayManager {
         boolean prepared;
         boolean shouldPlay; // 可視かつ同時再生上限内
         boolean errored;    // onError 済（以後 start/isPlaying を呼ばない）
+        boolean userPaused; // ユーザが明示 pause（sticky・自動再生から除外・§9.3）
+        long userPlaySeq;   // ユーザ手動 play の優先度（大＝優先。既定 0＝未タップ・§9.3）
 
         Overlay(VideoInfo info, TextureView view) {
             this.info = info;
@@ -70,6 +81,8 @@ final class VideoOverlayManager {
     void setVideos(List<VideoInfo> videos, int scrollY) {
         clear();
         this.scrollY = scrollY;
+        userInteracted = false; // 新ページ＝タップ介入をリセット（旧単一走査へ戻す）
+        playSeqCounter = 0;
         for (VideoInfo v : videos) {
             TextureView tv = new TextureView(container.getContext());
             tv.setClickable(false); // タッチを下の SurfaceView へ透過
@@ -103,9 +116,13 @@ final class VideoOverlayManager {
     }
 
     /**
-     * スクロール/リサイズ時に各オーバーレイの画面位置を再計算（roadmap/03 §5）。
-     * 画面Y（container 内）= pageY − scrollY。ビューポート外は GONE＋pause。可視は先頭
-     * {@link #MAX_CONCURRENT_PLAYBACK} 本のみ再生。
+     * スクロール/リサイズ時に各オーバーレイの画面位置を再計算（roadmap/03 §5・§9.3）。
+     * 画面Y（container 内）= pageY − scrollY。ビューポート外は GONE＋pause。可視かつ
+     * {@code !userPaused} の候補を {@code (userPlaySeq desc, index asc)} で並べ、先頭
+     * {@link #MAX_CONCURRENT_PLAYBACK} 本だけ再生する（手動 play 優先・§9.3）。
+     *
+     * <p><b>非回帰</b>: 未タップ時は全 overlay が {@code userPlaySeq=0} ゆえソートは index 昇順
+     * ＝挿入順で、選ばれる集合は現行「先頭 N 本」と一致する。
      */
     void reposition(int scrollY) {
         this.scrollY = scrollY;
@@ -113,26 +130,109 @@ final class VideoOverlayManager {
         // レイアウト前（getHeight()==0）は可視域を判定できない。表示は残して SurfaceTexture を
         // 初期化させつつ再生判定は保留し、レイアウト後に再評価する（画面外動画の誤 start 回避・Minor-6）。
         boolean laidOut = viewportH > 0;
-        int playing = 0;
-        for (Overlay o : overlays) {
+
+        if (!userInteracted) {
+            // 高速路（未タップ＝共通ケース・レビュー Minor-2）: 現行の挿入順単一走査。毎フレームの
+            // ヒープ確保／ソートを避け、タップ介入前は device 検証済みの旧挙動をそのまま保つ。
+            int playing = 0;
+            for (Overlay o : overlays) {
+                int top = o.info.pageY - scrollY;
+                boolean onScreen = laidOut && (top + o.info.pageH > 0) && (top < viewportH);
+                o.view.setX(o.info.pageX);
+                o.view.setY(top);
+                o.view.setVisibility((onScreen || !laidOut) ? View.VISIBLE : View.GONE);
+                if (onScreen && playing < MAX_CONCURRENT_PLAYBACK) {
+                    o.shouldPlay = true;
+                    playing++;
+                    startIfReady(o); // errored は no-op だが slot は消費（旧挙動保存）
+                } else {
+                    o.shouldPlay = false;
+                    pauseIfPlaying(o);
+                }
+            }
+            if (!laidOut && !overlays.isEmpty()) {
+                container.post(() -> reposition(this.scrollY));
+            }
+            return;
+        }
+
+        // タップ介入後: userPaused/errored を除外し、手動 play 優先で slot 割当（roadmap/03 §9.3）。
+        // 1. 位置・可視性を全 overlay に設定し、再生候補（onScreen かつ !userPaused かつ !errored）を集める。
+        final List<Integer> candidates = new ArrayList<>();
+        for (int i = 0; i < overlays.size(); i++) {
+            Overlay o = overlays.get(i);
             int top = o.info.pageY - scrollY;
             boolean onScreen = laidOut && (top + o.info.pageH > 0) && (top < viewportH);
             o.view.setX(o.info.pageX);
             o.view.setY(top);
             // レイアウト前 or 画面内は表示（surface 初期化）。レイアウト済みで完全に画面外なら GONE。
+            // userPaused でも onScreen なら VISIBLE 静止（poster/最終フレームを残す）。
             o.view.setVisibility((onScreen || !laidOut) ? View.VISIBLE : View.GONE);
-            if (onScreen && playing < MAX_CONCURRENT_PLAYBACK) {
-                o.shouldPlay = true;
-                playing++;
-                startIfReady(o);
+            // errored を候補から除けば、壊れた動画をタップしても slot を奪わず健全動画を止めない（Minor-1）。
+            if (onScreen && !o.userPaused && !o.errored) {
+                candidates.add(i);
             } else {
-                // 不可視 / 同時上限超過 / レイアウト前は再生しない（上限超過は VISIBLE 静止）。
+                // 不可視 / userPaused / errored / レイアウト前は再生しない（slot を消費しない）。
                 o.shouldPlay = false;
                 pauseIfPlaying(o);
             }
         }
+
+        // 2. 手動 play 優先（userPlaySeq desc）→挿入順（index asc）で並べ、先頭 N 本に slot 割当。
+        Collections.sort(candidates, (a, b) -> {
+            Overlay oa = overlays.get(a);
+            Overlay ob = overlays.get(b);
+            if (oa.userPlaySeq != ob.userPlaySeq) {
+                return Long.compare(ob.userPlaySeq, oa.userPlaySeq); // desc
+            }
+            return Integer.compare(a, b); // index asc（挿入順）
+        });
+        for (int rank = 0; rank < candidates.size(); rank++) {
+            Overlay o = overlays.get(candidates.get(rank));
+            if (rank < MAX_CONCURRENT_PLAYBACK) {
+                o.shouldPlay = true;
+                startIfReady(o);
+            } else {
+                // 同時上限を超えたあぶれ分は VISIBLE 静止（次段で N を実測調整）。
+                o.shouldPlay = false;
+                pauseIfPlaying(o);
+            }
+        }
+
         if (!laidOut && !overlays.isEmpty()) {
             container.post(() -> reposition(this.scrollY)); // レイアウト後に再評価
+        }
+    }
+
+    /**
+     * 裸動画のタップ play/pause トグル（roadmap/03 §9.2）。引数はページ座標（物理 px・
+     * {@code onLink} がエコーバックした hitLink 使用座標）。内包する overlay を挿入順に探し、
+     * 最初にヒットした 1 個をトグルする。ヒット無しは no-op。
+     *
+     * <ul>
+     *   <li>再生中 → {@code userPaused=true}（sticky・自動再生から除外）。</li>
+     *   <li>停止中 → {@code userPaused=false}＋手動優先度付与（{@code userPlaySeq})。</li>
+     * </ul>
+     * いずれも {@link #reposition} を再評価し、同時再生上限下で手動 play を最優先にし、
+     * pause で空いた slot を他の候補に回す。
+     */
+    void togglePlaybackAt(int pageX, int pageY) {
+        for (Overlay o : overlays) {
+            VideoInfo v = o.info;
+            boolean inside = pageX >= v.pageX && pageX < v.pageX + v.pageW
+                    && pageY >= v.pageY && pageY < v.pageY + v.pageH;
+            if (!inside) {
+                continue;
+            }
+            userInteracted = true; // 以後 reposition は手動優先/除外を効かせる路へ（Minor-2 短絡を解除）
+            if (isPlayingSafe(o)) {
+                o.userPaused = true; // reposition が候補から外して pause する
+            } else {
+                o.userPaused = false;
+                o.userPlaySeq = ++playSeqCounter; // 手動 play を最優先に
+            }
+            reposition(scrollY);
+            return; // 最初のヒットのみトグル
         }
     }
 
@@ -187,6 +287,18 @@ final class VideoOverlayManager {
         } catch (Exception e) {
             Log.e(TAG, "openPlayer 失敗 src=" + o.info.src + ": " + e);
             releaseOverlay(o);
+        }
+    }
+
+    /** Error/未 prepared/未生成を弾いた上で isPlaying を安全に問う（ISE ガード・§9.3 トグル判定用）。 */
+    private boolean isPlayingSafe(Overlay o) {
+        if (o.player == null || !o.prepared || o.errored) {
+            return false;
+        }
+        try {
+            return o.player.isPlaying();
+        } catch (IllegalStateException e) {
+            return false;
         }
     }
 

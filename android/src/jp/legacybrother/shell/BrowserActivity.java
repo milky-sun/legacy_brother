@@ -226,9 +226,16 @@ public final class BrowserActivity extends Activity
     }
 
     @Override
-    public void onLink(String href) {
+    public void onLink(String href, int pageX, int pageY) {
+        if (destroyed) {
+            return; // 破棄後に届いた遅延 hitLink post は無視（onVideos/onScroll と対称・Nit）
+        }
         if (href != null) {
-            loadUrl(href, true);
+            loadUrl(href, true); // link 優先（link 内動画はここで遷移＝play/pause しない）
+        } else {
+            // 裸動画（link 矩形なし）のタップ＝play/pause トグル（roadmap/03 §9.2）。
+            // ページ座標はエコーバック済（共有フィールド退避なし＝連続タップ/ scrollY 二重出所を排除）。
+            videoOverlays.togglePlaybackAt(pageX, pageY);
         }
     }
 
