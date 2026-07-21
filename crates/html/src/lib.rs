@@ -210,4 +210,52 @@ mod tests {
         let title = first_el(&d, "title");
         assert_eq!(d.text_content(title), "枯れ兄");
     }
+
+    #[test]
+    fn token_cap_truncates_element_flood_no_panic() {
+        // 極小要素の大量反復（roadmap/19 §5.1・資源バジェット）。上限
+        // 512K トークンを超える <b> を流しても panic せず、ノード数が
+        // 頭打ちになる（tolerant recovery＝以降の入力を読み飛ばす）。
+        let src = "<b>".repeat(600_000); // 600K StartTag > MAX_TOKENS(512K)
+        let d = parse(src.as_bytes());
+        // 上限が効けばノード数は入力の要素数(600K)より十分小さく、
+        // MAX_TOKENS 近傍で頭打ちになる。
+        assert!(d.node_count() < 600_000, "cap should truncate flood");
+        assert!(d.node_count() > 400_000, "should parse up to the cap");
+    }
+
+    #[test]
+    fn attr_cap_truncates_attr_flood_and_resumes_text() {
+        use alloc::string::String;
+        // 単一タグへの大量属性（roadmap/19 §5.1）。上限 1024 で打ち切り、
+        // '>' 以降のテキストへ正しく復帰する。
+        let mut src = String::from("<x");
+        for _ in 0..5000 {
+            src.push_str(" a");
+        }
+        src.push_str(">tail");
+        let d = parse(src.as_bytes());
+        let x = first_el(&d, "x");
+        if let NodeKind::Element(e) = &d.node(x).kind {
+            assert!(e.attrs.len() <= 1024, "attrs should be capped");
+        } else {
+            panic!("not element");
+        }
+        // 打ち切り後もタグ外テキストへ復帰している
+        assert!(d.text_content(d.root()).contains("tail"));
+    }
+
+    #[test]
+    fn normal_small_doc_unaffected_by_caps() {
+        // 上限未満の通常文書は従前どおり無改変にパースされる（非回帰）。
+        let d = parse(b"<div id=a class=b><p>hi</p></div>");
+        let div = first_el(&d, "div");
+        if let NodeKind::Element(e) = &d.node(div).kind {
+            assert_eq!(e.attr("id"), Some("a"));
+            assert_eq!(e.attr("class"), Some("b"));
+        } else {
+            panic!("not element");
+        }
+        assert_eq!(d.text_content(div), "hi");
+    }
 }

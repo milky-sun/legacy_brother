@@ -22,6 +22,18 @@ pub enum Token {
     Comment(String),
 }
 
+/// トークン数の上限（敵対的な極小要素の大量反復＝`<b></b>` 反復での
+/// `Vec<Token>` 膨張、ひいては下流の DOM arena・style の per-node 配列の
+/// 膨張を防ぐ）。上限到達で以降の入力を読み飛ばして打ち切る＝tolerant
+/// recovery（panic しない・roadmap/19 §5.1）。512K トークンで peak は
+/// 数十 MB に収まり 512MB 端末でも安全。
+const MAX_TOKENS: usize = 512 * 1024;
+
+/// 1 タグあたりの属性数の上限（単一タグへの大量属性 `<x a a a …>` での
+/// `attrs` Vec の増幅を防ぐ。上限到達で当該タグの残りを `>` まで読み飛ばす。
+/// 実 HTML で 1 要素 1024 属性は非現実的・roadmap/19 §5.1）。
+const MAX_ATTRS_PER_TAG: usize = 1024;
+
 pub fn tokenize(input: &str) -> Vec<Token> {
     let bytes = input.as_bytes();
     let len = bytes.len();
@@ -29,6 +41,10 @@ pub fn tokenize(input: &str) -> Vec<Token> {
     let mut i = 0;
 
     while i < len {
+        // トークン上限で打ち切り（roadmap/19 §5.1・以降の入力は無視＝degrade）
+        if tokens.len() >= MAX_TOKENS {
+            break;
+        }
         if bytes[i] == b'<' {
             // コメント / DOCTYPE
             if i + 1 < len && bytes[i + 1] == b'!' {
@@ -204,6 +220,20 @@ fn parse_start_tag(input: &str, start: usize) -> (Token, usize) {
                 }
                 if !attr_name.is_empty() {
                     attrs.push((attr_name, value));
+                    if attrs.len() >= MAX_ATTRS_PER_TAG {
+                        // 属性上限：当該タグの残りを '>' まで読み飛ばして
+                        // 打ち切る（roadmap/19 §5.1・panic せず degrade）。
+                        // 1024 属性超という adversarial 入力でのみ到達するため、
+                        // ここでは引用符内 '>' を尊重しない（意図的な simplicity・
+                        // 最悪でも早めの '>' で復帰し断片が text に漏れるだけ）。
+                        while j < len && bytes[j] != b'>' {
+                            j += 1;
+                        }
+                        if j < len {
+                            j += 1;
+                        }
+                        break;
+                    }
                 }
             }
         }
