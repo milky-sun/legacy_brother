@@ -11,6 +11,9 @@ import android.view.SurfaceHolder;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 /**
  * エンジン専用の単一スレッド。{@link NativeEngine}（Session）への<b>唯一の</b>呼び手で、
@@ -33,6 +36,11 @@ final class EngineThread {
         void onNavigated(String url, String title, int code, boolean truncated);
         /** hitLink の結果（href、ヒット無しは null）。 */
         void onLink(String href);
+        /**
+         * navigate/rerender 完了時の動画オーバーレイ矩形リスト（無ければ空）。
+         * shell がこの矩形にネイティブ動画サーフェスを重ねる（roadmap/03 §2）。
+         */
+        void onVideos(List<VideoInfo> videos);
     }
 
     private final HandlerThread thread;
@@ -123,6 +131,7 @@ final class EngineThread {
             refreshBitmap();
             blit();
             notifyNavigated(code);
+            notifyVideos();
         });
     }
 
@@ -138,6 +147,7 @@ final class EngineThread {
             clampScroll();
             blit();
             notifyNavigated(code);
+            notifyVideos();
         });
     }
 
@@ -261,6 +271,34 @@ final class EngineThread {
         final String t = (title == null) ? "" : new String(title, StandardCharsets.UTF_8);
         final String u = (url == null) ? "" : new String(url, StandardCharsets.UTF_8);
         mainHandler.post(() -> l.onNavigated(u, t, code, truncated));
+    }
+
+    /**
+     * 現在 Frame の動画オーバーレイ矩形を pull し、UI へ通知する。engine thread 上で count→各 index を
+     * 引くため index 空間は安定（同一 render 後・単一スレッド契約）。main へは immutable な
+     * {@link VideoInfo} List だけを渡す（Session を main で触らせない）。
+     */
+    private void notifyVideos() {
+        final Listener l = listener;
+        if (l == null) {
+            return;
+        }
+        int n = NativeEngine.frameVideoCount(handle);
+        final List<VideoInfo> videos = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            int[] r = NativeEngine.frameVideoRect(handle, i);
+            byte[] src = NativeEngine.frameVideoSrc(handle, i);
+            if (r == null || r.length != 4 || src == null) {
+                continue; // 範囲外/未解決は載せない（src 無し video は engine 側で既に除外済み）
+            }
+            byte[] poster = NativeEngine.frameVideoPoster(handle, i);
+            String posterStr = (poster == null) ? null : new String(poster, StandardCharsets.UTF_8);
+            videos.add(new VideoInfo(
+                    r[0], r[1], r[2], r[3],
+                    new String(src, StandardCharsets.UTF_8), posterStr));
+        }
+        final List<VideoInfo> immutable = Collections.unmodifiableList(videos);
+        mainHandler.post(() -> l.onVideos(immutable));
     }
 
     /** create 失敗（handle=0）で navigate/rerender されたとき、白画面のままにせず UI へ通知する。 */

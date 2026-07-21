@@ -19,7 +19,9 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use jni_sys::{jbyte, jbyteArray, jboolean, jclass, jfloat, jint, jlong, jobject, jsize, JNIEnv};
+use jni_sys::{
+    jbyte, jbyteArray, jboolean, jclass, jfloat, jint, jintArray, jlong, jobject, jsize, JNIEnv,
+};
 
 use crate::session::{CODE_INTERNAL, CODE_INVALID_URL};
 use crate::{AndroidNet, Session};
@@ -67,6 +69,35 @@ unsafe fn new_byte_array(env: *mut JNIEnv, data: &[u8]) -> jbyteArray {
     // SAFETY: arr は len 要素の配列、data は len バイトの有効領域（jbyte とバイト同一）。
     ((**env).v1_1.SetByteArrayRegion)(env, arr, 0, len, data.as_ptr() as *const jbyte);
     arr
+}
+
+/// `&[jint]` から新しい `int[]` を作る（確保失敗は null）。`new_byte_array` と同型。
+///
+/// # Safety
+/// `env` は有効な JNIEnv。
+unsafe fn new_int_array(env: *mut JNIEnv, data: &[jint]) -> jintArray {
+    let len = data.len() as jsize;
+    let arr = ((**env).v1_1.NewIntArray)(env, len);
+    if arr.is_null() {
+        // OOM は pending 例外を残す。null は「範囲外」等の正常値でもあるため例外をクリアして
+        // 純粋に null を返す（new_byte_array と同じ契約）。
+        // SAFETY: env は有効。ExceptionClear は pending 例外を消すのみ。
+        ((**env).v1_1.ExceptionClear)(env);
+        return core::ptr::null_mut();
+    }
+    // SAFETY: arr は len 要素の int 配列、data は len 個の有効領域。
+    ((**env).v1_1.SetIntArrayRegion)(env, arr, 0, len, data.as_ptr());
+    arr
+}
+
+/// no_std で使う f32→i32 の丸め（video 矩形はページ座標＝非負ゆえ round-half-up。
+/// 負値は 0 に丸める）。paint の `libm_ceil` と同じく core の f32 intrinsic 不在を回避する。
+fn round_i32(v: f32) -> jint {
+    if v <= 0.0 {
+        0
+    } else {
+        (v + 0.5) as jint
+    }
 }
 
 /// ハンドル(`long`)を `&mut Session` へ。null は None。navigate/rerender（状態変更）用。
@@ -264,6 +295,91 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_hitLink(
     match session.hit_link(page_x as f32, page_y as f32) {
         // SAFETY: env は有効・href は生存中の借用。
         Some(href) => unsafe { new_byte_array(env, href.as_bytes()) },
+        None => core::ptr::null_mut(),
+    }
+}
+
+/// `int frameVideoCount(long h)` — 現在 Frame の動画オーバーレイ矩形の数。無効/Frame 無しは 0。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_frameVideoCount(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+) -> jint {
+    // SAFETY: 単一スレッド契約。読み取りのみ＝session_ref。
+    unsafe { session_ref(h) }
+        .map(|s| s.frame_videos().len() as jint)
+        .unwrap_or(0)
+}
+
+/// `int[] frameVideoRect(long h, int index)` — `[x,y,w,h]`（ページ座標・物理 px）。
+/// 範囲外/無効ハンドルは null。右端・下端は `round(x+w)-round(x)` で導き、paint プレースホルダ
+/// との 1px 境界差を避ける（Plan Minor-1）。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_frameVideoRect(
+    env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+    index: jint,
+) -> jintArray {
+    // SAFETY: 単一スレッド契約。読み取りのみ＝session_ref。
+    let Some(session) = (unsafe { session_ref(h) }) else {
+        return core::ptr::null_mut();
+    };
+    let videos = session.frame_videos();
+    let Some(v) = usize::try_from(index).ok().and_then(|i| videos.get(i)) else {
+        return core::ptr::null_mut();
+    };
+    let r = v.rect;
+    let x = round_i32(r.x);
+    let y = round_i32(r.y);
+    let w = round_i32(r.x + r.w) - x;
+    let hgt = round_i32(r.y + r.h) - y;
+    // SAFETY: env は有効。
+    unsafe { new_int_array(env, &[x, y, w, hgt]) }
+}
+
+/// `byte[] frameVideoSrc(long h, int index)` — 再生元 src（絶対 URL・UTF-8）。範囲外/無効は null。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_frameVideoSrc(
+    env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+    index: jint,
+) -> jbyteArray {
+    // SAFETY: 単一スレッド契約。読み取りのみ＝session_ref。
+    let Some(session) = (unsafe { session_ref(h) }) else {
+        return core::ptr::null_mut();
+    };
+    let videos = session.frame_videos();
+    match usize::try_from(index).ok().and_then(|i| videos.get(i)) {
+        // SAFETY: env は有効・src は生存中の借用。
+        Some(v) => unsafe { new_byte_array(env, v.src.as_bytes()) },
+        None => core::ptr::null_mut(),
+    }
+}
+
+/// `byte[] frameVideoPoster(long h, int index)` — 静止画 poster（絶対 URL・UTF-8）。
+/// poster 無し/範囲外/無効は null。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_frameVideoPoster(
+    env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+    index: jint,
+) -> jbyteArray {
+    // SAFETY: 単一スレッド契約。読み取りのみ＝session_ref。
+    let Some(session) = (unsafe { session_ref(h) }) else {
+        return core::ptr::null_mut();
+    };
+    let videos = session.frame_videos();
+    match usize::try_from(index)
+        .ok()
+        .and_then(|i| videos.get(i))
+        .and_then(|v| v.poster.as_deref())
+    {
+        // SAFETY: env は有効・poster は生存中の借用。
+        Some(p) => unsafe { new_byte_array(env, p.as_bytes()) },
         None => core::ptr::null_mut(),
     }
 }

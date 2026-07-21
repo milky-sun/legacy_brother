@@ -42,6 +42,18 @@ final class NativeEngine {
     /** ページ座標のヒットテスト。href(UTF-8) or null。 */
     static native byte[] hitLink(long h, int pageX, int pageY);
 
+    /** 現在 Frame の動画オーバーレイ矩形の数（無効/Frame 無し=0）。 */
+    static native int frameVideoCount(long h);
+
+    /** index の動画矩形＝[x,y,w,h]（ページ座標・物理 px）。範囲外/無効は null。 */
+    static native int[] frameVideoRect(long h, int index);
+
+    /** index の再生元 src（絶対 URL・UTF-8）。範囲外/無効は null。 */
+    static native byte[] frameVideoSrc(long h, int index);
+
+    /** index の poster（絶対 URL・UTF-8）。poster 無し/範囲外/無効は null。 */
+    static native byte[] frameVideoPoster(long h, int index);
+
     static native byte[] currentTitleUtf8(long h);
 
     static native byte[] currentUrlUtf8(long h);

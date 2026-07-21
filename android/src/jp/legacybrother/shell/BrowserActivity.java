@@ -201,4 +201,17 @@ public final class BrowserActivity extends Activity
             loadUrl(href, true);
         }
     }
+
+    @Override
+    public void onVideos(java.util.List<VideoInfo> videos) {
+        // 増分 2a: 受け取り配線の検証（実機 logcat で矩形/src を確認）。
+        // 増分 2b でこのリストからネイティブ動画オーバーレイを構築する。
+        Log.i(TAG, "onVideos: count=" + videos.size());
+        for (int i = 0; i < videos.size(); i++) {
+            VideoInfo v = videos.get(i);
+            Log.i(TAG, "  video[" + i + "] rect=(" + v.pageX + "," + v.pageY
+                    + " " + v.pageW + "x" + v.pageH + ") src=" + v.src
+                    + " poster=" + v.poster);
+        }
+    }
 }

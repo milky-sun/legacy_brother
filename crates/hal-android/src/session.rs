@@ -11,7 +11,7 @@
 use alloc::boxed::Box;
 use alloc::string::String;
 
-use engine::{Document, Engine, Frame, LoadError};
+use engine::{Document, Engine, Frame, LoadError, VideoArea};
 use hal::{FontProvider, Net, NetError};
 
 /// navigate/rerender のエラーコード表（roadmap/02:164-167）。0=成功・負=失敗種別。
@@ -90,6 +90,13 @@ impl Session {
 
     pub fn frame(&self) -> Option<&Frame> {
         self.frame.as_ref()
+    }
+
+    /// 現在 Frame の動画オーバーレイ矩形リスト（ページ座標・物理 px）。Frame 無しは空。
+    /// JNI 側（`frameVideo*`）が index で引く。src 解決可能なものだけが載る（第1 closure の
+    /// 寛容除外——src も `<source>` も無い `<video>` は collect_videos が除く）。
+    pub fn frame_videos(&self) -> &[VideoArea] {
+        self.frame.as_ref().map(|f| f.videos.as_slice()).unwrap_or(&[])
     }
 
     /// ページ座標のヒットテスト（スクロール加算は Java 側）。リンク無しは None。
@@ -264,6 +271,63 @@ mod tests {
         s.navigate("http://e/", 320, 1.0);
         assert_eq!(s.rerender(480, 2.0), CODE_OK);
         assert!(s.frame().is_some());
+    }
+
+    #[test]
+    fn frame_videos_exposes_rects_and_absolutized_meta() {
+        let Some(font) = load_font_bytes() else {
+            return; // フォント不在環境（CI 等）はスキップ
+        };
+        // src 属性・poster・width/height 属性・相対 URL・src 無し（<source> も無し）を混ぜる。
+        let net = html_net(
+            "<html><head><title>v</title></head><body>\
+             <video width=\"240\" height=\"135\" poster=\"p.png\" src=\"movie.mp4\"></video>\
+             <video src=\"a/clip.webm\"></video>\
+             <video></video>\
+             </body></html>",
+            "http://example.com/dir/",
+        );
+        let mut s = Session::new(&font, net).unwrap();
+        assert_eq!(s.navigate("http://example.com/dir/", 800, 1.0), CODE_OK);
+        let vids = s.frame_videos();
+        // src 無しの 3 つ目は載らない（寛容除外）＝2 件。
+        assert_eq!(vids.len(), 2, "src 解決可能な video のみ");
+        // 1 つ目: 相対 src/poster が基底 http://example.com/dir/ で絶対化。
+        assert_eq!(vids[0].src, "http://example.com/dir/movie.mp4");
+        assert_eq!(vids[0].poster.as_deref(), Some("http://example.com/dir/p.png"));
+        // width/height 属性（240×135 CSS px）が矩形に反映（scale=1）。
+        assert!((vids[0].rect.w - 240.0).abs() < 1.0, "w={}", vids[0].rect.w);
+        assert!((vids[0].rect.h - 135.0).abs() < 1.0, "h={}", vids[0].rect.h);
+        // 2 つ目: <source> 無しで src 属性の相対 URL 絶対化・poster 無し。
+        assert_eq!(vids[1].src, "http://example.com/dir/a/clip.webm");
+        assert_eq!(vids[1].poster, None);
+    }
+
+    #[test]
+    fn frame_videos_scaled_rect_is_physical_px() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let net = html_net(
+            "<html><body><video width=\"100\" height=\"50\" src=\"m.mp4\"></video></body></html>",
+            "http://e/",
+        );
+        let mut s = Session::new(&font, net).unwrap();
+        // scale=2 で矩形は物理 px（links/framePixels と同じ正準）。
+        assert_eq!(s.navigate("http://e/", 800, 2.0), CODE_OK);
+        let v = &s.frame_videos()[0];
+        assert!((v.rect.w - 200.0).abs() < 1.0, "w={}", v.rect.w); // 100 CSS × 2
+        assert!((v.rect.h - 100.0).abs() < 1.0, "h={}", v.rect.h); // 50 CSS × 2
+    }
+
+    #[test]
+    fn frame_videos_empty_without_navigate() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let net = html_net("<p>x</p>", "http://e/");
+        let s = Session::new(&font, net).unwrap();
+        assert!(s.frame_videos().is_empty(), "navigate 前は空");
     }
 
     #[test]
