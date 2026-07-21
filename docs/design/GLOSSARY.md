@@ -23,6 +23,7 @@ closure＝「独立して収束させたい設計のまとまり」。名は意�
 | `charset-decode` | [`architecture/01 §HTML パース契約`](architecture/01_engine_pipeline.md)・crates/charsetmin | 入力バイト列の charset 検出（BOM/ヘッダ/meta）と Shift_JIS/EUC-JP・BOM 付き UTF-16→UTF-8 デコード |
 | `inline-style` | [`architecture/01 §CSS とスタイル解決`](architecture/01_engine_pipeline.md)・crates/{css,style} | `style` 属性を author 最優先（origin=2）でカスケードに注入 |
 | `table-layout` | [`architecture/01 §レイアウト`](architecture/01_engine_pipeline.md)・crates/layout | `<table>` の格子配置（行×列・fixed 風列幅・colspan・セル箱） |
+| `table-rowspan` | [`architecture/01 §レイアウト`](architecture/01_engine_pipeline.md)・crates/layout | `rowspan`（縦結合）＝グリッド占有追跡・行高 growth・残行数クランプ |
 | `table-borders` | [`architecture/01 §CSS/§レイアウト`](architecture/01_engine_pipeline.md)・crates/{style,layout} | テーブル罫線（`<table border>` hint＋`border-collapse:collapse` の二重罫線 1 本化） |
 | `kinsoku` | [`architecture/01 §レイアウト`](architecture/01_engine_pipeline.md)・crates/layout | 日本語組版の行頭/行末禁則（ぶら下げ・追い出し） |
 | `url-hygiene` | [`architecture/01 §URL 解決`](architecture/01_engine_pipeline.md)・crates/urlmin | URL 入力衛生（制御文字の除去/percent-encode・CRLF 注入無害化） |
