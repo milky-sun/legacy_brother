@@ -32,12 +32,33 @@ impl HostStorage {
             }
         };
         std::fs::create_dir_all(&dir)?;
-        Ok(HostStorage { dir })
+        let s = HostStorage { dir };
+        s.sweep_temp();
+        Ok(s)
     }
 
     pub fn with_dir(dir: PathBuf) -> std::io::Result<Self> {
         std::fs::create_dir_all(&dir)?;
-        Ok(HostStorage { dir })
+        let s = HostStorage { dir };
+        s.sweep_temp();
+        Ok(s)
+    }
+
+    /// 起動時 GC（roadmap/18）: 前回クラッシュで残った atomic put の temp 残骸
+    /// （`.<key>.tmp.<pid>.<seq>`）を一掃する。対象は「`.` 始まり かつ `.tmp.` を
+    /// 含む」名前のみ＝本体キー（`[A-Za-z0-9_-]`・`.` 無し）や無関係な dotfile は
+    /// 巻き込まない。best-effort（read_dir/remove の失敗は無視・初期化は継続）。
+    fn sweep_temp(&self) {
+        let Ok(rd) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        for entry in rd.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') && name.contains(".tmp.") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 
     fn path_for(&self, key: &str) -> Option<PathBuf> {
@@ -192,6 +213,38 @@ mod tests {
         s.put("a/b", b"y");
         let count = std::fs::read_dir(&dir).unwrap().count();
         assert_eq!(count, 0, "不正キーは本体も temp も作らない");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 初期化時 GC: temp 残骸（`.tmp.` 中間ファイル）だけ掃除し本体は残す（roadmap/18）
+    #[test]
+    fn init_sweeps_orphan_temp() {
+        let dir = clean_dir("gc");
+        std::fs::create_dir_all(&dir).unwrap();
+        // 本体キーファイル・複数の temp 残骸・`.tmp.` を含まない無関係 dotfile を植える
+        std::fs::write(dir.join("bookmarks"), b"[1]").unwrap();
+        std::fs::write(dir.join(".bookmarks.tmp.123.0"), b"partial").unwrap();
+        std::fs::write(dir.join(".history.tmp.999.7"), b"partial2").unwrap();
+        std::fs::write(dir.join(".keep"), b"x").unwrap(); // .tmp. を含まない dotfile
+        // with_dir が起動時 GC を走らせる
+        let s = HostStorage::with_dir(dir.clone()).unwrap();
+        assert!(
+            !dir.join(".bookmarks.tmp.123.0").exists(),
+            "temp 残骸は掃除される"
+        );
+        assert!(
+            !dir.join(".history.tmp.999.7").exists(),
+            "複数の temp 残骸も一括掃除"
+        );
+        assert!(
+            dir.join(".keep").exists(),
+            ".tmp. を含まない dotfile は巻き込まない"
+        );
+        assert_eq!(
+            s.get("bookmarks").as_deref(),
+            Some(&b"[1]"[..]),
+            "本体キーファイルは残る"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
