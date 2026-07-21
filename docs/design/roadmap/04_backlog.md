@@ -12,9 +12,9 @@
 | CSS `!important` | origin/詳細度と直交する優先度軸（inline-style 昇格時に逸脱明示・[`GLOSSARY inline-style`](GLOSSARY.md)） | architecture/01 §CSS |
 | テーブル拡張 | ~~`rowspan`~~・~~`border-collapse`~~（いずれも architecture/01 §4 へ実装/昇格済＝closure table-rowspan/table-borders）・`<caption>`/`<colgroup>`/`<col>`・`table-layout:auto`（table-layout 昇格の scope 外） | architecture/01 §レイアウト |
 | CJK 精緻化（字形・韓国語） | 「CJK は一級市民」（[`DEVELOPMENT §1.2`](../DEVELOPMENT.md)）の精緻化＝①地域別字形（簡体/繁体/日本字形の Han 統合差）の lang 対応フォント選択（現 FontProvider は単一 `sans_font()`＝trait 変更）②韓国語ハングルの折り返し（`is_cjk` の range 外）＋分かち書き。中韓レガシー charset は「charset 拡張」行に既出 | architecture/02 §FontProvider・01 §レイアウト |
-| 禁則の分離禁則・追い込み | `…`/`‥` の分割禁止・数字桁区切り、追い込み（前行末を繰り下げ）（kinsoku 昇格の scope 外） | architecture/01 §レイアウト |
+| 禁則の分離禁則・追い込み | 追い込み（前行末を繰り下げ＝現状の追い出しの代替）。**注（2026-07-22 調査）**: 「分離禁則」の主眼は既に充足済＝非 CJK・非空白は Latin word バッファに集約されるため（`inline.rs::collect_units:178-195`）、**数字桁区切り "1,000" も連続約物 "……"/"‥‥"（`…`=U+2026・`‥`=U+2025 は is_cjk 範囲外）も既に 1 Word で分割されない**。残りは追い込み（追い出しの代替＝別 justification 戦略・大がかり）と単独 `…` の行頭特殊扱い等の微差のみ＝低価値。着手時は scope を明確化すること（kinsoku 昇格の scope 外） | architecture/01 §レイアウト |
 | charset 拡張 | 宣言なしレガシーの統計自動判定・~~UTF-16~~（BOM 付きは実装/昇格済＝architecture/01 §2・BOM 無しは残）・ISO-2022-JP・中韓レガシー（Big5/GBK/EUC-KR）（charset-decode 昇格の scope 外） | architecture/01 §HTML パース契約 |
-| ページ内リンク拡張 | Android の実アンカースクロール UI（`setScrollY`＋JNI）・cross-page `path#foo` の遷移後スクロール・空 `<a name>`/インライン id の解決（in-page-anchor 昇格の scope 外・要 layout の run→要素 index） | architecture/01 §URL 解決・roadmap/02 |
+| ページ内リンク拡張 | ~~Android の実アンカースクロール UI~~（実装済＝`hit_anchor`+JNI `hitAnchor`+`EngineThread.scrollTo`・2026-07-22・[`implement/24`](../../implement/24_anchor_android_plan.md)）・cross-page `path#foo` の遷移後スクロール・空 `<a name>`/インライン id の解決・スクロールアニメーション（現状は即時ジャンプ）（in-page-anchor 昇格の scope 外・要 layout の run→要素 index） | architecture/01 §URL 解決・roadmap/02 |
 | フォーム部品オーバーレイ | input/button/select を動画と同型の「プラットフォームオーバーレイ矩形」で借用（HAL trait 化しない＝shell 層責務。パターンは [`03_video.md §2`](03_video.md) が確立） | architecture/01 §描画・02 §1 shell 層 |
 | タブ | 複数ページの開閉・切り替え（shell 層） | architecture/00 §三層構造 or 新 doc |
 | 検索バー統合 | アドレスバー入力を検索エンジンへフォールバック | architecture/00（shell 層） |
