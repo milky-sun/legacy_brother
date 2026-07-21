@@ -58,7 +58,7 @@ fuchrome は「サイトが拡張/DevTools/ユーザーを妨害する」手法�
 
 ## 3. 設計哲学 — 取得も保持も最小限／制御はユーザー／状態は残しリソースは返す [2026-7-22-threat-hardening]
 
-🔗依存: user 確定方針（2026-07-22）。レガシー端末（RAM 512MB 級）で敵対的サイトに殴られないための一貫姿勢。3 軸は独立の closure として育てる（§5 と backlog）:
+🔗依存: user 確定方針（2026-07-22）。レガシー端末（RAM 512MB 級）で敵対的サイトに殴られないための一貫姿勢。**原則の正典＝[`DEVELOPMENT §1.2 設計原則`](../DEVELOPMENT.md)**（2026-07-22 に法律として正典化済）——本節はその適用・展開。3 軸は独立の closure として育てる（§5 と backlog）:
 
 1. **最小取得（fetch-minimal by default）**: 文字・構造を先に描く。`<img>`/`<video>` は既定で **placeholder / caption** 表示に留め、**ユーザーがクリックしたときに初めて取得**する。全リソースの自動取得は**ユーザーが許可したサイト/セッションのみ**。帯域とメモリを既定で節約し、敵対的 bloat の取得コストを発生させない。→ backlog「遅延リソース読込」。
 2. **細粒度ポリシー（fine-grained, layered, user-customizable）**: 「何を読めるか / 何を運ぶか / 何を自動取得するか」を**サイト単位・リソース種別単位・cookie 単位**でユーザーが選べる、レイヤー化された制御 plane。cookie は「サイトがどれを読めるか」を個別粒度で選択。リダイレクト時の **egress 同意**（次ホストへ運ばれる cookie/パラメータを提示し go / no-go / データを外して行く）もこの層。→ backlog「細粒度ポリシー層」。
@@ -103,9 +103,18 @@ cookie/redirect/リソース種別の per-site ユーザーポリシー＋egress
 - **ユーザーがこのポリシーを per-site でカスタマイズ**できる。cookie は「サイトがどれを読めるか」を個別粒度で選択。
 - 実装は shell 層（ポリシー永続＋UI）＋エンフォース点（Net fetch・cookie アクセス・redirect）。大規模ゆえ **着手時に個別 doc 起票**（昇格先＝architecture/00 shell 層・02 §Net/§HTTP 状態層）。
 
-### 5.4 CSS の規模上限（follow-up・backlog）
+### 5.4 CSS の簡略化解釈戦略（設計・§3 哲学の CSS 適用・user 方針 2026-07-22）
 
-CSS パーサ（`crates/css`）はルール/セレクタ数を制限しない。巨大スタイルシートでメモリを食う。優先度は 5.1 より低い（外部 CSS は §2 の httpmin body 上限で raw は縛られ、遅延化（5.2）でも間接的に抑えられる）。**backlog**（昇格先＝architecture/01 §CSS）。
+CSS も敵対的に重く/害にできる（巨大セレクタ・計算爆発・透明オーバーレイ）。§3 哲学と「JS・CSS は犠牲可能ゲスト」則（正典＝[`DEVELOPMENT §1.2③`](../DEVELOPMENT.md)）を CSS へ適用し、**可読性を最優先し装飾は状況で捨てる**簡略化解釈を採る（JS の三層 triage と同型）:
+
+- **有界サブセット（spec カバレッジ §4）**: 現役・安定プロパティのみ解釈（現状 display/color/background-color/font-size/margin/padding/border/width/border-collapse）。未対応は無視（既存挙動）。新規は現役・安定を先に、実験的/変更途上は backlog。
+- **コスト/効果で優先度分類**（JS 効果分類 §7 と同型）:
+  - **内容の可読性に効く安価なもの**（`color`・`font-size`・`margin`・`display`・text 系）＝**高優先度・常に適用**。
+  - **純装飾で高コストなもの**（複雑セレクタ・大面積 background・shadow/filter・animation/transition）＝**低優先度・資源不足時は skip**（可読性に影響しないため犠牲にできる）。
+  - **敵対パターン**（`position`/`z-index`/`opacity`/`pointer-events` の透明オーバーレイ＝クリックジャッキング §5.5・巨大セレクタ列・属性/`:not()` セレクタ爆発）＝**skip または無害化**（fuchrome M12 の「削除でなく `pointer-events:none`＝レイアウト非破壊」方式）。
+- **有界評価**: セレクタ数・複雑度（結合子深さ）・ルール数に上限を置き、超過で degrade（skip・panic せず）。外部 CSS の raw バイトは §2 の httpmin `MAX_BODY_BYTES` で既に縛られ、遅延化（§5.2）でも間接的に抑えられる。
+- **犠牲可能なフォールバック**: CSS が高コスト/敵対的なら装飾を落とす（最悪はスタイルシート全体を捨て UA 既定へフォールバック）——**DOM・テキストは生存**（犠牲可能ゲスト則）。
+- **着手時に個別 doc 起票**（昇格先＝architecture/01 §CSS・§描画）。旧「CSS 規模上限」（ルール/セレクタ数の上限）は本戦略の「有界評価」に内包。
 
 ### 5.5 クリックジャッキング（CSS 拡張と同時対処・依存関係の明示）
 
@@ -114,7 +123,7 @@ CSS パーサ（`crates/css`）はルール/セレクタ数を制限しない。
 ## 6. 検証方針（第1 closure＝資源バジェット §5.1） [2026-7-22-threat-hardening]
 
 - **ホスト決定的テスト**: (a) `MAX_TOKENS` 超の HTML（極小要素の大量反復）で token/node 数が上限で頭打ち・panic しない・上限内は正しくパースされる、(b) 上限**未満**の通常ページが従前どおり無改変にパースされる（非回帰）、(c) 打ち切り位置でツリー不整合（未閉じで後続がルート直下へ流れる等）が既存の tolerant recovery 契約に収まる。`cargo test -p html`。
-- **非回帰**: `cargo test --workspace`（現在 303 緑）を割らない。既存の fixture 描画（`render_fixture`）が不変。
+- **非回帰**: `cargo test --workspace`（現在 306 緑）を割らない。既存の fixture 描画（`render_fixture`）が不変。
 - **独立コードレビュー**（[`DEVELOPMENT §5.4`](../DEVELOPMENT.md)・デモ特例 §5.1）。観点＝上限値の妥当性・degrade の優雅さ（打ち切りで token/tree 不整合を作らないか）・他 doc 整合・鉄律（core 無改変）・可観測性の要否。
 
 ## 7. JS 導入への前向き wiring [2026-7-22-threat-hardening]
@@ -122,9 +131,20 @@ CSS パーサ（`crates/css`）はルール/セレクタ数を制限しない。
 🔗依存: roadmap/javascript（未起票・JS サポートの本設計）。本節は「今の設計判断が JS 導入を殺さない」ための予約に徹する（未 ratify の JS 設計を焼き込まない——[`DEVELOPMENT §2.1`](../DEVELOPMENT.md)）。
 
 - **JS 実行の三層モデル（user 方針 2026-07-22）**: JS は三層で実装する——**①静的トリアージ**（軽い解釈で「すぐ/後回し/skip」に振り分け＝スケジューリング最適化・best-effort・`defer`/`async`/イベントハンドラ/idle と同型の「効果が要るとき実行」）／**②効果ゲート（capability）**（危険 API はダミー/不在・egress はポリシー同意＝§5.3。意図でなく**効果を chokepoint で押さえる**）／**③資源管理サンドボックス**（境界付きヒープ＋実行予算で隔離）。**核心の補正**: 任意コードの意図の静的判定は決定不能（Rice）かつ**難読化で破られる**（fuchrome T-18 多段難読化・T-01 の多形 debugger）ため、①は最適化に留め、**防御の本体は②③**に置く（fuchrome の「追跡列挙でなく native チョークポイント」の JS 版）。
+- **①静的トリアージの効果分類（user 方針 2026-07-22・triage の優先度ヒューリスティクス）**: コードを効果カテゴリで分類して優先度を決める——**リスキーなものは資源に関わらず切り捨て**／**低優先度かつ資源不足時に切り捨て**。分類:
+
+  | 効果カテゴリ | 優先度・扱い |
+  |---|---|
+  | 単純計算（pure computation） | Loop/計算量で render 優先度を決定（重い計算は後回し・予算内で実行） |
+  | DOM 操作：大面積要素の追加・既存要素へのオーバーレイ | **低優先度**（広告/クリックジャッキングの典型＝§5.5 と連動・効果ゲート②で無害化候補） |
+  | DOM 操作：CSS 操作 | 場合により低優先度（§5.4 の CSS コスト分類に従う） |
+  | DOM 操作：文字・内容の追加 | **高優先度**（コンテンツ本体の可能性が高い） |
+  | Listener 追加 | 操作内容で分類して優先度決定（入力/操作系は高め・観測/送信系は低め＝§5.3 egress と連動） |
+
+  この分類は①（スケジューリング）と②（効果ゲート＝オーバーレイ/egress の抑制）の双方に効く。判定は best-effort（層①の性質）で、確実性は②③が担保する。
 - **リスク API を最初から出さない（②の具体・user 方針 2026-07-22）**: 悪用面の大きい API は **(a) そもそも実装しない（Canvas 指紋・WebGL・battery 等）／(b) ダミー固定値を返す（geolocation・hardwareConcurrency・deviceMemory）／(c) allow-list 方式で危険 API を露出しない**、を**設計時点で**選ぶ。fuchrome は拡張として後付けでダミー化したが、legacy_brother は自作エンジンゆえ**契約として最初から安全**にできる（fuchrome M5/M6/M10 の判断表を「エンジン API 表面の設計」として再利用）。
-- **【ルール】JS・CSS は犠牲可能なゲスト・App は落とさず DOM 生存（不変条件・③の核・user 確定 2026-07-22）**: 第③層は予算超過/OOM で **JS（および高コストな CSS）文脈だけをティアダウンし、描画済み DOM と Frame は生存**させる（App を絶対に落とさない）。成立条件＝arena DOM（engine 所有・JS は `NodeId` ハンドルで参照＝**非所有**）ゆえ JS ヒープ解放が DOM を壊さない／no_std＋HAL 境界ゆえ JS/CSS 拡張機能を境界の向こうのゲストに閉じ込められる。**優雅な劣化の床＝現在の no-JS・簡易 CSS レンダラそのもの**（ゲスト死亡後は今の描画に戻るだけ＝強い安全余裕）。**このルールは [`DEVELOPMENT §4.1`](../DEVELOPMENT.md) へ昇格する**（安定後・user 確定済ゆえ候補でなく予定）。
-- **【ルール】意図を隠す者は自ら優先度を下げている＝切り捨て候補（user 確定 2026-07-22）**: 難読化（anti-analysis obfuscation）で意図を隠すコードは、①静的トリアージ層で**「後回し/skip」へ自動的に降格**してよい——我々が意図を解析する義務を負うのでなく、隠蔽そのものを降格シグナルとして扱う。これは「任意コードの意図は静的に判定不能（Rice）」の caveat を**回避する**（意図を判定せず「隠しているか」を判定する）。効果ゲート（②）とサンドボックス（③）と組み合わせれば、降格/切り捨てられた難読化コードは効果も出せず害を成さない。**重要な区別＝難読化 ≠ minify**: whitespace 除去・名前短縮の minify はモダン JS の常態ゆえ降格対象にしない。降格シグナルは**意図的な anti-analysis**（packer・`eval`(復号文字列)・debugger トラップ・dead-code 迷路・多段難読化＝fuchrome T-18）に限る。判定は best-effort（層①の性質）。
+- **③層の適用＝犠牲可能ゲスト**（正典＝[`DEVELOPMENT §1.2③`](../DEVELOPMENT.md)）: 第③層は予算超過/OOM で JS・高コスト CSS 文脈だけをティアダウンし、描画済み DOM/Frame は生存させる。成立条件（arena DOM の非所有ハンドル参照・no_std/HAL 境界）と「優雅な劣化の床＝素の no-JS・簡易 CSS レンダラ」は §1.2③ を参照。
+- **①層の適用＝意図隠し降格**（正典＝[`DEVELOPMENT §1.2④`](../DEVELOPMENT.md)）: anti-analysis 難読化は①静的トリアージで「後回し/skip」の降格シグナルとして扱う（意図を判定せず「隠しているか」を判定＝Rice 回避）。難読化≠minify の線引き・防御本体は②③、の詳細は §1.2④ を参照。
 - **資源バジェットの一般化**: §5.1 のトークン上限は、JS 導入時に**実行時間・ヒープ・イベントループ占有時間**の上限へ拡張する系列の第一歩。定数を一元宣言し（[`architecture/01 §描画`](../architecture/01_engine_pipeline.md) の `MAX_PAGE_HEIGHT_PX` に倣う）、JS closure がそこへ「script 実行バジェット」を並記できる形にする。
 - **単一 UI スレッド freeze の脅威**: JS 導入後、無限ループ（fuchrome T-01 の害の本体は debugger でなく freeze）は単一スレッドを止める。[`roadmap/10 async_fetch`](10_async_fetch.md) の worker モデルと同型の「JS を別スレッド＋実行時間バジェット」設計が要る——**JS closure の必須要件として予約**。
 - **viewport 詐称（§3 軸 3 の JS 面）**: ビューポート描画（C）で「見える域＋αだけ描く」際、JS 導入後は `window.innerHeight`/`matchMedia` 等へ**大きめの一貫した viewport 値**を返し、サイトに「通常サイズで閲覧中」と見せる（lazy-load/仮想化の暴発回避・離席扱い回避）。no-JS の今は効果が無いため C の JS 面 wiring として予約。

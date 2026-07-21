@@ -27,6 +27,14 @@
 - **クレート境界＝closure**: 各クレートは単体でビルド・テスト可能な closure（着手→検証まで独立に到達可能なまとまり）にする。
 - **中途半端な短期 fix を避ける**。その場しのぎでなく根本解決を優先（Mock 指示時を除く）。
 
+**脅威耐性・資源姿勢の原則（user 確定 2026-07-22・適用は [`roadmap/19 threat-hardening`](roadmap/19_threat_hardening.md)）**——レガシー端末（RAM 512MB 級）で敵対的サイトに殴られないための横断姿勢＝「取得も保持も最小限／制御はユーザー／状態は残しリソースは返す」:
+
+- **取得も保持も最小限（fetch-minimal・状態/リソース分離）**: 文字・構造を先に描き、重リソース（img/video）は既定 placeholder/caption・**ユーザー操作で取得**する（全自動は許可時のみ）。状態依存は **Status のみ永続**し **Resource はサーバから再取得**する（メモリをネットワーク＝サーバ負荷と交換・Android「戻る＝再フェッチ」の一般化）。適用＝[`roadmap/19 §3・§5.2`](roadmap/19_threat_hardening.md)。
+- **制御はユーザー・細粒度**: 何を読めるか／何を運ぶか（redirect の egress）／何を自動取得するかを、**site・resource 種別・cookie 単位**でユーザーが選べる。適用＝[`roadmap/19 §5.3`](roadmap/19_threat_hardening.md)。
+- **拡張機能（JS/CSS）は犠牲可能なゲスト・App は落とさず DOM 生存**: JS・高コスト CSS は境界付き資源（ヒープ・実行予算）で隔離し、予算超過/OOM で**ゲストだけをティアダウン**して描画済み DOM/Frame は生存させる（App を絶対に落とさない）。成立条件＝arena DOM を JS は**非所有ハンドル（`NodeId`）**で参照＋no_std/HAL 境界でゲストを閉じ込め。**優雅な劣化の床＝素の no-JS・簡易 CSS レンダラ**。適用＝[`roadmap/19 §7`](roadmap/19_threat_hardening.md)。
+- **意図を隠す者は自己降格＝切り捨て候補**: anti-analysis 難読化（Base64 復号実行・packer・`eval`(復号文字列)・debugger トラップ・多段）は、意図を静的解析する（決定不能）のでなく**隠蔽そのものを降格シグナル**として扱い、triage で後回し/skip してよい。ただし**難読化 ≠ minify**（whitespace 除去・名前短縮は機械が手間なく読めるので対象外）。防御の本体は**効果ゲート（危険 API ダミー/不在）＋サンドボックス**（意図判定に依存しない）。適用＝[`roadmap/19 §7`](roadmap/19_threat_hardening.md)。
+- **spec カバレッジは現役・安定を先に**: RFC/WHATWG/W3C/ECMAScript を参照し、**現役技術・安定技術はカバー／古い・不安定・将来変わる技術は後回し（backlog）／際どい判断は user が決める**。適用＝[`roadmap/19 §4`](roadmap/19_threat_hardening.md)。
+
 ## 2. 文書ポリシー
 
 ### 2.1 フォルダの役割（routing）
