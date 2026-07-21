@@ -27,7 +27,8 @@ pub struct Url {
 impl Url {
     /// 絶対 URL のパース。fragment は捨てる。
     pub fn parse(s: &str) -> Option<Url> {
-        let s = strip_fragment(s.trim());
+        let cleaned = sanitize_input(s.trim()); // タブ/改行除去（roadmap/12 §2）
+        let s = strip_fragment(&cleaned);
         let scheme_end = s.find("://")?;
         let scheme = s[..scheme_end].to_ascii_lowercase();
         if scheme.is_empty()
@@ -48,7 +49,7 @@ impl Url {
             } else {
                 format!("/{path}")
             };
-            return Some(Url {
+            return finish(Url {
                 scheme,
                 host: String::new(),
                 port: None,
@@ -84,7 +85,7 @@ impl Url {
         } else {
             String::from(path)
         };
-        Some(Url {
+        finish(Url {
             scheme,
             host,
             port,
@@ -95,8 +96,8 @@ impl Url {
 
     /// 相対参照の解決。fragment のみの参照は None（クリック無視の契約）。
     pub fn resolve(&self, reference: &str) -> Option<Url> {
-        let r = reference.trim();
-        let r = strip_fragment(r);
+        let r0 = sanitize_input(reference.trim()); // タブ/改行除去（roadmap/12 §2）
+        let r = strip_fragment(&r0);
         if r.is_empty() {
             return None; // fragment のみ・空
         }
@@ -116,7 +117,7 @@ impl Url {
             } else {
                 Some(String::from(q))
             };
-            return Some(u);
+            return finish(u);
         }
         let (ref_path, query) = split_query(r);
         let mut u = self.clone();
@@ -131,7 +132,7 @@ impl Url {
             };
             u.path = remove_dot_segments(&format!("{dir}{ref_path}"));
         }
-        Some(u)
+        finish(u)
     }
 }
 
@@ -147,6 +148,55 @@ impl core::fmt::Display for Url {
         }
         Ok(())
     }
+}
+
+const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+/// 入力から ASCII タブ/改行（U+0009/000A/000D）を除去（WHATWG URL・roadmap/12 §2）。
+/// CRLF 注入はここで生 CR/LF が消えて無害化される。含まなければ高速路で複製のみ。
+fn sanitize_input(s: &str) -> String {
+    if !s.bytes().any(|b| b == b'\t' || b == b'\n' || b == b'\r') {
+        return String::from(s);
+    }
+    s.chars()
+        .filter(|&c| c != '\t' && c != '\n' && c != '\r')
+        .collect()
+}
+
+/// 禁止バイト（C0 制御 0x00..=0x1F・空白 0x20・DEL 0x7F）を percent-encode（roadmap/12 §3.1）。
+/// 非 ASCII（>=0x80）・既存 %XX・印字可能 ASCII はそのまま（UTF-8 妥当性を保つ・冪等）。
+fn encode_forbidden(s: &str) -> String {
+    if s.bytes().all(|b| b > 0x20 && b != 0x7f) {
+        return String::from(s); // 高速路: 変換不要
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        if b <= 0x20 || b == 0x7f {
+            out.push(b'%');
+            out.push(HEX[(b >> 4) as usize]);
+            out.push(HEX[(b & 0x0f) as usize]);
+        } else {
+            out.push(b); // 印字可能 ASCII・非 ASCII 継続バイトは verbatim
+        }
+    }
+    // 置換したのは単一 ASCII バイト（<=0x20 || ==0x7f）のみで、UTF-8 継続バイト（0x80..=0xBF）を
+    // 分断しない＝out は必ず妥当 UTF-8。fail-open（未 encode 原文へフォールバック）を避けるため
+    // expect で不変条件を明示する（到達不能・防御関数が禁止バイトを漏らさないことを保証）。
+    String::from_utf8(out).expect("forbidden bytes are single ASCII; UTF-8 stays valid")
+}
+
+/// URL を確定（roadmap/12 §3.1）: host に禁止バイト（<=0x20 || ==0x7f）があれば拒否。
+/// http/https は path/query の禁止バイトを percent-encode する（file は encode 免除・§2.3＝
+/// 消費側 fetch_file が literal path を使い decode しないため）。冪等（再適用しても安全）。
+fn finish(mut u: Url) -> Option<Url> {
+    if u.host.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return None;
+    }
+    if u.scheme != "file" {
+        u.path = encode_forbidden(&u.path);
+        u.query = u.query.map(|q| encode_forbidden(&q));
+    }
+    Some(u)
 }
 
 fn strip_fragment(s: &str) -> &str {
@@ -292,6 +342,70 @@ mod tests {
         let base = p("https://example.com/a");
         assert!(base.resolve("#top").is_none());
         assert!(base.resolve("").is_none());
+    }
+
+    #[test]
+    fn hygiene_strips_tab_newline() {
+        // CRLF/タブは入力から除去（注入無害化）。path が結合され CR/LF が消える。
+        let u = p("http://h/a\r\nb\tc");
+        assert_eq!(u.host, "h");
+        assert_eq!(u.path, "/abc");
+        // scheme/authority に紛れた改行も除去
+        let u = p("htt\r\np://h/x");
+        assert_eq!(u.scheme, "http");
+        assert_eq!(u.path, "/x");
+    }
+
+    #[test]
+    fn hygiene_encodes_controls_and_space() {
+        // 空白・NUL・DEL は percent-encode（大文字 hex）。
+        assert_eq!(p("http://h/a b").path, "/a%20b");
+        assert_eq!(p("http://h/a\u{0}b").path, "/a%00b");
+        assert_eq!(p("http://h/a\u{7f}b").path, "/a%7Fb");
+        // query も同様
+        assert_eq!(p("http://h/?x= y").query.as_deref(), Some("x=%20y"));
+    }
+
+    #[test]
+    fn hygiene_preserves_non_ascii_and_existing_encoding() {
+        // 非 ASCII（日本語）はそのまま（encode しない・UTF-8 温存）
+        let u = p("http://h/日本?q=α");
+        assert_eq!(u.path, "/日本");
+        assert_eq!(u.query.as_deref(), Some("q=α"));
+        // 作者明示の %XX は二重エンコードしない（冪等）
+        assert_eq!(p("http://h/x%0d%0a").path, "/x%0d%0a");
+    }
+
+    #[test]
+    fn hygiene_rejects_control_in_host() {
+        // host に制御・空白があれば不正 URL として拒否（percent-encode 不可）
+        assert!(Url::parse("http://h\u{1}/").is_none());
+        assert!(Url::parse("http://h evil/").is_none());
+    }
+
+    #[test]
+    fn hygiene_file_scheme_not_encoded() {
+        // file scheme は encode 免除（消費側 fetch_file が literal path・decode しない・§2.3）。
+        let u = p("file:///Users/x/My Docs/a.html");
+        assert_eq!(u.path, "/Users/x/My Docs/a.html"); // %20 にならない
+        // リンク経由（resolve）でも空白 literal のまま＝ローカルファイルが読める
+        let base = p("file:///Users/x/My Docs/index.html");
+        assert_eq!(
+            base.resolve("b c.html").unwrap().path,
+            "/Users/x/My Docs/b c.html"
+        );
+    }
+
+    #[test]
+    fn hygiene_resolve_sanitizes_reference() {
+        let base = p("https://example.com/a/b");
+        // 相対参照の空白も encode
+        assert_eq!(base.resolve("c d").unwrap().path, "/a/c%20d");
+        // query のみ参照の CR/LF は除去
+        assert_eq!(
+            base.resolve("?q=\r\nx").unwrap().query.as_deref(),
+            Some("q=x")
+        );
     }
 
     #[test]

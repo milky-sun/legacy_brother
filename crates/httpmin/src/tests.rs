@@ -376,17 +376,32 @@ fn unsupported_scheme_rejected() {
 }
 
 #[test]
-fn crlf_in_url_is_rejected_before_connect() {
-    // request 行への注入（CWE-93）——connect 前に Io で拒否
-    for url in [
-        "http://example.com/a\r\nX-Inject: 1",
-        "http://example.com/a?q=1\r\nHost: evil",
-        "http://example.com/a\u{7f}b",
-        "http://example.com/a b", // 素の空白も request 行を壊すため拒否
+fn crlf_and_controls_in_url_neutralized_by_url_layer() {
+    // request 行への注入（CWE-93）は URL 層（urlmin）で無害化される責務へ移動（roadmap/12）:
+    // 生 CR/LF は入力除去・制御/空白/DEL は percent-encode されて wire に乗るため、注入は
+    // 成立しない（connect まで進むが request 行は安全）。wire_safe は defense-in-depth で残置。
+    // CRLF 注入: 除去されて注入ヘッダが request に現れない
+    for (url, injected) in [
+        ("http://example.com/a\r\nX-Inject: 1", "\r\nX-Inject"),
+        ("http://example.com/a?q=1\r\nHost: evil", "\r\nHost: evil"),
     ] {
-        let mut c = MockConnector::new(vec![]);
-        assert_eq!(fetch(&mut c, url), Err(FetchError::Io), "{url:?}");
-        assert!(c.connects.is_empty(), "{url:?}");
+        let mut c = MockConnector::new(vec![resp("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")]);
+        let r = fetch(&mut c, url);
+        assert!(r.is_ok(), "{url:?} => {r:?}");
+        assert_eq!(c.connects.len(), 1, "{url:?}");
+        assert!(!c.request_text(0).contains(injected), "注入漏れ: {url:?}");
+    }
+    // 制御/空白/DEL は percent-encode され、request 行の path に生バイトが乗らない
+    for (url, raw) in [
+        ("http://example.com/a b", ' '),
+        ("http://example.com/a\u{7f}b", '\u{7f}'),
+    ] {
+        let mut c = MockConnector::new(vec![resp("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")]);
+        let r = fetch(&mut c, url);
+        assert!(r.is_ok(), "{url:?} => {r:?}");
+        let req = c.request_text(0);
+        let path = req.lines().next().unwrap().split(' ').nth(1).unwrap();
+        assert!(!path.contains(raw), "生バイトが path に: {url:?}");
     }
 }
 
