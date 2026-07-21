@@ -20,7 +20,7 @@ closure＝「独立して収束させたい設計のまとまり」。名は意�
 | `video-overlay` | [`roadmap/03`](roadmap/03_video.md) | 動画のプラットフォームサーフェス合成 |
 | `images` | [`architecture/01 §レイアウト/§描画/§engine API`](architecture/01_engine_pipeline.md)・crates/imagedec | `<img>` 表示（load 段取得・zune 委譲デコード・置換インライン） |
 | `http-state` | [`roadmap/06`](roadmap/06_http_state.md)・crates/fetchmin | Cookie＋HTTP キャッシュの状態層（fetchmin・hal-host の httpmin 一本化を含む） |
-| `charset-decode` | [`architecture/01 §HTML パース契約`](architecture/01_engine_pipeline.md)・crates/charsetmin | 入力バイト列の charset 検出（BOM/ヘッダ/meta）と Shift_JIS/EUC-JP→UTF-8 デコード |
+| `charset-decode` | [`architecture/01 §HTML パース契約`](architecture/01_engine_pipeline.md)・crates/charsetmin | 入力バイト列の charset 検出（BOM/ヘッダ/meta）と Shift_JIS/EUC-JP・BOM 付き UTF-16→UTF-8 デコード |
 | `inline-style` | [`architecture/01 §CSS とスタイル解決`](architecture/01_engine_pipeline.md)・crates/{css,style} | `style` 属性を author 最優先（origin=2）でカスケードに注入 |
 | `table-layout` | [`architecture/01 §レイアウト`](architecture/01_engine_pipeline.md)・crates/layout | `<table>` の格子配置（行×列・fixed 風列幅・colspan・セル箱） |
 | `kinsoku` | [`architecture/01 §レイアウト`](architecture/01_engine_pipeline.md)・crates/layout | 日本語組版の行頭/行末禁則（ぶら下げ・追い出し） |

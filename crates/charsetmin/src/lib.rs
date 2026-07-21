@@ -27,7 +27,7 @@ pub enum Encoding {
     /// Shift_JIS を CP932(Windows-31J) として解釈（web 慣行）
     ShiftJis,
     EucJp,
-    /// UTF-16 リトルエンディアン（BOM 付きのみ検出・§2.1）
+    /// UTF-16 リトルエンディアン（BOM 付きのみ検出・architecture/01 §2）
     Utf16Le,
     /// UTF-16 ビッグエンディアン
     Utf16Be,
@@ -37,7 +37,7 @@ pub enum Encoding {
 /// 優先順: BOM(UTF-8) → Content-Type → `<meta>` prescan(先頭 1024B) → UTF-8。
 pub fn detect(bytes: &[u8], content_type: Option<&str>) -> Encoding {
     // 1. BOM 検出（最優先）。UTF-16 は BOM 付きのみ対応（裸 utf-16 ラベルは header/meta とも
-    //    UTF-8 に倒す＝BOM 必須。§2.1: 真の UTF-16 文書の <meta> は prescan に当たらず、
+    //    UTF-8 に倒す＝BOM 必須。真の UTF-16 文書の <meta> は prescan に当たらず、
     //    当たるのは UTF-8 実体ゆえ UTF-16 デコードは退行になる）。
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         return Encoding::Utf8;
@@ -199,7 +199,7 @@ fn decode_utf8(bytes: &[u8]) -> String {
 }
 
 /// UTF-16（LE/BE）→ UTF-8。BOM 付きなら先頭 1 個を落とす。サロゲートペアを結合し、
-/// 孤立サロゲート・奇数バイト余りは U+FFFD（panic せず継続）。roadmap/15 §2.2。
+/// 孤立サロゲート・奇数バイト余りは U+FFFD（panic せず継続）。architecture/01 §2。
 fn decode_utf16(bytes: &[u8], le: bool) -> String {
     let bom: &[u8] = if le { &[0xFF, 0xFE] } else { &[0xFE, 0xFF] };
     let b = if bytes.starts_with(bom) { &bytes[2..] } else { bytes };

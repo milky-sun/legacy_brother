@@ -22,7 +22,7 @@ flowchart LR
 
 ## 2. HTML パース契約 [2026-7-16-render-pipeline][2026-7-21-charset-decode]
 
-- **charset 検出とデコード**: `html::parse_document(bytes, content_type)` が入口で `charsetmin`（no_std core crate）により charset を検出し UTF-8 へ正規化する（検出順＝BOM→HTTP ヘッダ→`<meta>` prescan→UTF-8 fallback）。デコード本体は自作の WHATWG index-jis0208 共有表（~22KB・Shift_JIS(CP932)/EUC-JP を 1 表で賄う。encoding_rs は日本語限定 feature が無く数百 KB になるため不採用——移植性の鉄律）。**内部生成ページ（about:/エラー）は UTF-8 既知のため検出を通さない**。tokenizer 以降は `&str`（UTF-8）を受ける契約のまま無改変（「文字は内部 UTF-8」の不変条件）。UTF-16・ISO-2022-JP・中韓レガシー・宣言なしの統計自動判定は非対応（[`backlog`](../roadmap/04_backlog.md)）。
+- **charset 検出とデコード**: `html::parse_document(bytes, content_type)` が入口で `charsetmin`（no_std core crate）により charset を検出し UTF-8 へ正規化する（検出順＝BOM→HTTP ヘッダ→`<meta>` prescan→UTF-8 fallback）。デコード本体は自作の WHATWG index-jis0208 共有表（~22KB・Shift_JIS(CP932)/EUC-JP を 1 表で賄う。encoding_rs は日本語限定 feature が無く数百 KB になるため不採用——移植性の鉄律）。**内部生成ページ（about:/エラー）は UTF-8 既知のため検出を通さない**。tokenizer 以降は `&str`（UTF-8）を受ける契約のまま無改変（「文字は内部 UTF-8」の不変条件）。**BOM 付き UTF-16（LE/BE・`FF FE`/`FE FF`・サロゲート対応）も対応**（裸 `utf-16` ラベルは真の UTF-16 文書の `<meta>` が prescan に当たらない性質上 UTF-8 実体に付くため UTF-8 fallback＝WHATWG 準拠）。ISO-2022-JP・中韓レガシー・宣言なしの統計自動判定・BOM 無し UTF-16・UTF-32 は非対応（[`backlog`](../roadmap/04_backlog.md)）。
 - 対応するのは **HTML サブセット**: 要素・テキスト・属性・コメント。void 要素（`<br>`・`<img>` 等）と暗黙の終了タグ（`<p>`・`<li>` の連続等）の最小限の扱いを含む。
 - **文字参照をデコードする**: 名前付きの最小セット（`&amp;` `&lt;` `&gt;` `&quot;` `&apos;` `&nbsp;`）と数値参照（`&#…;`・`&#x…;`）。テキストにも属性値にも適用する（`href` 内の `&amp;` を残すとリンク遷移が壊れる）。
 - `<script>` は中身を読み飛ばして**実行しない**（JS エンジンはスコープ外）。`<style>` の中身は CSS 入力として回収する。
