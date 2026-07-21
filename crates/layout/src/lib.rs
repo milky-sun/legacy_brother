@@ -77,8 +77,10 @@ pub type ImageMap = alloc::collections::BTreeMap<usize, ImageRef>;
 pub struct ImageBox {
     /// dom arena index（img 要素）
     pub node: usize,
-    /// Document 画像ストアの index
-    pub store: usize,
+    /// Document 画像ストアの index。`None`＝未取得プレースホルダ
+    /// （遅延リソース読込——roadmap/20。paint が枠＋caption を焼き、
+    /// engine が hit 領域 image_area を張る。ユーザークリックで取得）
+    pub store: Option<usize>,
     pub rect: Rect,
     /// 最近傍 `<a>` の arena index（テキスト run と同じ link 伝播）
     pub link: Option<usize>,
@@ -132,6 +134,12 @@ pub struct LayoutTree {
 pub const DEFAULT_VIDEO_W: f32 = 300.0;
 pub const DEFAULT_VIDEO_H: f32 = 150.0;
 
+/// `<img>` プレースホルダの既定寸法（CSS px。roadmap/20）。intrinsic 未知
+/// （未取得）で width/height 属性も無いときの寸法予約。取得後は intrinsic に
+/// 置き換わり得る（属性寸法があればレイアウトは跳ねない——属性優先）。
+pub const DEFAULT_IMG_W: f32 = 120.0;
+pub const DEFAULT_IMG_H: f32 = 90.0;
+
 /// 再帰深さ上限（敵対的入れ子でのスタックオーバーフロー予防）
 const MAX_DEPTH: usize = 256;
 
@@ -145,21 +153,30 @@ const MAX_TABLE_SPAN: usize = 1000;
 /// 既定罫線に寄せた単色 1 本（outset 立体は簡略）。
 const TABLE_BORDER_GRAY: Color = Color::rgb(0x80, 0x80, 0x80);
 
+/// 取得を試みたが失敗した画像ノード（arena index）の集合（roadmap/20）。
+/// これらは placeholder でなく alt フォールバックにする（旧 eager 契約の保存）。
+pub type FailedImages = alloc::collections::BTreeSet<usize>;
+
 pub(crate) struct Ctx<'a> {
     pub dom: &'a Dom,
     pub styles: &'a [ComputedStyle],
     pub measurer: &'a mut dyn TextMeasurer,
     pub images: &'a ImageMap,
+    /// 取得失敗ノード（alt へ落とす）。未取得（未試行）は placeholder
+    pub failed: &'a FailedImages,
 }
 
 /// styled DOM → 幾何付き layout tree。
-/// images は「arena index → 画像参照」の表（画像が無ければ空でよい）。
+/// images は「arena index → 画像参照」の表（取得済み・空でよい）。
+/// failed は「取得を試みて失敗した img ノード」の集合（roadmap/20——alt へ
+/// 落とす。未取得＝どちらにも無いノードは placeholder 化する）。
 pub fn layout(
     dom: &Dom,
     styles: &[ComputedStyle],
     viewport_width: f32,
     measurer: &mut dyn TextMeasurer,
     images: &ImageMap,
+    failed: &FailedImages,
 ) -> LayoutTree {
     let mut tree = LayoutTree::default();
     let mut ctx = Ctx {
@@ -167,6 +184,7 @@ pub fn layout(
         styles,
         measurer,
         images,
+        failed,
     };
     let width = viewport_width.max(0.0);
     let y = layout_children(&mut ctx, &mut tree, dom.root(), 0.0, 0.0, width, 0);
@@ -762,7 +780,7 @@ mod tests {
         let mut sheets = alloc::vec![style::ua_stylesheet()];
         sheets.push(css::parse_stylesheet(author_css));
         let styles = style::compute(&dom, &sheets);
-        let tree = layout(&dom, &styles, width, &mut Fake, &Default::default());
+        let tree = layout(&dom, &styles, width, &mut Fake, &Default::default(), &Default::default());
         (dom, tree)
     }
 
@@ -1417,7 +1435,8 @@ mod tests {
     }
 
     #[test]
-    fn img_alt_flows_inline() {
+    fn img_alt_flows_only_without_fetchable_src() {
+        // 遅延読込（roadmap/20）: fetch 可能 src ありは placeholder 箱＝alt は流さない
         let (_, t) = lay(
             "<body><p>a<img src=x alt=\"代替\">b</p></body>",
             FLAT,
@@ -1425,12 +1444,26 @@ mod tests {
         );
         let joined: alloc::string::String =
             t.runs.iter().map(|r| r.text.as_str()).collect();
-        assert!(joined.contains("代替"));
+        assert_eq!(joined, "ab", "src ありは placeholder ゆえ alt は流れない");
+        assert_eq!(t.images.len(), 1, "placeholder 箱が 1 つ");
 
-        let (_, t) = lay("<body><p>a<img src=x>b</p></body>", FLAT, 200.0);
+        // src 無しは従来どおり alt を流す（placeholder 化しない）
+        let (_, t) = lay(
+            "<body><p>a<img alt=\"代替\">b</p></body>",
+            FLAT,
+            200.0,
+        );
+        let joined: alloc::string::String =
+            t.runs.iter().map(|r| r.text.as_str()).collect();
+        assert!(joined.contains("代替"));
+        assert!(t.images.is_empty());
+
+        // src も alt も無しは何も流さず箱も作らない
+        let (_, t) = lay("<body><p>a<img>b</p></body>", FLAT, 200.0);
         let joined: alloc::string::String =
             t.runs.iter().map(|r| r.text.as_str()).collect();
         assert_eq!(joined, "ab");
+        assert!(t.images.is_empty());
     }
 
     #[test]
@@ -1466,7 +1499,7 @@ mod tests {
                 height: intrinsic.1,
             },
         );
-        let tree = layout(&dom, &styles, width, &mut Fake, &images);
+        let tree = layout(&dom, &styles, width, &mut Fake, &images, &Default::default());
         (dom, tree)
     }
 
@@ -1554,8 +1587,72 @@ mod tests {
         let mut images = ImageMap::new();
         let img_idx = dom.find_first("img").unwrap().index();
         images.insert(img_idx, ImageRef { store: 0, width: 8, height: 8 });
-        let tree = layout(&dom, &styles, 100.0, &mut Fake, &images);
+        let tree = layout(&dom, &styles, 100.0, &mut Fake, &images, &Default::default());
         assert_eq!(tree.images.len(), 1);
+    }
+
+    #[test]
+    fn unloaded_img_becomes_placeholder_box() {
+        // ImageMap に ref を張らない＝未取得。src ありなら枠を予約（store=None・
+        // 寸法は属性優先）。roadmap/20。
+        let dom = html::parse(
+            b"<body><p><img src=\"/a.png\" width=\"60\" height=\"40\" alt=\"x\"></p></body>",
+        );
+        let mut sheets = alloc::vec![style::ua_stylesheet()];
+        sheets.push(css::parse_stylesheet(FLAT));
+        let styles = style::compute(&dom, &sheets);
+        let tree = layout(&dom, &styles, 200.0, &mut Fake, &ImageMap::new(), &Default::default());
+        assert_eq!(tree.images.len(), 1, "src ありは placeholder 箱になる");
+        let ib = &tree.images[0];
+        assert!(ib.store.is_none(), "未取得は store=None");
+        // 属性寸法で予約（CSS 非適用ゆえ属性そのまま）
+        assert!(close(ib.rect.w, 60.0) && close(ib.rect.h, 40.0));
+        // placeholder は alt テキストを流さない（箱が優先）
+        assert!(tree.runs.iter().all(|r| !r.text.contains('x')));
+    }
+
+    #[test]
+    fn placeholder_default_size_when_no_attrs() {
+        // 属性なし → 既定 120×90
+        let dom = html::parse(b"<body><p><img src=\"/a.png\"></p></body>");
+        let mut sheets = alloc::vec![style::ua_stylesheet()];
+        sheets.push(css::parse_stylesheet(FLAT));
+        let styles = style::compute(&dom, &sheets);
+        let tree = layout(&dom, &styles, 800.0, &mut Fake, &ImageMap::new(), &Default::default());
+        assert_eq!(tree.images.len(), 1);
+        let ib = &tree.images[0];
+        assert!(close(ib.rect.w, DEFAULT_IMG_W) && close(ib.rect.h, DEFAULT_IMG_H));
+    }
+
+    #[test]
+    fn failed_img_falls_back_to_alt_not_placeholder() {
+        // 取得を試みて失敗した img（failed 集合に居る）は placeholder でなく alt
+        let dom = html::parse(
+            b"<body><p><img src=\"/x.png\" alt=\"broken\"></p></body>",
+        );
+        let mut sheets = alloc::vec![style::ua_stylesheet()];
+        sheets.push(css::parse_stylesheet(FLAT));
+        let styles = style::compute(&dom, &sheets);
+        let img_idx = dom.find_first("img").unwrap().index();
+        let mut failed = FailedImages::new();
+        failed.insert(img_idx);
+        let tree = layout(&dom, &styles, 200.0, &mut Fake, &ImageMap::new(), &failed);
+        assert!(tree.images.is_empty(), "失敗は箱を作らない");
+        assert!(tree.runs.iter().any(|r| r.text.contains("broken")), "alt を流す");
+    }
+
+    #[test]
+    fn data_uri_img_falls_back_to_alt_not_placeholder() {
+        // data: は fetch 不能＝placeholder にせず alt を流す（従来挙動の保存）
+        let dom = html::parse(
+            b"<body><p><img src=\"data:image/png;base64,AAAA\" alt=\"nope\"></p></body>",
+        );
+        let mut sheets = alloc::vec![style::ua_stylesheet()];
+        sheets.push(css::parse_stylesheet(FLAT));
+        let styles = style::compute(&dom, &sheets);
+        let tree = layout(&dom, &styles, 200.0, &mut Fake, &ImageMap::new(), &Default::default());
+        assert!(tree.images.is_empty(), "data: は箱を作らない");
+        assert!(tree.runs.iter().any(|r| r.text.contains("nope")), "alt を流す");
     }
 
     /// video の poster を張ってレイアウトする（poster=Some のとき ImageMap に
@@ -1577,7 +1674,7 @@ mod tests {
                 ImageRef { store, width: 48, height: 32 },
             );
         }
-        let tree = layout(&dom, &styles, width, &mut Fake, &images);
+        let tree = layout(&dom, &styles, width, &mut Fake, &images, &Default::default());
         (dom, tree)
     }
 

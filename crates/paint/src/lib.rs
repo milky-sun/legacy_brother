@@ -30,6 +30,66 @@ const VIDEO_PLACEHOLDER_BG: Color = Color::rgb(0x22, 0x22, 0x22);
 /// ——roadmap/03 §4）。
 const VIDEO_MARKER_FG: Color = Color::rgb(0xEE, 0xEE, 0xEE);
 
+/// `<img>` 未取得プレースホルダの下地（薄灰。roadmap/20）。
+const IMG_PLACEHOLDER_BG: Color = Color::rgb(0xEE, 0xEE, 0xEE);
+/// プレースホルダの枠線（灰・1px 四辺）。
+const IMG_PLACEHOLDER_BORDER: Color = Color::rgb(0xAA, 0xAA, 0xAA);
+/// プレースホルダ中央 caption の文字色（中灰）。
+const IMG_CAPTION_FG: Color = Color::rgb(0x66, 0x66, 0x66);
+
+/// 矩形 r の四辺に太さ t の枠を描く（Rect 4 本）。
+fn push_frame(items: &mut Vec<DisplayItem>, r: Rect, t: f32, color: Color) {
+    if t <= 0.0 || r.w <= 0.0 || r.h <= 0.0 {
+        return;
+    }
+    let t = t.min(r.w).min(r.h);
+    items.push(DisplayItem::Rect {
+        rect: Rect { x: r.x, y: r.y, w: r.w, h: t },
+        color,
+    });
+    items.push(DisplayItem::Rect {
+        rect: Rect { x: r.x, y: r.y + r.h - t, w: r.w, h: t },
+        color,
+    });
+    items.push(DisplayItem::Rect {
+        rect: Rect { x: r.x, y: r.y, w: t, h: r.h },
+        color,
+    });
+    items.push(DisplayItem::Rect {
+        rect: Rect { x: r.x + r.w - t, y: r.y, w: t, h: r.h },
+        color,
+    });
+}
+
+/// `<img>` 未取得プレースホルダを描く（下地＋枠＋中央 caption「画像」）。
+/// フォント計測を持たない build 段階ゆえ caption は全角 2 文字前提の近似
+/// センタリング（cosmetic・ずれは実害なし）。roadmap/20。
+fn push_image_placeholder(items: &mut Vec<DisplayItem>, r: Rect) {
+    if r.w <= 0.0 || r.h <= 0.0 {
+        return;
+    }
+    items.push(DisplayItem::Rect {
+        rect: r,
+        color: IMG_PLACEHOLDER_BG,
+    });
+    push_frame(items, r, 1.0, IMG_PLACEHOLDER_BORDER);
+    // 「画像」＝全角 2 文字。箱に収まる範囲でサイズを選ぶ
+    let size = (r.h * 0.35).clamp(8.0, 16.0).min(r.w / 2.0);
+    if size >= 6.0 {
+        let est_w = size * 2.0; // 全角 2 文字 ≈ 2×size
+        let x = r.x + ((r.w - est_w) / 2.0).max(0.0);
+        let baseline = r.y + (r.h + size * 0.7) / 2.0;
+        items.push(DisplayItem::Text {
+            text: String::from("画像"),
+            x,
+            baseline,
+            size,
+            bold: false,
+            color: IMG_CAPTION_FG,
+        });
+    }
+}
+
 #[derive(Debug)]
 pub enum DisplayItem {
     Rect { rect: Rect, color: Color },
@@ -96,12 +156,16 @@ pub fn build_display_list(tree: &LayoutTree) -> DisplayList {
             });
         }
     }
-    // 描画順: 背景・ボーダー→画像→テキスト（画像上のキャプションを潰さない）
+    // 描画順: 背景・ボーダー→画像→テキスト（画像上のキャプションを潰さない）。
+    // store=None は未取得プレースホルダ（枠＋caption・roadmap/20）。
     for img in &tree.images {
-        items.push(DisplayItem::Image {
-            rect: img.rect,
-            store: img.store,
-        });
+        match img.store {
+            Some(store) => items.push(DisplayItem::Image {
+                rect: img.rect,
+                store,
+            }),
+            None => push_image_placeholder(&mut items, img.rect),
+        }
     }
     // 動画は画像と同じ層。プラットフォームサーフェスが将来この矩形に重なる
     // が、本 closure ではプレースホルダを焼く（暗色箱→poster→矩形マーカー
@@ -508,7 +572,7 @@ mod tests {
         let mut t = tree_with_block_and_text();
         t.images.push(layout::ImageBox {
             node: 2,
-            store: 0,
+            store: Some(0),
             rect: Rect { x: 60.0, y: 0.0, w: 4.0, h: 4.0 },
             link: None,
         });
@@ -538,13 +602,56 @@ mod tests {
         let mut t2 = LayoutTree::default();
         t2.images.push(layout::ImageBox {
             node: 0,
-            store: 9,
+            store: Some(9),
             rect: Rect { x: 0.0, y: 0.0, w: 2.0, h: 2.0 },
             link: None,
         });
         t2.height = 4.0;
         let dl2 = build_display_list(&t2);
         let _ = rasterize(&dl2, 10, t2.height, &mut font, &[]);
+    }
+
+    #[test]
+    fn image_placeholder_box_frame_and_caption() {
+        // store=None（未取得）: 下地 Rect + 枠 4 Rect + caption Text の 6 要素
+        let mut t = LayoutTree::default();
+        t.images.push(layout::ImageBox {
+            node: 3,
+            store: None,
+            rect: Rect { x: 10.0, y: 10.0, w: 100.0, h: 50.0 },
+            link: None,
+        });
+        t.height = 70.0;
+        let dl = build_display_list(&t);
+        assert_eq!(dl.items.len(), 6, "下地1+枠4+caption1");
+        assert!(matches!(dl.items[0], DisplayItem::Rect { .. }));
+        // 最後は caption「画像」
+        match &dl.items[5] {
+            DisplayItem::Text { text, color, .. } => {
+                assert_eq!(text, "画像");
+                assert_eq!(*color, IMG_CAPTION_FG);
+            }
+            other => panic!("caption Text を期待: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tiny_image_placeholder_omits_caption() {
+        // 極小箱は caption を省く（下地1+枠4 のみ・size<6）
+        let mut t = LayoutTree::default();
+        t.images.push(layout::ImageBox {
+            node: 3,
+            store: None,
+            rect: Rect { x: 0.0, y: 0.0, w: 4.0, h: 4.0 },
+            link: None,
+        });
+        t.height = 4.0;
+        let dl = build_display_list(&t);
+        assert_eq!(dl.items.len(), 5, "下地1+枠4・caption なし");
+        assert!(dl
+            .items
+            .iter()
+            .all(|it| matches!(it, DisplayItem::Rect { .. })));
     }
 
     #[test]

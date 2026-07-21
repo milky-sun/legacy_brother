@@ -21,10 +21,22 @@ use hal::{FontProvider, Net, NetError};
 use layout::Rect;
 use urlmin::Url;
 
-/// 1 ページの画像取得試行の上限（ユニーク URL 数。architecture/01 §取得とガード）
+/// 1 ページの画像取得試行の上限（**ユニーク URL 数**。roadmap/20 で遅延読込へ
+/// 移行後も URL 単位で会計＝同一 URL 複数ノードは 1 試行に dedup。失敗 URL も
+/// 計上する＝大量の失敗 URL による帯域濫用を抑える。architecture/01 §取得とガード）
 pub const MAX_IMAGE_FETCHES: usize = 32;
-/// 1 ページのデコード済み RGBA 総量上限（バイト。超過画像は破棄・以降打ち切り）
+/// 1 ページのデコード済み RGBA 総量上限（バイト。超過画像は破棄・その試行は
+/// Failed 記録）。クリック取得の累積に対して有界性を保つ（roadmap/20）。
 pub const MAX_DECODED_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+
+/// 画像ノードの取得試行結果（roadmap/20）。map に無い＝未試行プレースホルダ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImgLoadState {
+    /// 取得・デコード成功（image_refs に ref あり）
+    Loaded,
+    /// 取得/デコード失敗 or 予算超過（再試行しない）
+    Failed,
+}
 
 /// build_document の charset 扱い（architecture/01 charset-decode）。
 /// `Detect` はネットワーク文書＝charset 検出（ヒント=HTTP Content-Type・None 可）、
@@ -43,10 +55,20 @@ pub struct Document {
     pub dom: Dom,
     /// 文書順（link/style の出現順）の author シート
     pub sheets: Vec<css::Stylesheet>,
-    /// 画像ストア本体（rasterize が借りる）
+    /// 画像ストア本体（rasterize が借りる）。**遅延読込**（roadmap/20）: load
+    /// 時は空。load_image/load_all_images でクリック取得のたびに push で伸びる
     pub images: Vec<imagedec::RgbaImage>,
-    /// dom arena index → 画像参照（layout への受け渡し表）
+    /// dom arena index → 画像参照（layout への受け渡し表）。取得済みノードのみ
     pub image_refs: layout::ImageMap,
+    /// 画像ノード（arena index）→ 取得試行の結果（roadmap/20）。無い＝未試行
+    /// （プレースホルダ）。render の alt フォールバック判定（Failed→alt）に使う
+    pub img_load: alloc::collections::BTreeMap<usize, ImgLoadState>,
+    /// 絶対 URL → ストア index（`None`＝取得/デコード失敗を記録し再試行を抑止）。
+    /// URL 単位 dedup（同一 URL 複数ノードで再 fetch しない・§1.2① 帯域最小）と
+    /// ユニーク URL 試行上限（len() ≦ MAX_IMAGE_FETCHES）の会計（roadmap/20 M2）
+    pub loaded_by_url: alloc::collections::BTreeMap<String, Option<usize>>,
+    /// デコード済み RGBA の累積バイト（MAX_DECODED_IMAGE_BYTES の会計・dedup 後）
+    pub decoded_bytes: usize,
 }
 
 /// render の出力（GLOSSARY: Frame）
@@ -61,8 +83,20 @@ pub struct Frame {
     /// この矩形にネイティブ動画サーフェスを重ねる（エンジンは復号しない
     /// ——roadmap/03）。本 closure では paint がプレースホルダを RGBA に焼く。
     pub videos: Vec<VideoArea>,
+    /// 未取得画像プレースホルダの hit 領域（ページ座標・物理 px）。shell が
+    /// スクロールを加味してヒットテストし、クリックで load_image を呼ぶ
+    /// （遅延リソース読込——roadmap/20）。
+    pub image_areas: Vec<ImageArea>,
     /// 高さ上限で切り詰めたか
     pub truncated: bool,
+}
+
+/// 未取得画像プレースホルダの hit 領域（roadmap/20）。
+#[derive(Debug, Clone)]
+pub struct ImageArea {
+    pub rect: Rect,
+    /// 対象 `<img>` の dom arena index（load_image に渡す）
+    pub node: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -172,14 +206,19 @@ impl Engine {
         };
         let title = extract_title(&dom, final_url);
         let sheets = collect_sheets(&dom, final_url, net);
-        let (images, image_refs) = collect_images(&dom, final_url, net);
+        // 画像は **load 時に取得しない**（遅延読込——roadmap/20）。render が
+        // 未取得ノードを placeholder 化し、ユーザークリックで load_image が
+        // 個別取得する。net は CSS 取得にのみ使う（画像には渡さない）。
         Document {
             final_url: String::from(final_url),
             title,
             dom,
             sheets,
-            images,
-            image_refs,
+            images: Vec::new(),
+            image_refs: layout::ImageMap::new(),
+            img_load: alloc::collections::BTreeMap::new(),
+            loaded_by_url: alloc::collections::BTreeMap::new(),
+            decoded_bytes: 0,
         }
     }
 
@@ -203,12 +242,20 @@ impl Engine {
             .chain(doc.sheets.iter().map(clone_sheet))
             .collect();
         let styles = style::compute(&doc.dom, &all);
+        // 取得失敗ノードは placeholder でなく alt へ（roadmap/20・旧契約の保存）
+        let failed: layout::FailedImages = doc
+            .img_load
+            .iter()
+            .filter(|(_, s)| **s == ImgLoadState::Failed)
+            .map(|(k, _)| *k)
+            .collect();
         let tree = layout::layout(
             &doc.dom,
             &styles,
             css_width as f32,
             font,
             &doc.image_refs,
+            &failed,
         );
         let mut list = paint::build_display_list(&tree);
         if scale != 1.0 {
@@ -225,6 +272,16 @@ impl Engine {
         let anchors = collect_anchors(doc, &tree);
         let mut links = collect_links(doc, &tree, &anchors);
         let mut videos = collect_videos(doc, &tree);
+        // 未取得画像（store=None のプレースホルダ）の hit 領域を収集（roadmap/20）
+        let mut image_areas: Vec<ImageArea> = tree
+            .images
+            .iter()
+            .filter(|i| i.store.is_none())
+            .map(|i| ImageArea {
+                rect: i.rect,
+                node: i.node,
+            })
+            .collect();
         if scale != 1.0 {
             for l in &mut links {
                 l.rect = scale_rect(l.rect, scale);
@@ -236,6 +293,9 @@ impl Engine {
             for v in &mut videos {
                 v.rect = scale_rect(v.rect, scale);
             }
+            for a in &mut image_areas {
+                a.rect = scale_rect(a.rect, scale);
+            }
         }
         Frame {
             pixels,
@@ -243,7 +303,29 @@ impl Engine {
             height,
             links,
             videos,
+            image_areas,
             truncated,
+        }
+    }
+
+    /// 単一の未取得画像ノード（`<img src>` または `<video poster>`）を取得・
+    /// デコードして Document 画像ストアへ載せる（roadmap/20）。成功で true。
+    /// 試行済み（Loaded/Failed）は再試行せず結果を返す。試行上限・デコード
+    /// 総量の会計を尊重する。font 不要ゆえ ensure_font 前でも呼べる。
+    pub fn load_image(
+        &self,
+        doc: &mut Document,
+        node_index: usize,
+        net: &dyn Net,
+    ) -> bool {
+        load_one(doc, node_index, net)
+    }
+
+    /// 全 `<img>`/`<video poster>` を取得（ユーザーが「全画像を読む」を選んだ
+    /// とき——§1.2② 細粒度制御）。会計上限（試行数・総バイト）は尊重する。
+    pub fn load_all_images(&self, doc: &mut Document, net: &dyn Net) {
+        for node in collect_image_nodes(&doc.dom) {
+            load_one(doc, node, net);
         }
     }
 }
@@ -385,98 +467,124 @@ fn starts_with_ignore_case(s: &str, prefix: &str) -> bool {
         && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
 }
 
-/// 文書順に `<img src>` を回収・取得・デコードして画像ストアを作る
-/// （architecture/01 §取得とガード）。同一絶対 URL は 1 回だけ取得。
-/// ガード: 取得試行はユニーク URL MAX_IMAGE_FETCHES 件まで・デコード済み
-/// 総量 MAX_DECODED_IMAGE_BYTES まで（超過を引き起こした画像は破棄し
-/// 以降の取得を打ち切る）。失敗は無視（alt fallback は layout 側の挙動）。
-fn collect_images(
-    dom: &Dom,
-    base_url: &str,
-    net: Option<&dyn Net>,
-) -> (Vec<imagedec::RgbaImage>, layout::ImageMap) {
-    let mut store: Vec<imagedec::RgbaImage> = Vec::new();
-    let mut refs = layout::ImageMap::new();
-    let Some(net) = net else {
-        return (store, refs);
+/// 遅延取得の本体（roadmap/20）。node_index の `<img src>`/`<video poster>` を
+/// 取得・デコードして Document ストアへ載せ、会計を更新する。成功で true。
+///
+/// - **URL 単位 dedup**（M2）: 同一絶対 URL は 1 回だけ fetch/decode。既取得
+///   URL を指す別ノードは store を共有して ref を張り直すのみ（再 fetch なし）。
+/// - node の試行済み（img_load）は再解決せず即結果を返す。
+/// - ユニーク URL 試行上限 MAX_IMAGE_FETCHES（loaded_by_url.len）到達で新規
+///   URL は記録せず false（失敗 URL も枠を占める＝帯域濫用防止）。
+/// - 取得対象でない（src 無し・data:/javascript:・非 img/video）は記録せず false。
+///   ＝layout が placeholder にしないノード（`inline.rs::is_lazy_img_src` と
+///   **同一の可否判定**を共有する契約——両者はドリフトさせない）。
+/// - **fetch 対象だが URL 解決不能**なノード（placeholder にはなる）は `Failed`
+///   記録＝render で alt へ落とす（旧 eager 契約の保存・無反応 placeholder 回避）。
+/// - デコード総量超過はデコードしたが破棄し失敗（`None`）記録。
+fn load_one(doc: &mut Document, node_index: usize, net: &dyn Net) -> bool {
+    if let Some(st) = doc.img_load.get(&node_index) {
+        return *st == ImgLoadState::Loaded;
+    }
+    let Some(raw) = img_raw_source(&doc.dom, node_index) else {
+        return false; // fetch 対象でない（layout も placeholder にしない）
     };
-    let Some(base) = Url::parse(base_url) else {
-        return (store, refs);
+    // 基底で絶対化。解決不能は placeholder 固着を避け Failed 記録→alt へ
+    let resolved = Url::parse(&doc.final_url)
+        .and_then(|base| base.resolve(raw.trim_start()))
+        .map(|u| alloc::string::ToString::to_string(&u));
+    let Some(url) = resolved else {
+        doc.img_load.insert(node_index, ImgLoadState::Failed);
+        return false;
     };
-    // 絶対 URL → 取得結果（None=失敗も記録し再試行しない）
-    let mut by_url: alloc::collections::BTreeMap<String, Option<usize>> =
-        alloc::collections::BTreeMap::new();
-    let mut total: usize = 0;
-    let mut budget_exhausted = false;
+    // URL 単位の会計を引く（Some(store)=既取得 / None=既失敗 / 未取得=まだ無い）
+    let outcome: Option<usize> = match doc.loaded_by_url.get(&url).copied() {
+        Some(cached) => cached, // 既試行 URL: 再 fetch しない（dedup）
+        None => {
+            if doc.loaded_by_url.len() >= MAX_IMAGE_FETCHES {
+                return false; // ユニーク URL 上限（記録しない＝上限を超えない）
+            }
+            let mut got: Option<usize> = None;
+            if let Ok(res) = net.fetch(&url) {
+                if let Some(img) = imagedec::decode(&res.body) {
+                    let next = doc.decoded_bytes.saturating_add(img.byte_len());
+                    if next <= MAX_DECODED_IMAGE_BYTES {
+                        doc.decoded_bytes = next;
+                        doc.images.push(img);
+                        got = Some(doc.images.len() - 1);
+                    }
+                    // 総量超過はデコードしたが破棄＝None 記録（再試行しない）
+                }
+            }
+            doc.loaded_by_url.insert(url, got);
+            got
+        }
+    };
+    match outcome {
+        Some(store) => {
+            let (w, h) = (doc.images[store].width, doc.images[store].height);
+            doc.image_refs
+                .insert(node_index, layout::ImageRef { store, width: w, height: h });
+            doc.img_load.insert(node_index, ImgLoadState::Loaded);
+            true
+        }
+        None => {
+            doc.img_load.insert(node_index, ImgLoadState::Failed);
+            false
+        }
+    }
+}
+
+/// node_index の fetch 可能な生 src（`<img src>` / `<video poster>`）を返す
+/// （絶対化前・roadmap/20）。data:/javascript:・空・src 無し・非 img/video は
+/// None（fetch 対象外——data: の同一ホスト偽 fetch を resolve 前に弾く）。
+/// **`layout::inline::is_lazy_img_src`（img が placeholder 化する条件）と同一の
+/// 可否判定を共有する契約**——一方を変えたら他方も追随させること（判定が乖離
+/// すると「placeholder なのに click で取得できない」等の不整合が起きる）。
+fn img_raw_source(dom: &Dom, node_index: usize) -> Option<String> {
+    let mut stack: Vec<dom::NodeId> = alloc::vec![dom.root()];
+    while let Some(id) = stack.pop() {
+        if id.index() == node_index {
+            let NodeKind::Element(el) = &dom.node(id).kind else {
+                return None;
+            };
+            let raw = match el.name.as_str() {
+                "img" => el.attr("src"),
+                "video" => el.attr("poster"),
+                _ => None,
+            }?;
+            let t = raw.trim_start();
+            if t.is_empty()
+                || starts_with_ignore_case(t, "data:")
+                || starts_with_ignore_case(t, "javascript:")
+            {
+                return None;
+            }
+            return Some(String::from(raw));
+        }
+        for &c in dom.children(id).iter().rev() {
+            stack.push(c);
+        }
+    }
+    None
+}
+
+/// 文書順に `<img>`・`<video>` の arena index を回収（load_all_images 用）。
+/// フィルタ（src 有無・data:）は load_one に委ねる（video の poster 無しは
+/// load_one が None 判定で無害にスキップ）。
+fn collect_image_nodes(dom: &Dom) -> Vec<usize> {
+    let mut out = Vec::new();
     let mut stack: Vec<dom::NodeId> = alloc::vec![dom.root()];
     while let Some(id) = stack.pop() {
         if let NodeKind::Element(el) = &dom.node(id).kind {
-            // <img src> と <video poster> を同一経路でデコード・ストアする
-            // （video の poster は静止画＝画像パイプラインをそのまま再利用
-            // ——roadmap/03 §3.2）。ref は要素の arena index に張る。
-            let img_src = if el.name == "img" {
-                el.attr("src")
-            } else if el.name == "video" {
-                el.attr("poster")
-            } else {
-                None
-            };
-            if let Some(raw_src) = img_src {
-                // data:/javascript: は対象外（相対解決すると同一ホストへの
-                // 無意味な fetch になるため resolve 前に弾く——レビュー FB）
-                let src = Some(raw_src).filter(|s| {
-                    let t = s.trim_start();
-                    !(starts_with_ignore_case(t, "data:")
-                        || starts_with_ignore_case(t, "javascript:"))
-                });
-                if let Some(src) = src {
-                    if let Some(abs) = base.resolve(src) {
-                        let url = alloc::string::ToString::to_string(&abs);
-                        // 予算枯渇後も「取得」だけを打ち切る——ストア済み
-                        // URL の再利用（fetch なし）は引き続き ref を張る
-                        let idx = match by_url.get(&url) {
-                            Some(&cached) => cached,
-                            None if !budget_exhausted
-                                && by_url.len() < MAX_IMAGE_FETCHES =>
-                            {
-                                let mut got: Option<usize> = None;
-                                if let Ok(res) = net.fetch(&url) {
-                                    if let Some(img) = imagedec::decode(&res.body) {
-                                        let next =
-                                            total.saturating_add(img.byte_len());
-                                        if next <= MAX_DECODED_IMAGE_BYTES {
-                                            total = next;
-                                            store.push(img);
-                                            got = Some(store.len() - 1);
-                                        } else {
-                                            budget_exhausted = true;
-                                        }
-                                    }
-                                }
-                                by_url.insert(url, got);
-                                got
-                            }
-                            None => None, // 試行上限到達
-                        };
-                        if let Some(s) = idx {
-                            refs.insert(
-                                id.index(),
-                                layout::ImageRef {
-                                    store: s,
-                                    width: store[s].width,
-                                    height: store[s].height,
-                                },
-                            );
-                        }
-                    }
-                }
+            if el.name == "img" || el.name == "video" {
+                out.push(id.index());
             }
         }
         for &c in dom.children(id).iter().rev() {
             stack.push(c);
         }
     }
-    (store, refs)
+    out
 }
 
 /// href を基底で絶対化（fragment のみ等は None＝無視。契約）
@@ -960,7 +1068,9 @@ mod tests {
     const PNG_2X2: &[u8] = include_bytes!("../../imagedec/testdata/rgba_2x2.png");
 
     #[test]
-    fn load_fetches_decodes_and_dedups_images() {
+    fn load_is_lazy_then_load_all_dedups_by_url() {
+        // 遅延読込（roadmap/20）: load 単体では画像を取得しない。
+        // load_all_images は **URL 単位 dedup**（同一 URL は 1 回だけ fetch）。
         let html_body = br#"<html><body>
             <img src="/a.png"><img src="a.png"><img src="/broken.png">
             </body></html>"#;
@@ -973,8 +1083,14 @@ mod tests {
             log: RefCell::new(vec![]),
         };
         let mut e = Engine::new();
-        let doc = e.load("https://ex.jp/", &net).unwrap();
-        // 同一絶対 URL は 1 回だけ取得・ストア 1 エントリ
+        let mut doc = e.load("https://ex.jp/", &net).unwrap();
+        // load 時は取得しない（画像 URL は log に無い＝文書本体のみ）
+        assert!(doc.images.is_empty());
+        assert!(doc.image_refs.is_empty());
+        assert_eq!(net.log.borrow().len(), 1);
+
+        e.load_all_images(&mut doc, &net);
+        // /a.png と a.png は同一絶対 URL＝1 回だけ fetch・ストア 1 エントリ
         assert_eq!(doc.images.len(), 1);
         assert_eq!((doc.images[0].width, doc.images[0].height), (2, 2));
         let fetches = net
@@ -983,14 +1099,59 @@ mod tests {
             .iter()
             .filter(|u| u.ends_with("/a.png"))
             .count();
-        assert_eq!(fetches, 1);
-        // 成功した 2 つの <img> が同じ store を指す。broken は表に載らない
+        assert_eq!(fetches, 1, "URL dedup＝同一 URL は 1 fetch");
+        // 成功 2 node が同じ store を共有・broken は Failed（ref 無し）
         assert_eq!(doc.image_refs.len(), 2);
         assert!(doc.image_refs.values().all(|r| r.store == 0));
+        // URL 会計は 2 件（a.png=Some・broken=None）
+        assert_eq!(doc.loaded_by_url.len(), 2);
+        let failed = doc
+            .img_load
+            .values()
+            .filter(|s| **s == ImgLoadState::Failed)
+            .count();
+        assert_eq!(failed, 1, "broken のみ Failed");
     }
 
     #[test]
-    fn data_url_img_not_fetched() {
+    fn load_image_reuses_store_for_same_url_no_refetch() {
+        // 同一 URL の 2 ノード: 1 つ目で fetch、2 つ目は再 fetch せず store 共有
+        let html_body = br#"<body><img src="/a.png"><img src="/a.png"></body>"#;
+        let net = BytesNet {
+            pages: vec![
+                ("https://ex.jp/", html_body.to_vec()),
+                ("https://ex.jp/a.png", PNG_2X2.to_vec()),
+            ],
+            log: RefCell::new(vec![]),
+        };
+        let mut e = Engine::new();
+        let mut doc = e.load("https://ex.jp/", &net).unwrap();
+        let idxs: Vec<usize> = {
+            let mut v = vec![];
+            let mut stack = vec![doc.dom.root()];
+            while let Some(id) = stack.pop() {
+                if let dom::NodeKind::Element(el) = &doc.dom.node(id).kind {
+                    if el.name == "img" {
+                        v.push(id.index());
+                    }
+                }
+                for &c in doc.dom.children(id).iter().rev() {
+                    stack.push(c);
+                }
+            }
+            v
+        };
+        assert_eq!(idxs.len(), 2);
+        assert!(e.load_image(&mut doc, idxs[0], &net));
+        let after_first = net.log.borrow().len();
+        assert!(e.load_image(&mut doc, idxs[1], &net));
+        assert_eq!(net.log.borrow().len(), after_first, "再 fetch なし（dedup）");
+        assert_eq!(doc.images.len(), 1, "store 共有");
+        assert_eq!(doc.image_refs.len(), 2, "両ノードに ref");
+    }
+
+    #[test]
+    fn data_url_img_not_fetched_even_on_load_all() {
         let html_body =
             br#"<body><img src="data:image/png;base64,AAAA"></body>"#;
         let net = BytesNet {
@@ -998,9 +1159,11 @@ mod tests {
             log: RefCell::new(vec![]),
         };
         let mut e = Engine::new();
-        let doc = e.load("https://ex.jp/", &net).unwrap();
+        let mut doc = e.load("https://ex.jp/", &net).unwrap();
+        e.load_all_images(&mut doc, &net);
         assert!(doc.images.is_empty());
-        // data: が同一ホストの偽パスとして fetch されない（レビュー FB）
+        // data: は fetch 対象外＝試行も計上しない（img_load 空）
+        assert!(doc.img_load.is_empty());
         assert_eq!(net.log.borrow().len(), 1); // 文書本体のみ
     }
 
@@ -1041,8 +1204,97 @@ mod tests {
     }
 
     #[test]
-    fn video_poster_fetched_via_collect_images() {
-        // <video poster> は画像パイプラインで取得・デコードされ ref が張られる
+    fn render_placeholder_then_load_image_resolves_it() {
+        let Some(bytes) = load_font_bytes() else {
+            eprintln!("skip: フォント無し");
+            return;
+        };
+        let html_body =
+            br#"<body><p><img src="/a.png" width="40" height="30"></p></body>"#;
+        let net = BytesNet {
+            pages: vec![
+                ("https://ex.jp/", html_body.to_vec()),
+                ("https://ex.jp/a.png", PNG_2X2.to_vec()),
+            ],
+            log: RefCell::new(vec![]),
+        };
+        let mut e = Engine::new();
+        e.ensure_font(&BytesFont(bytes)).unwrap();
+        let mut doc = e.load("https://ex.jp/", &net).unwrap();
+        let img_idx = doc.dom.find_first("img").unwrap().index();
+
+        // 未取得: render は placeholder の hit 領域を 1 つ出す
+        let frame = e.render(&doc, 400, 1.0);
+        assert_eq!(frame.image_areas.len(), 1);
+        assert_eq!(frame.image_areas[0].node, img_idx);
+        // 領域は属性寸法（40×30・CSS px=物理 px @scale1）
+        assert!((frame.image_areas[0].rect.w - 40.0).abs() < 0.5);
+
+        // scale=2 で hit 領域も 2 倍
+        let frame2 = e.render(&doc, 400, 2.0);
+        assert!((frame2.image_areas[0].rect.w - 80.0).abs() < 1.0);
+
+        // クリック取得: load_image でストアに載り ref が張られる
+        assert!(e.load_image(&mut doc, img_idx, &net));
+        assert_eq!(doc.images.len(), 1);
+        assert!(doc.image_refs.contains_key(&img_idx));
+
+        // 取得後の render は placeholder 領域を出さない（画像として描く）
+        let frame3 = e.render(&doc, 400, 1.0);
+        assert!(frame3.image_areas.is_empty());
+    }
+
+    #[test]
+    fn load_image_failure_recorded_and_not_retried() {
+        let html_body = br#"<body><img src="/broken.png"></body>"#;
+        let net = BytesNet {
+            pages: vec![
+                ("https://ex.jp/", html_body.to_vec()),
+                ("https://ex.jp/broken.png", b"not an image".to_vec()),
+            ],
+            log: RefCell::new(vec![]),
+        };
+        let mut e = Engine::new();
+        let mut doc = e.load("https://ex.jp/", &net).unwrap();
+        let idx = doc.dom.find_first("img").unwrap().index();
+        assert!(!e.load_image(&mut doc, idx, &net));
+        assert_eq!(doc.img_load.get(&idx), Some(&ImgLoadState::Failed));
+        let fetches_before = net.log.borrow().len();
+        // 二度目は再フェッチせず即 false（Failed 記録を尊重）
+        assert!(!e.load_image(&mut doc, idx, &net));
+        assert_eq!(net.log.borrow().len(), fetches_before, "再フェッチしない");
+    }
+
+    #[test]
+    fn failed_image_renders_alt_not_placeholder_area() {
+        let Some(bytes) = load_font_bytes() else {
+            eprintln!("skip: フォント無し");
+            return;
+        };
+        let html_body =
+            br#"<body><p><img src="/broken.png" alt="broken-alt"></p></body>"#;
+        let net = BytesNet {
+            pages: vec![
+                ("https://ex.jp/", html_body.to_vec()),
+                ("https://ex.jp/broken.png", b"not an image".to_vec()),
+            ],
+            log: RefCell::new(vec![]),
+        };
+        let mut e = Engine::new();
+        e.ensure_font(&BytesFont(bytes)).unwrap();
+        let mut doc = e.load("https://ex.jp/", &net).unwrap();
+        let idx = doc.dom.find_first("img").unwrap().index();
+        // 未取得: placeholder の hit 領域あり
+        assert_eq!(e.render(&doc, 400, 1.0).image_areas.len(), 1);
+        // 取得失敗後: placeholder を出さず alt へ落ちる（hit 領域なし）
+        assert!(!e.load_image(&mut doc, idx, &net));
+        assert!(e.render(&doc, 400, 1.0).image_areas.is_empty());
+    }
+
+    #[test]
+    fn video_poster_fetched_lazily_via_load_all() {
+        // <video poster> も遅延: load では取得せず、load_all_images で
+        // 画像パイプラインを再利用して取得・ref を張る（roadmap/20・03 §3.2）
         let html_body = br#"<body><video poster="/p.png" src="m.mp4"></video></body>"#;
         let net = BytesNet {
             pages: vec![
@@ -1052,7 +1304,9 @@ mod tests {
             log: RefCell::new(vec![]),
         };
         let mut e = Engine::new();
-        let doc = e.load("https://ex.jp/", &net).unwrap();
+        let mut doc = e.load("https://ex.jp/", &net).unwrap();
+        assert!(doc.images.is_empty(), "load 時は poster 未取得");
+        e.load_all_images(&mut doc, &net);
         assert_eq!(doc.images.len(), 1);
         // video 要素の arena index に poster ref が張られる
         let v_idx = doc.dom.find_first("video").unwrap().index();

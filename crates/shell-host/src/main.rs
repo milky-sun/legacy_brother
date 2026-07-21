@@ -72,6 +72,9 @@ enum Request {
     Forward { width: u32, scale: f32 },
     /// 再フェッチせず再レイアウト（リサイズ・スケール変更）
     Rerender { width: u32, scale: f32 },
+    /// 未取得画像プレースホルダのクリック → 当該ノードだけ取得して再 render
+    /// （遅延リソース読込——roadmap/20）。node は engine の arena index。
+    LoadImage { node: usize, width: u32, scale: f32 },
     /// 現ページをブックマークへ（worker の display_doc identity を使う）
     AddBookmark,
 }
@@ -363,6 +366,20 @@ impl EngineWorker {
         self.make_rendered(width, scale, false)
     }
 
+    /// 未取得画像プレースホルダのクリック取得（roadmap/20）。現表示 Document の
+    /// 当該ノードを load_image し、成否によらず現スクロールのまま再 render で
+    /// 反映（成功なら画像・失敗なら placeholder のまま）。reset_scroll=false。
+    fn load_image(&mut self, node: usize, width: u32, scale: f32) -> Option<UserEvent> {
+        // 現表示 Document を可変借用（overlay 優先・無ければ履歴の現在位置）。
+        // engine と net は別フィールドゆえ doc の可変借用と両立する。
+        let doc = self
+            .overlay
+            .as_mut()
+            .or_else(|| self.history.get_mut(self.pos).map(|e| &mut e.doc))?;
+        self.engine.load_image(doc, node, &self.net);
+        self.make_rendered(width, scale, false)
+    }
+
     /// about: の内部ページ（自前エンジンで描画する dogfooding）
     fn internal_page_html(&self, url: &str) -> Option<String> {
         match url {
@@ -406,6 +423,9 @@ fn run_worker(rx: Receiver<Request>, proxy: EventLoopProxy<UserEvent>) {
             Request::Back { width, scale } => w.back(width, scale),
             Request::Forward { width, scale } => w.forward(width, scale),
             Request::Rerender { width, scale } => w.rerender(width, scale),
+            Request::LoadImage { node, width, scale } => {
+                w.load_image(node, width, scale)
+            }
             Request::AddBookmark => {
                 w.add_bookmark();
                 None
@@ -621,6 +641,17 @@ impl App {
             }
         }
         None
+    }
+
+    /// 未取得画像プレースホルダのヒットテスト → 対象ノード（roadmap/20）。
+    /// リンク判定の後に呼ぶ（`<a><img></a>` は遷移が優先）。
+    fn hit_image(&self, page_x: f32, page_y: f32) -> Option<usize> {
+        let frame = self.page_frame.as_ref()?;
+        frame
+            .image_areas
+            .iter()
+            .find(|a| a.rect.contains(page_x, page_y))
+            .map(|a| a.node)
     }
 
     // --- worker への依頼 ---
@@ -955,6 +986,13 @@ impl ApplicationHandler<UserEvent> for App {
                             }
                         }
                         self.request_redraw();
+                    } else if let Some(node) = self.hit_image(x, page_y) {
+                        // 未取得画像プレースホルダ: 当該ノードだけ取得依頼（roadmap/20）
+                        self.dispatch(Request::LoadImage {
+                            node,
+                            width: self.css_width(),
+                            scale: self.scale(),
+                        });
                     }
                 }
             }

@@ -10,7 +10,7 @@ use dom::{Element, NodeId, NodeKind};
 
 use crate::{
     is_cjk, is_no_end_char, is_no_start_char, Ctx, ImageBox, ImageRef, LayoutTree, Rect, TextRun,
-    VideoBox, DEFAULT_VIDEO_H, DEFAULT_VIDEO_W,
+    VideoBox, DEFAULT_IMG_H, DEFAULT_IMG_W, DEFAULT_VIDEO_H, DEFAULT_VIDEO_W,
 };
 
 /// 折り返し単位
@@ -28,8 +28,9 @@ enum UnitKind {
     Space,
     Break,
     /// 置換インライン画像（表示寸法は属性・intrinsic から決定済み。
-    /// コンテナ幅クランプは行詰め時——architecture/01 §レイアウト）
-    Image { store: usize, w: f32, h: f32 },
+    /// コンテナ幅クランプは行詰め時——architecture/01 §レイアウト）。
+    /// store=None＝未取得プレースホルダ（roadmap/20）。
+    Image { store: Option<usize>, w: f32, h: f32 },
     /// 置換インライン動画（プラットフォームオーバーレイ矩形——roadmap/03）。
     /// poster ＝静止画ストア index（無ければ None）。表示寸法は属性・既定
     /// 300×150 から決定済み（intrinsic は持たない）。
@@ -57,6 +58,43 @@ fn img_display_size(el: &Element, r: ImageRef) -> (f32, f32) {
         (Some(w), None) => (w, w * ih / iw),
         (None, Some(h)) => (h * iw / ih, h),
         (None, None) => (iw, ih),
+    }
+}
+
+/// `<img>` プレースホルダ（未取得）の寸法予約（CSS px。roadmap/20）。
+/// width/height 属性（正の整数のみ）> 片方なら既定アスペクト（4:3）補完 >
+/// 無ければ既定 120×90。**CSS width は適用しない**——取得後の `img_display_size`
+/// が属性/intrinsic のみを見る（CSS width 非対応）ため、placeholder だけ CSS
+/// width を効かせるとロード時にレイアウトが跳ねる。
+/// reflow の有無（roadmap/20 §8）: **両属性指定時のみロード前後で不動**。片側属性
+/// は placeholder が既定 4:3 で高さを補完するのに対し取得後は intrinsic 比で高さ
+/// を出すため、intrinsic が 4:3 でなければ高さが変わり reflow し得る（低頻度・軽微）。
+fn img_placeholder_size(el: &Element) -> (f32, f32) {
+    let aspect = DEFAULT_IMG_W / DEFAULT_IMG_H; // 4:3
+    match (parse_dim_attr(el, "width"), parse_dim_attr(el, "height")) {
+        (Some(w), Some(h)) => (w, h),
+        (Some(w), None) => (w, w / aspect),
+        (None, Some(h)) => (h * aspect, h),
+        (None, None) => (DEFAULT_IMG_W, DEFAULT_IMG_H),
+    }
+}
+
+/// `<img src>` が遅延取得（プレースホルダ化）対象か。非空で data:/javascript:
+/// でない src を持つとき true（それらは fetch 不能ゆえ従来どおり alt へ）。
+/// **engine の `img_raw_source`（fetch 可否）と同一判定を共有する契約**——
+/// 乖離すると「placeholder なのに click で取得不能」等の不整合が起きるため、
+/// 一方を変えたら他方も追随させること（roadmap/20 §8）。
+fn is_lazy_img_src(el: &Element) -> bool {
+    match el.attr("src") {
+        Some(s) => {
+            let t = s.trim_start();
+            !t.is_empty()
+                && !t.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+                && !t
+                    .get(..11)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("javascript:"))
+        }
+        None => false,
     }
 }
 
@@ -181,11 +219,29 @@ fn collect_units(ctx: &Ctx, group: &[NodeId]) -> Vec<Unit> {
                                 text: String::new(),
                                 style: id.index(),
                                 link,
-                                kind: UnitKind::Image { store: r.store, w, h },
+                                kind: UnitKind::Image {
+                                    store: Some(r.store),
+                                    w,
+                                    h,
+                                },
+                            });
+                        } else if is_lazy_img_src(el)
+                            && !ctx.failed.contains(&id.index())
+                        {
+                            // 未取得（未試行）＝プレースホルダ（枠を予約・クリック
+                            // で取得——roadmap/20）。寸法は属性/既定で予約。
+                            // 取得を試みて失敗したノードはここへ来ず alt へ落ちる。
+                            let (w, h) = img_placeholder_size(el);
+                            finish_word!();
+                            units.push(Unit {
+                                text: String::new(),
+                                style: id.index(),
+                                link,
+                                kind: UnitKind::Image { store: None, w, h },
                             });
                         } else if let Some(alt) = el.attr("alt") {
-                            // 未取得・失敗は alt をインライン化・無ければ
-                            // 0×0（従来挙動の保存——契約）
+                            // 取得失敗・fetch 不能 src（data:/javascript:）・src
+                            // 無しは alt をインライン化・無ければ 0×0（従来挙動）
                             if !alt.is_empty() {
                                 finish_word!();
                                 units.push(Unit {
@@ -252,7 +308,8 @@ fn place_lines(
         link: Option<usize>,
         w: f32,
         is_space: bool,
-        image: Option<(usize, f32)>,
+        /// (画像ストア index or None=placeholder, 表示高)
+        image: Option<(Option<usize>, f32)>,
         video: Option<(Option<usize>, f32)>,
     }
 

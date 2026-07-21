@@ -1,7 +1,9 @@
 //! 検証用: URL を engine で描画し PNG に書き出す（ウィンドウ不要）。
 //!
 //! 使い方: cargo run -p shell-host --example render_fixture -- \
-//!   <URL> <出力.png> [幅] [scale]
+//!   <URL> <出力.png> [幅] [scale] [load]
+//!   load="all" のとき全画像を遅延取得してから描画（roadmap/20 の取得後を視認）。
+//!   省略時は未取得＝placeholder のまま描画。
 
 use hal::Net;
 
@@ -17,6 +19,7 @@ fn main() {
         .next()
         .and_then(|s| s.parse().ok())
         .unwrap_or(1.0);
+    let load_all = args.next().as_deref() == Some("all");
 
     let mut eng = engine::Engine::new();
     let font = hal_host::HostFontProvider::new().expect("font");
@@ -33,13 +36,17 @@ fn main() {
     // Net trait の可視化（dyn 化のため）
     let _: &dyn Net = &net;
 
-    let doc = eng.load(&url, &net).expect("load");
+    let mut doc = eng.load(&url, &net).expect("load");
+    if load_all {
+        eng.load_all_images(&mut doc, &net);
+    }
     let frame = eng.render(&doc, width, scale);
     eprintln!(
-        "title={:?} height={} links={} truncated={}",
+        "title={:?} height={} links={} image_areas={} truncated={}",
         doc.title,
         frame.height,
         frame.links.len(),
+        frame.image_areas.len(),
         frame.truncated
     );
 
