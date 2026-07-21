@@ -1,10 +1,11 @@
 # 動画 — プラットフォームサーフェス合成 [2026-7-21-video-overlay]
 
-> 状態: 実2b（第1 closure＝矩形＋プレースホルダ／第2 closure＝Android 再生バックエンド ともに実装・実機検証済／ホスト再生バックエンドは未選定=次段）· 最終更新: 2026-07-21 · SoT: このdoc
+> 状態: 実2b（第1 closure＝矩形＋プレースホルダ／第2 closure＝Android 再生バックエンド ともに実装・実機検証済／**§9 タップ play/pause・§10 unmute も実機検証済（2026-07-22・KYV43）**／ホスト再生バックエンドは未選定=次段）· 最終更新: 2026-07-22 · SoT: このdoc
 > **第1 closure（矩形出力＋プレースホルダ）実装/検証済**: layout（`VideoBox`・置換インライン箱化）・engine（`Frame.videos`・`collect_videos`・poster 取得・リンク領域）・paint（プレースホルダ描画）。**engine API 二段〔load/render〕・hal/hal-host trait 面・shell-host は無改変**（鉄律の実証）。`cargo test --workspace` 全緑・`render_fixture` で 5 ケース視覚確認・HiDPI・起動スモーク非 panic。**設計＋実装レビュー 独立 APPROVE**。実装 Plan＝[`implement/20`](../../implement/20_video_plan.md)。
 > **第2 closure（Android 再生バックエンド・§5/§6）実装/実機検証済**: engine 無改変で **shell 層のみ**で再生を実現（§2 の結論を実証）。hal-android に読み取り JNI getter（`frameVideo*`）追加＋Java shell に `VideoOverlayManager`（TextureView+MediaPlayer オーバーレイ・スクロール追従・ビューポート外 pause・同時再生上限）。実機（KYV43/Android 7.1.2）で H.264 再生・追従・複数同時・リンク内動画タップ透過遷移・遷移離脱破棄を screencap 検証。**設計レビュー（条件付き APPROVE→Major-1/Minor 回収）＋2a コードレビュー APPROVE**。実装 Plan＝[`implement/21`](../../implement/21_video_playback_plan.md)。current＝ミュート自動ループ再生。
-> **タップ play/pause（§9・target）実装済／device 検証保留**: engine 無改変で shell 層のみ（案 B＝既存 `hitLink` の href 有無で裸動画/link 内を判別）。`onLink` にページ座標をエコーバック（共有フィールド退避なし）・`VideoOverlayManager` に `userPaused`（sticky）／手動 play 優先（`userPlaySeq`）／未タップ時は旧単一走査へ短絡。**設計レビュー 条件付き APPROVE→回収・コードレビュー APPROVE**（Minor 2＋Nit 1 回収）。`cargo test --workspace` 緑・APK ビルド成功。実装 Plan＝[`implement/22`](../../implement/22_video_tap_playpause_plan.md)。**device 検証は実機未接続ゆえ保留**（§9.5・API19 スモークと同扱い）。
-> **残**: ホスト再生バックエンド選定（§6・純 Rust/vetted・優先度低）・architecture 昇格 ratify（人間・§昇格先予約）・タップ play/pause の device 検証（実機提供後）・タップ play/pause の unmute（さらなる target・§9.4）。
+> **タップ play/pause（§9・target）実装済・device 検証済**: engine 無改変で shell 層のみ（案 B＝既存 `hitLink` の href 有無で裸動画/link 内を判別）。`onLink` にページ座標をエコーバック（共有フィールド退避なし）・`VideoOverlayManager` に `userPaused`（sticky）／手動 play 優先（`userPlaySeq`）／未タップ時は旧単一走査へ短絡。**設計レビュー 条件付き APPROVE→回収・コードレビュー APPROVE**（Minor 2＋Nit 1 回収）。実装 Plan＝[`implement/22`](../../implement/22_video_tap_playpause_plan.md)。**device 検証済（2026-07-22・KYV43/Android7.1.2）**＝裸動画タップで `MediaPlayer: pause`↔`start`・リンク内動画タップは `AndroidNet::fetch basic.html` で遷移（play/pause でなく＝オーバーレイ透過・裸/link 判別を logcat 実証。§9.5）。
+> **§10 タップ unmute 実装済・device 検証済（音声パス）**: 手動 play で `VideoOverlayManager` が `requestAudioFocus()`＋`setVolume(1.0,1.0)`（0→1）を発行し AudioPolicy が stream3 を startOutput＝**音声パス完全起動を logcat 実証**（2026-07-22・KYV43・§10.4）。**残（任意）**＝単一音源のクロス移動（別動画タップで前の音が止む）と実聴は未確認（音声パス起動は確認済）。
+> **残**: ホスト再生バックエンド選定（§6・純 Rust/vetted・優先度低）・architecture 昇格 ratify（人間・§昇格先予約）・**API19（Android4.4）実機スモーク**（要 API19 機体・KYV43 は API25 ゆえ別機体待ち）・§10 単一音源クロス移動＋実聴（任意）。
 > **核心**: `<video>` はエンジンにとって「**プラットフォームの動画サーフェスを重ねる矩形**」に過ぎない。エンジンは動画を復号せず、矩形の位置・サイズ（＋src/poster のメタ）を `Frame` に出すだけ。実際の再生（矩形へネイティブ動画ビューを重ね、スクロールに追従させ、play/pause を駆動）は**シェル・プラットフォーム層の責務**であり、リンク領域リスト（[`architecture/01 §8`](../architecture/01_engine_pipeline.md) の `Frame.links`）と blit（[`architecture/02 §1`](../architecture/02_hal_contract.md)）の既存パターンをそのまま踏襲する。
 > **昇格先予約（改訂・§2 の結論を反映）**: 設計確定・実装・検証で ①[`architecture/01 §8 engine API`](../architecture/01_engine_pipeline.md)（`Frame.videos` の追加）＋[`§6 描画`](../architecture/01_engine_pipeline.md)（video 矩形プリミティブ／プレースホルダ）②[`architecture/02 §1 shell プラットフォーム層`](../architecture/02_hal_contract.md)（動画サーフェスの配置・追従を shell 責務として明記）へ吸収し、本 doc を撤去する。**HAL trait 表（[`02 §2`](../architecture/02_hal_contract.md)）へ `VideoSurface` 行は追加しない**——§2 の結論により、動画サーフェスは engine が借りる HAL trait ではなく shell 層の機能だからである。昇格時に [`02 §2`](../architecture/02_hal_contract.md) の予約記述（「VideoSurface は将来スロットとして予約……確定時に本表へ 1 行追加する」）を**撤回**し、「動画サーフェスは shell 層（§1）の機能ゆえ trait 表に載せない」旨へ置き換える。
 > **前提**: [`architecture/00 §三層`](../architecture/00_overview.md)・[`01 §4 レイアウト`](../architecture/01_engine_pipeline.md)（置換インライン `<img>` の扱い＝本設計の下敷き）・[`01 §6 描画`](../architecture/01_engine_pipeline.md)（ディスプレイリスト・全ページ RGBA・blit）・[`01 §8 engine API`](../architecture/01_engine_pipeline.md)（`Frame`/`LinkArea`）・[`02 §1`](../architecture/02_hal_contract.md)（HAL trait と shell 層の二層区別）・[`roadmap/02 §確定方針`](02_android_port.md)（Android shell＝SurfaceView blit・タッチ JNI）。関連 backlog（[`04`](04_backlog.md)）＝「フォーム部品オーバーレイ」（input/button を同型の「プラットフォームオーバーレイ矩形」で借用——本 doc §2 の結論が同じ棚に載る）。
@@ -112,7 +113,7 @@ HAL trait は「**エンジンと shell が共有する OS 機能**を列挙し�
 
 skew を rollback でなく target/current の二段明示で透明化する（[`DEVELOPMENT §1.2`](../DEVELOPMENT.md)）。
 
-- **target（最終像）**: `<video>` の矩形にプラットフォームのネイティブ動画が再生され、スクロールに追従し、タッチ/クリックで play/pause できる。**タップ play/pause は §9 で実装済（Android・device 検証保留）**。残る target は unmute とホスト再生（§9.4/§6）。
+- **target（最終像）**: `<video>` の矩形にプラットフォームのネイティブ動画が再生され、スクロールに追従し、タッチ/クリックで play/pause できる。**タップ play/pause（§9）・タップ unmute（§10）ともに Android 実装済・device 検証済（2026-07-22・KYV43）**。残る target はホスト再生（§6）。
 - **current（本 closure で到達する所）**:
   - エンジンが `<video>` を置換インライン矩形として箱化し、`Frame.videos`（矩形＋src＋poster）を出力する（§3）。
   - poster/プレースホルダを全ページ RGBA に焼き、ホストで視覚検証できる（§4）。
@@ -177,10 +178,10 @@ handoff の二択「engine に `VideoArea.link` を付与 / shell でヒット�
 - **sticky pause はページ単位**（再構築でリセット）。回転で再生位置が先頭へ戻るのは第2 closure と同じ既知割り切り（[`implement/21`](../../implement/21_video_playback_plan.md) Minor-4）。
 - **タップ判定は単一点**（矩形内外）。fling/長押し等のジェスチャとは独立（`onSingleTapUp` のみ）。
 
-### 9.5 検証（device 検証は保留＝実機未接続）
+### 9.5 検証（device 検証済 2026-07-22・KYV43）
 
 - **ホスト**: engine 無改変ゆえ `cargo test --workspace` 非回帰（新規 Rust test 無し＝Java のみの変更）。`javac` コンパイル・`build_apk.sh` の APK ビルド成功。
-- **実機（残・device 必須）**: 裸動画タップで play↔pause トグル・link 内動画タップは遷移（トグルしない）・同時上限下で手動 play が優先されること・pause の sticky（スクロール往復で自動再開しない）を screencap／logcat 検証。**このホストは実機未接続ゆえ device 検証は保留**（[`android-build-toolchain`] の API19 スモークと同じ扱い＝実機提供後に実施）。
+- **実機（device 検証済 2026-07-22・KYV43/Android7.1.2）**: 裸動画タップで play↔pause トグル（`MediaPlayer: pause`↔`start`）・link 内動画タップは遷移（`AndroidNet::fetch basic.html`・トグルしない）を screencap／logcat 実証。**残（任意）**＝同時上限下の手動 play 優先・pause の sticky（スクロール往復で自動再開しない）の網羅確認。
 
 ## 10. タップ unmute（target の実装・shell 層のみ・engine 無改変） [2026-7-21-video-unmute]
 
@@ -211,10 +212,10 @@ handoff の二択「engine に `VideoArea.link` を付与 / shell でヒット�
 - **duck 非対応**（`LOSS_TRANSIENT_CAN_DUCK` も pause 扱い＝単純化）。
 - レガシー `requestAudioFocus`（API26 で deprecated だが minSdk/targetSdk=19 で正）。`AudioFocusRequest`（API26+）は使わない。
 
-### 10.4 検証（device 検証は保留＝実機未接続）
+### 10.4 検証（device 検証済＝音声パス 2026-07-22・KYV43）
 
 - **ホスト/ビルド**: engine 無改変ゆえ `cargo test --workspace` 非回帰。`javac`／APK ビルド成功。
-- **実機（残・device 必須）**: 裸動画タップで音が出る・別動画タップで音源が移る（前の音が止む）・pause/scroll 外/他アプリ再生（フォーカス喪失）で無音化＋フォーカス放棄・自動再生は無音維持・遷移/破棄でフォーカス漏れ無しを logcat（`AudioManager`）＋実聴で確認。**実機未接続ゆえ保留**（§9.5・API19 スモークと同扱い）。
+- **実機（device 検証済＝音声パス 2026-07-22・KYV43）**: 手動 play（裸動画の再タップ）で `AudioManager: requestAudioFocus()`（`VideoOverlayManager`）＋`MediaPlayer: setVolume(1.0,1.0)`（0→1）＋`AudioPolicyManager startOutput(stream 3)` を logcat 実証＝**音声パスが no-op でなく完全起動**。自動再生は `setVolume(0,0)` 維持を確認。**残（任意）**＝別動画タップで音源が移る（前の音が止む）・フォーカス喪失/pause/scroll 外で無音化・遷移/破棄でフォーカス漏れ無し、および**実聴**（スピーカー出音は headless で不可）。
 
 ## 参考文献
 
