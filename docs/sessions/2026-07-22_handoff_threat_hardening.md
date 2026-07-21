@@ -1,0 +1,37 @@
+# handoff 2026-07-22 — 脅威耐性・設計原則正典化・A1 実装・A2 設計・動画 device 検証
+
+> **これは何か**: fresh セッション再開用 pointer 集＝**現在の入口**。前 handoff [`2026-07-21_handoff_backlog_quality.md`](2026-07-21_handoff_backlog_quality.md)（backlog/品質 4 closure＋rowspan 昇格）の続き。user 方針「fuchrome のサイト側妨害を初めから対処」「JS は将来必須ゆえ no-JS 免疫を恒久扱いしない」「spec カバレッジ＝現役・安定を先に」を受け、**脅威耐性の設計体系を構築**（設計哲学を DEVELOPMENT §1.2 へ正典化）し、その第1実装（A1 資源バジェット）を完遂、次段（A2 遅延リソース読込）の設計を確定、さらに**新規接続した実機で動画 tap/unmute を検証**。全 6 commit・`cargo test --workspace` 306 緑・working tree クリーン。
+>
+> **必読順**: ルート `CLAUDE.md` → [`design/DEVELOPMENT.md`](../design/DEVELOPMENT.md)（**§1.2 設計原則に今セッションの正典 5 原則＋CJK 原則**・レビュー規約 §5.4・デモ特例 §5.1・§4.1 既出バグ族） → [`architecture/00`](../design/architecture/00_overview.md)・[`01`](../design/architecture/01_engine_pipeline.md)・[`02`](../design/architecture/02_hal_contract.md) → [`roadmap/19 threat-hardening`](../design/roadmap/19_threat_hardening.md)（脅威モデル・哲学の適用）・[`roadmap/20 lazy-resources`](../design/roadmap/20_lazy_resources.md)（A2 設計） → 各 commit → 本 doc。
+
+## 1. 本セッションで完遂した項目（新しい順・working tree クリーン）
+
+1. **動画 tap play/pause・unmute の実機検証**（closure=`video-overlay`）— commit `ef06976`。新規接続した **KYV43/Android 7.1.2/API25/arm64-v8a** 実機で、device 検証保留だった 2 機能を検証。tap play/pause＝裸動画タップで `MediaPlayer: pause`↔`start`・リンク内動画タップは `AndroidNet::fetch basic.html` で遷移（オーバーレイ透過・裸/link 判別）を logcat 実証。unmute＝手動 play で `requestAudioFocus()`（`VideoOverlayManager`）＋`setVolume(1.0,1.0)`（0→1）＋AudioPolicy `startOutput(stream3)`＝音声パス完全起動を logcat 実証（自動再生は `setVolume(0,0)` 維持）。現行ビルド（A1 込み）で CJK 描画・画像・スクロール・ナビの非回帰も確認。[`roadmap/03`](../design/roadmap/03_video.md) §9.5/§10.4/状態行を device 検証済へ更新。**残（任意）**＝単一音源クロス移動・実聴（headless 不可）・API19 スモーク（KYV43 は API25 ゆえ別機体待ち）。
+
+2. **A2 遅延リソース読込の設計確定**（closure=`lazy-resources`）— commit `1310000`。[`roadmap/20`](../design/roadmap/20_lazy_resources.md) 起票。DEVELOPMENT §1.2①「取得も保持も最小限（fetch-minimal）」の実装＝`<img>`/`<video poster>` を load 時に一括取得せず placeholder＋caption を描き、ユーザークリックで当該画像だけ `load_image(doc,node,net)` で取得（全自動は許可時 `load_all_images`）。**動画 placeholder（roadmap/03）の一般化**・engine 純粋計算維持・新 HAL trait なし。Document に永続会計（`loaded_by_url: Option<usize>` で失敗記録＋dedup、`decoded_bytes` で集約バイト、`MAX_IMAGE_FETCHES`/`MAX_DECODED_IMAGE_BYTES` の累積判定）・Frame に `ImageArea`（placeholder hit 領域）。設計 2R 独立レビュー APPROVE with minor→全回収。**あわせて roadmap/19 §2 の「画像集約デコード＝上限なしの穴」を事実誤りとして訂正**（実コード `collect_images` は `total` 累積で 64MiB 集約を強制＝有界・`engine/src/lib.rs:445-452`）——遅延化の便益は穴塞ぎでなく**前払い取得/メモリの回避**（帯域・§1.2①）。
+
+3. **CJK 原則への拡張**（closure=`cjk-text`）— commit `9f85aff`。DEVELOPMENT §1.2「日本語は一級市民」→「**CJK は一級市民**」（user 確定＝現時点は中日で十分）。`layout::is_cjk` が CJK 統合漢字・かなを既にカバー＝**中国語は現契約で折り返し可**（grep 検証）。精緻化（backlog）＝①地域別字形（Han 統合＝簡体/繁体/日本字形差）の lang 対応フォント選択②韓国語ハングル折り返し（range 外）③レガシー中韓 charset（GBK/Big5/EUC-KR）。GLOSSARY・architecture/01 §5 の文言も統一。
+
+4. **設計哲学の DEVELOPMENT §1.2 正典化**（＋CSS 戦略・JS 分類）— commit `2be6b6d`。user 確定の横断原則 5 件を §1.2 設計原則（法律）へ昇格: ①**取得も保持も最小限**（fetch-minimal・状態/リソース分離）②**制御はユーザー・細粒度**③**拡張機能(JS/CSS)は犠牲可能ゲスト・App 落とさず DOM 生存**④**意図を隠す者は自己降格＝切り捨て候補**（難読化≠minify）⑤**spec カバレッジは現役・安定を先に**。roadmap/19 §3 を §1.2 参照へ一元化。roadmap/19 §7 に **JS 効果分類表**（triage 優先度＝単純計算/DOM 大面積・オーバーレイ=低/文字・内容=高/Listener）、§5.4 に **CSS 簡略化解釈戦略**（有界サブセット・コスト/効果で優先度分類・敵対パターン無害化・犠牲可能フォールバック）。
+
+5. **脅威耐性 closure 起票**（closure=`threat-hardening`）— commit `b781f9b`。[`roadmap/19`](../design/roadmap/19_threat_hardening.md)。fuchrome（`~/ClaudeWork/fuchrome`）の T-01〜T-35 を **(A)構造的免疫/(B)no-JS 一時免疫/(C)残存** に分類。**要点**: fuchrome が MAIN realm を soft-sandbox 化して戦った領域は legacy_brother では「JS を動かさない」ことで丸ごと消滅（(A)/(B)）。残る (C) は §2 の既存ガードで大半対処済み。JS 導入への前向き wiring（§7）に**三層モデル**〔①静的トリアージ＝スケジューリング/②効果ゲート capability＝chokepoint でダミー/ポリシー同意＝難読化耐性の本体/③資源管理サンドボックス〕を予約。
+
+6. **A1 資源バジェット実装**（closure=`threat-hardening`）— commit `919d992`。`crates/html/src/tokenizer.rs` に `MAX_TOKENS=512*1024`（tokenize ループ頭で打ち切り＝`Vec<Token>` peak を有界化）＋`MAX_ATTRS_PER_TAG=1024`（単一タグ大量属性の膨張を防ぐ・実装中に発見した同族の穴）。**html crate 完結・core/engine/hal/shell 無改変（鉄律）**。テスト 3 件・`cargo test --workspace` 306 緑。**当初懸念した「パーサ深さ溢れ」は杞憂**（パイプライン全体が反復的 or 上限付き）と実コードで判明＝正直に訂正。残余（多数タグ×上限内属性の集約 ~400MB）は backlog「tokenizer 集約メモリ有界化」へ起票。
+
+## 2. 次の一手（おすすめ順）
+
+0. **A2 実装（設計確定済・おすすめ順の本線）**: [`roadmap/20`](../design/roadmap/20_lazy_resources.md) の設計どおり実装。**複数 crate 跨ぎの大きめ atomic 変更**（engine の Frame/Document 変更が shell-host 消費側に波及＝部分 commit 不可）: engine（load 遅延化・`image_reqs`＋永続会計・`load_image`/`load_all_images`・`ImageArea`・render placeholder）→ layout（placeholder ボックス・寸法予約＝CSS width>attr>既定・`ImageBox` 流用）→ paint（placeholder 描画）→ shell-host（クリックヒットテスト・`LoadImage{node_index}` Request＝`main.rs:67`・再 render）→ 既存 eager 前提テスト 4 件更新（`load_fetches_decodes_and_dedups_images`・`image_link_area_collected`・`video_poster_fetched_via_collect_images`・`render_video_poster_absolute`）。**実装 Minor（設計レビューが引き継ぎ指定）**＝`load_all_images` で失敗も `MAX_IMAGE_FETCHES` 試行数に計上（大量失敗 URL の帯域濫用防止）・inline 置換 img への CSS width 適用可否を実装時確認。ホスト検証＋**実機接続中なら device でも placeholder→タップ取得を確認可**。
+1. **A3 細粒度ポリシー層**（§1.2②・大規模・要独自設計）: cookie/redirect の per-site ユーザーポリシー＋egress 同意（fuchrome T-08/T-11 一体化）。backlog 起票済。
+2. **B 分離禁則**（layout の `kinsoku` 拡張・中規模・独立性高）: `…`/`‥` 分割禁止・数字桁区切り・追い込み。backlog。
+3. **C ビューポート単位描画＋状態/リソース分離**（§1.2③・大物）: 2D カリング＋パン UI＋viewport 詐称（JS 時）＋Status のみ永続・Resource 再取得。backlog。
+4. **実機タスク（KYV43 接続中）**: #anchor Android UI（未実装＝`setScrollY`＋JNI getter＋onLink 分岐）は device 接続中に実装＋検証可。**API19 スモークは別機体待ち**（KYV43=API25）。§10 単一音源クロス移動・実聴は任意。
+5. **JS サポート（roadmap/javascript・未起票）**: 将来必須。三層モデル（roadmap/19 §7）＋リスク API 不実装/ダミー/allow-list（§1.2④）＋犠牲可能ゲスト（§1.2③）で設計。
+
+## 3. 環境・検証・作業の型
+
+- **実機接続中**＝KYV43（京セラ/au）/Android 7.1.2/API25/arm64-v8a（armeabi-v7a 互換）。パッケージ=`jp.legacybrother.shell`・Activity=`.BrowserActivity`。**⚠️ adb は emulator-5554 も居るので `export ANDROID_SERIAL=179609313184` で物理機を固定**（`adb -s "$SER"` は zsh 変数展開で壊れる→`ANDROID_SERIAL` env が確実）。`adb` は PATH 外＝`export PATH="$HOME/Library/Android/sdk/platform-tools:$PATH"`。
+- **実機テストの型**（[[android-build-toolchain]]・確立済）: `android/build_apk.sh`（現行エンジン込みで .so＋Java hand-roll ビルド・Gradle 無し）→ `adb install -r android/legacy_brother.apk` → `adb shell am start -n jp.legacybrother.shell/.BrowserActivity`。**画面**＝`adb shell screencap -p /sdcard/x.png`→`adb pull`→Read で視認（端末側撮影＝ホスト権限問題を回避）。**fixture**＝`adb reverse tcp:8091 tcp:8091`＋ホスト `python3 -m http.server 8091`（`tests/` で・`tests/video_play.html`＋`sample.mp4` が動画検証に最適）。**UI 駆動**＝`input tap X Y`（座標は screencap px と一致・横向き時 1920×1080）/`input text`/`input keyevent`（4=BACK でキーボード隠す・123=MOVE_END・複数 DEL は `input keyevent 67 67 …` で一括、`$(seq)` は host で展開され device shell で壊れる）/`input swipe`。**ログ**＝`adb logcat -c`→操作→`logcat -d | grep -iE "legacy_brother|MediaPlayer|AudioManager"`。
+- **ホスト検証**: `cargo test --workspace`（306 緑）・`cargo run -q -p shell-host --example render_fixture -- <URL> <out.png> [幅] [scale]`（この端末はスクリーン収録権限なし→出力 PNG を Read で視認）。`cargo` は `source "$HOME/.cargo/env"`。
+- **レビュー規約**（[`DEVELOPMENT §5.4`](../design/DEVELOPMENT.md)）: 独立 reviewer サブエージェント・blocker/Major/Minor＋CONFIRMED/PLAUSIBLE。**デモ特例（§5.1）**＝独立レビュー APPROVE＋ログ機構で人間 ratify 相当。REQUEST_CHANGES は回収して再レビュー（`SendMessage` で同一 reviewer を context 保持のまま再開＝本セッションは reviewer `a8ff98056e420a0bc` を通して 6 回転して使い回した）。trivial は proportionate に。
+- **⚠️ 作業教訓（本セッションで実害）**: **① 主張は実コードで裏取る**（[`DEVELOPMENT §5.4`](../design/DEVELOPMENT.md)）——前 round のレビュー指摘「画像集約は無制限の穴」を裏取りせず roadmap/19・20 に伝播させ、次 round で事実誤り（実際は 64MiB 有界）と判明・両 doc 訂正。**推測・伝聞は grep/実コードで確認してから doc 化する**。**② Edit/tool が稀にテキスト化して未実行**になる→編集後は grep/build 出力で反映を必ず裏取る。
+</content>
