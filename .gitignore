@@ -5,3 +5,6 @@ experiments/loader/loader
 experiments/loader/net_loader
 .DS_Store
 .claude/scheduled_tasks.lock
+
+# 実機動画再生の検証専用素材（外部由来 CC0・追跡しない）
+tests/sample.mp4
