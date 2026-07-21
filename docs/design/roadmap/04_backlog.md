@@ -9,7 +9,7 @@
 | CSS 拡張 | セレクタ・プロパティの追加（`position`・flex の一部等） | architecture/01 §CSS |
 | style 属性 | インラインスタイル（`style="…"`）の解釈 | architecture/01 §CSS |
 | ページ内リンク | fragment（`#anchor`）へのスクロール | architecture/01 §URL 解決 |
-| 禁則処理 | 行頭句読点回避等の日本語組版 | architecture/01 §レイアウト |
+| ~~禁則処理~~（[`11`](11_kinsoku.md) へ起票・実装/ホスト検証済） | 行頭句読点回避等の日本語組版 | architecture/01 §レイアウト |
 | テーブルレイアウト | レガシーサイトの主構造。`<table>` の格子レイアウト | architecture/01 §レイアウト |
 | フォーム部品オーバーレイ | input/button/select を動画と同型の「プラットフォームオーバーレイ矩形」で借用（HAL trait 化しない＝shell 層責務。パターンは [`03_video.md §2`](03_video.md) が確立） | architecture/01 §描画・02 §1 shell 層 |
 | タブ | 複数ページの開閉・切り替え（shell 層） | architecture/00 §三層構造 or 新 doc |
