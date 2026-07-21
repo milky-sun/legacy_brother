@@ -74,7 +74,7 @@ flowchart LR
 - **辿るのは http / https / file のみ**: `mailto:`・`javascript:` 等の他スキームは無視する。
 - **同一ページ内アンカー（`#foo`）**: engine が `collect_links` で pure fragment リンクを分類し、`id`/`<a name>` を持つ要素のページ Y を解決して `LinkArea.anchor_y` に載せる（§8）。shell はヒットテストで得た `anchor_y` へ**再フェッチせず絶対スクロール**する。未登録アンカー・bare `#` は無視。別ページの `path#foo` は path へ navigate（fragment ドロップ・cross-page スクロールは [`backlog`](../roadmap/04_backlog.md)）。
 
-## 8. engine API [2026-7-17-render-pipeline][2026-7-21-images][2026-7-21-in-page-anchor]
+## 8. engine API [2026-7-17-render-pipeline][2026-7-21-images][2026-7-21-in-page-anchor][2026-7-21-nav-shell]
 
 🔗依存: hal-boundary（Net/FontProvider を借りる）; url-resolution（基底 URL の解決）
 
@@ -87,7 +87,7 @@ hal-android はメモリ制約で保持せず再フェッチする＝[`roadmap/0
 - エンジンは**純粋計算**: ナビ状態（履歴スタック・ブックマーク）を持たない。それらは shell 層の責務。この分離により、同じエンジンがホストと Android で無改変に使い回せる（鉄律の実装）。
 - **セッションコンテキスト**: engine は FontProvider から構築した Font とグリフキャッシュを保持し、`render` はそれを参照する（§テキストとフォントの「ナビゲーションを跨いで保持」の主体＝engine。キャッシュは計算資源でありナビ状態ではない——純粋計算の契約と両立）。
 - **エラーページの生成**: shell が用意するエラー HTML 文字列を Document 化できるよう、`load` の HTML パース部を文字列入力で呼ぶ入口も公開する。
-- **エラーの契約**: `load` の失敗（DNS/接続/TLS/timeout は `hal::Net` の Error 型で区別）は panic せず Err を返し、shell がエラーページ（自前生成の Document）を表示する。エラー表示は履歴に積まない。HTTP 4xx/5xx でも HTML ボディがあればコンテンツとして描画する。Content-Type が text 系の非 HTML はプレーンテキストとして包んで描画、それ以外はエラー扱い。
+- **エラーの契約**: `load` の失敗（DNS/接続/TLS/timeout は `hal::Net` の Error 型で区別）は panic せず Err を返し、shell がエラーページ（自前生成の Document）を表示する。エラー表示は履歴に積まない。HTTP 4xx/5xx でも HTML ボディがあればコンテンツとして描画する。Content-Type が text 系の非 HTML はプレーンテキストとして包んで描画、それ以外はエラー扱い。**エラー表示（履歴外の一時表示＝overlay）からのリロードで load が成功した場合は、現在の履歴エントリを置換せず新規エントリとして積む（navigate 扱い）**——overlay は履歴外の別 URL の一時表示であって置換対象ではないため（通常ページのリロードは従来どおり履歴位置を保って in-place 置換）。
 
 ## 参考文献
 

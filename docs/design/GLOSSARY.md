@@ -15,7 +15,7 @@ closure＝「独立して収束させたい設計のまとまり」。名は意�
 | `hal-boundary` | [`architecture/02`](architecture/02_hal_contract.md)・crates/{hal,hal-host} | OS 依存を閉じ込める trait 境界（Net/Storage/Clock/FontProvider） |
 | `url-resolution` | [`architecture/01 §URL 解決`](architecture/01_engine_pipeline.md)・crates/urlmin | no_std の最小 URL 型・相対→絶対解決 |
 | `cjk-text` | [`architecture/01 §テキストとフォント`](architecture/01_engine_pipeline.md) | 日本語一級市民（HAL フォント注入・CJK 文字単位折り返し） |
-| `nav-shell` | crates/shell-host・[`implement/07`](../implement/07_stage7_engine_shell.md)〜[`09`](../implement/09_mvp_verification.md) | ウィンドウ・ナビゲーション・ブックマーク/履歴・スクロール（実3） |
+| `nav-shell` | crates/shell-host・[`implement/07`](../implement/07_stage7_engine_shell.md)〜[`09`](../implement/09_mvp_verification.md)・[`architecture/01 §engine API`](architecture/01_engine_pipeline.md)（overlay reload の履歴契約） | ウィンドウ・ナビゲーション・ブックマーク/履歴・スクロール（実3） |
 | `android-port` | [`roadmap/02`](roadmap/02_android_port.md) | Android 4 移植（Java+JNI・rustls 同梱・Surface） |
 | `video-overlay` | [`roadmap/03`](roadmap/03_video.md) | 動画のプラットフォームサーフェス合成 |
 | `images` | [`architecture/01 §レイアウト/§描画/§engine API`](architecture/01_engine_pipeline.md)・crates/imagedec | `<img>` 表示（load 段取得・zune 委譲デコード・置換インライン） |
