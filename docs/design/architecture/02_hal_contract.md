@@ -28,7 +28,7 @@ OS 依存は 2 種類あり、混ぜない:
 ## 3. ホスト実装 hal-host [2026-7-16-hal-boundary][2026-7-21-hal-boundary]
 
 - **Net**: `ureq` 3.x＋`rustls`（メジャーバージョンを pin）。http/https のリダイレクト・gzip は ureq に委譲。`file://` はこの層で `std::fs` に振り分ける（ローカル HTML のテスト経路）。timeout 等の稼働に効く値は定数で明示宣言。
-- **Storage**: `std::fs` の JSON ファイル（プロファイルディレクトリ配下）。`put` は temp ファイルへ書き切ってから同一 dir 内で rename する（atomic 置換）——プロセス中断で本体が部分書きにならないことを保証する。電源断 durability（fsync）はスコープ外。
+- **Storage**: `std::fs` の JSON ファイル（プロファイルディレクトリ配下）。`put` は temp ファイルへ書き切ってから同一 dir 内で rename する（atomic 置換）——プロセス中断で本体が部分書きにならないことを保証する。電源断 durability（fsync）はスコープ外。初期化時に temp 残骸（クラッシュで残る `.tmp.` 中間ファイル）を掃除する（構文判定・best-effort）。
 - **Clock**: `std::time::SystemTime`。
 - **FontProvider**: CJK グリフを含むフォント（Noto Sans CJK JP 等）を同梱またはシステムから読込。
 
