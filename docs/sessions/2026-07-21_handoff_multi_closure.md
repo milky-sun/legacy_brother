@@ -1,6 +1,9 @@
-# handoff 2026-07-21（4）— 5 closure 連続完遂（tap play/pause＋禁則＋URL衛生＋#anchor＋unmute）
+# handoff 2026-07-21（4）— 5 closure＋architecture 昇格＋backlog 2 closure 連続完遂
 
-> **これは何か**: fresh セッション再開用 pointer 集＝**現在の入口**。user 指示「全部・いけるところまで handoff で」を受け、**5 つの closure を設計→独立設計レビュー→実装→検証→独立コードレビュー→回収→commit のフルサイクルで連続完遂**。実機未接続のため、ホスト完全検証できるもの（layout/urlmin/engine）を優先し、Android のみのもの（tap/unmute）は実装＋APK ビルド検証まで（device 検証は実機提供後）。
+> **これは何か**: fresh セッション再開用 pointer 集＝**現在の入口**。user 指示「全部・いけるところまで handoff で」→「昇格→backlog の順・おすすめ順で任せる」を受け、**①5 closure（tap play/pause＋禁則＋URL衛生＋#anchor＋unmute）②architecture 7-stage 昇格③backlog 2 closure（rowspan・UTF-16）**を、いずれも設計→独立設計レビュー→実装→検証→独立コードレビュー→回収→commit のフルサイクルで連続完遂。実機未接続のため、ホスト完全検証できるもの（layout/urlmin/engine/charsetmin）を優先し、Android のみのもの（tap/unmute）は実装＋APK ビルド検証まで（device 検証は実機提供後）。
+>
+> **② architecture 昇格（2026-07-21・commit a6593b8）**: 05 images・07 charset・08 inline-style・09 table・11 kinsoku・12 url-hygiene・13 anchor(engine部) を [`architecture/01`](../design/architecture/01_engine_pipeline.md)・[`00`](../design/architecture/00_overview.md) へ吸収し roadmap 7 本撤去・GLOSSARY/backlog/README/implement/コードコメント更新（独立レビュー APPROVE 回収）。残昇格＝02/03/06/10/14（device/視覚残 or 後日）。
+> **③ backlog closure**: **rowspan**（[`roadmap/14`](../design/roadmap/14_table_rowspan.md)・commit 16630d8＝layout の grid 占有追跡・行数クランプ・行高 growth の線形化・レビュー APPROVE）／**UTF-16**（charsetmin BOM 付き LE/BE・サロゲート・commit＝architecture/01 §2 へ昇格済・レビュー APPROVE）。両者ホスト完全検証。
 > **必読順**: ルート `CLAUDE.md` → [`design/DEVELOPMENT.md`](../design/DEVELOPMENT.md) → [`architecture/00`](../design/architecture/00_overview.md)・[`01`](../design/architecture/01_engine_pipeline.md)・[`02`](../design/architecture/02_hal_contract.md) → 各 closure の roadmap/implement（下記）→ 本 doc。前 handoff＝[`2026-07-21_handoff_video_playback.md`](2026-07-21_handoff_video_playback.md)（動画 第2 closure＝Android 再生バックエンド）。
 
 ## 1. 本セッションで完遂した closure（新しい順・working tree クリーン）
@@ -19,6 +22,7 @@
 
 ## 2. 次の一手（おすすめ順）
 
+0. **backlog 続き（おすすめ順・ホスト検証可）**: エラー overlay からの reload の履歴破壊修正（shell-host ナビ状態の実バグ・bounded）→ HostStorage の atomic 書き込み → テーブル拡張（border-collapse 等）→ 禁則の分離禁則/追い込み → ビューポート単位描画（[`roadmap/04`](../design/roadmap/04_backlog.md)）。
 1. **実機タスク（device 提供後にまとめて）**: ①API19（Android 4.4）実機スモーク〔未検証・レビュー Minor-5〕 ②tap play/pause の device 検証 ③unmute の device 検証（音・フォーカス）④#anchor の Android 実スクロール UI 実装（`setScrollY`＋onLink 分岐＋anchor Y の JNI getter）。すべて実機必須。[[android-build-toolchain]] §実機テストの型。
 2. ~~**architecture 昇格 ratify**~~ → **2026-07-21 実施済**: 05 images・07 charset・08 inline-style・09 table・11 kinsoku・12 url-hygiene・13 anchor(engine 部) を [`architecture/01`](../design/architecture/01_engine_pipeline.md)・[`00`](../design/architecture/00_overview.md) へ吸収し roadmap を撤去、GLOSSARY 台帳・backlog 更新（独立レビュー予定）。**残昇格**＝02/03/06/10（device/視覚残ゆえ据え置き）。
 3. **backlog の残ホスト検証可テーマ**: 禁則の分離禁則/追い込み・ビューポート単位描画・CSS 拡張・テーブル拡張（rowspan 等）・charset 拡張（自動判定/UTF-16）等（[`roadmap/04`](../design/roadmap/04_backlog.md)）。
