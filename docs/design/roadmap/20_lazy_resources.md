@@ -41,7 +41,7 @@
 - **クリックで取得**: shell はヒットテストを links→videos→**image placeholders** の順で行い、placeholder ヒット時に `load_image(doc, node_index, net)`→成功なら **再 render**。worker スレッド経由＝[`roadmap/10`](10_async_fetch.md) の `enum Request`（`main.rs:67`・Navigate/Reload/Back/Forward/Rerender/AddBookmark）に `LoadImage{node_index}` を追加（`Navigate(String)` の ClickAction と混同しない）。**host の注記（M4 回収）**: host では動画 placeholder は paint が RGBA に焼くのみでクリック対象でない（再生は Android・現 `hit_link` は links のみ走査＝`main.rs:613`）ため、host の実質順序は **links→image placeholders**。videos を挟むのは Android/一般パターン（roadmap/03 §9 tap）との統一のため。
 - **リンク内 img**（`<a><img></a>`）: 現状どおり **クリックは遷移**（LinkArea が優先）。裸 img（リンク外）のクリックだけが取得トリガ（動画の裸/link 判別＝roadmap/03 §9 と同型）。
 - **全取得トグル**: shell の簡易トグル（既定 OFF＝placeholder）。ON で `load_all_images`→再 render。per-site 記憶は A3。
-- **Android**: 同型（JNI に `loadImage(nodeIndex)` を足す・engine 無改変で getter/呼び手のみ）。本 closure はホスト検証優先・Android 配線は follow-up。
+- **Android**: 同型（JNI に `loadImage(nodeIndex)` を足す・engine 無改変で getter/呼び手のみ）。本 closure はホスト検証優先・Android 配線は follow-up。**→ 実装済み（2026-07-22・follow-up closure・実装 Plan [`implement/23`](../../implement/23_lazy_image_android_plan.md)）。実機 KYV43 で (a) 裸 img タップ→当該 URL 1 fetch・(b) `<a><img>` タップ→遷移優先・(c) スクロール保持・(d) broken→alt を screencap/logcat 検証。§8 as-built（Android）参照。**
 
 ## 5. placeholder の描画・寸法予約 [2026-7-22-lazy-resources]
 
@@ -73,6 +73,8 @@
 - **`ImageArea` は (rect, node) のみ**（設計 §3 の abs_url/alt は省略）: shell は node だけで `load_image` を呼べるため。abs_url/alt を UI で使う必要が出たら拡張。
 - **`<video poster>` の遅延は `load_all_images` 経由のみ**: 動画は既に placeholder（暗箱＋マーカー）を出すため、裸 video のクリックは再生（roadmap/03 §9）を優先し poster クリック取得の hit 領域（`image_areas`）は **`<img>` のみ**に張る。poster は「全取得」時に load_one で取得（video タップ再生の device 実証済み挙動を乱さない）。
 - **CSS width は placeholder 寸法に非適用**（M5 の実装時確認の結論）: 取得後の `img_display_size` が属性/intrinsic のみを見る（CSS width 未対応）ため、placeholder だけ CSS width を効かせるとロード時にレイアウトが跳ねる。∴ placeholder 寸法源は **属性＞既定（120×90）** に統一。**両属性指定時のみロード前後で不動**（片側属性は取得後 intrinsic 比で高さ再計算＝軽微 reflow・レビュー Minor-1 で記述正確化）。CSS width 対応は置換要素の別 closure。
+
+- **Android 配線（tap-to-load image）＝実装済み（2026-07-22・follow-up・[`implement/23`](../../implement/23_lazy_image_android_plan.md)）**: engine/layout/paint は無改変。追加は hal-android の `session.rs`（`hit_image`/`load_image` 純ロジック＋host テスト 4）・`jni.rs`（`hitImage`→node/-1・`loadImage`→エラーコード）と Java shell（`NativeEngine` 宣言・`EngineThread` の onLink 拡張〔hitLink と同一 pageX/pageY で hitImage も 1 往復 pull しエコーバック〕＋`loadImage`〔scrollY 保持・非破壊 `notifyVideoRects`〕・`BrowserActivity` の順序分岐 **link→video→image**・`VideoOverlayManager` の `togglePlaybackAt` boolean 化＋**非破壊 `updateRects`**）。**Major 回収**＝画像タップ後の動画追従を rebuild（`setVideos`→`clear()`＝再生/音声/pause 状態破壊）でなく、構造同一時に `Overlay.info` 差し替え＋`reposition` のみの非破壊経路にした（navigate/rerender の rebuild 経路は無改変＝device 検証済み挙動を保存）。独立設計レビュー REQUEST_CHANGES→回収→APPROVE・実機 KYV43 で 4 ケース検証。**鉄律実証＝engine crate 無改変・新 HAL trait ゼロ・native は engine thread のみ**。残 follow-up＝リンク内 placeholder の取得手段（`<a><img>` は遷移優先ゆえ hit が dead・長押し等）・全取得トグルの Android UI（A3 併せ）・動画同居 device スポット確認。
 
 ### follow-up（backlog）
 - **placeholder caption に alt を出す**（設計 §5 の本来案・上記(b)）: `UnitKind`/`ImageBox` へ alt を運ぶ配管が要る。

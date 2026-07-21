@@ -35,17 +35,24 @@ final class EngineThread {
         /** navigate/rerender 完了。code=エラーコード（0=成功・負でもエラーページ表示済み）。 */
         void onNavigated(String url, String title, int code, boolean truncated);
         /**
-         * hitLink の結果（href、ヒット無しは null）。pageX/pageY＝hitLink が使ったページ座標
-         * （物理 px・view 座標＋権威 scrollY）。href==null のとき裸動画の play/pause 判定に使う
-         * （roadmap/03 §9.2・座標をエコーバックして共有フィールド退避を避ける＝連続タップ取り違え/
-         * scrollY 二重出所を排除）。
+         * hitLink＋hitImage の結果。href＝ヒットしたリンク（無しは null）。imageNode＝未取得画像
+         * プレースホルダのヒットノード index（無しは -1・roadmap/20）。pageX/pageY＝両ヒットテストが
+         * 使ったページ座標（物理 px・view 座標＋権威 scrollY）。href==null のとき pageX/pageY で裸動画の
+         * play/pause 判定に使う（roadmap/03 §9.2）。UI は link→video→image の順で 1 タップを解決する。
+         * 座標を 1 往復でエコーバックし共有フィールド退避を避ける（連続タップ取り違え/scrollY 二重出所を排除）。
          */
-        void onLink(String href, int pageX, int pageY);
+        void onLink(String href, int imageNode, int pageX, int pageY);
         /**
          * navigate/rerender 完了時の動画オーバーレイ矩形リスト（無ければ空）。
-         * shell がこの矩形にネイティブ動画サーフェスを重ねる（roadmap/03 §2）。
+         * shell がこの矩形にネイティブ動画サーフェスを重ねる（roadmap/03 §2）。破壊的 rebuild。
          */
         void onVideos(List<VideoInfo> videos);
+        /**
+         * 画像取得（loadImage）後の reflow に伴う動画オーバーレイ矩形の**非破壊**更新（roadmap/20）。
+         * 構造同一（本数/順序/src 一致）なら既存オーバーレイの矩形だけ差し替え再配置し、tap-play/pause
+         * （§9）・unmute（§10）の再生状態を保つ（onVideos の rebuild と違い clear しない）。
+         */
+        void onVideoRects(List<VideoInfo> videos);
         /**
          * 現在のスクロール量（物理 px）。動画オーバーレイの追従に使う（roadmap/03 §5）。
          * scrollBy／navigate（0）／rerender（保持値）で emit。scrollY の所有は engine thread。
@@ -185,12 +192,39 @@ final class EngineThread {
             final int pageX = viewX;
             final int pageY = viewY + scrollY;
             byte[] href = NativeEngine.hitLink(handle, pageX, pageY);
+            // 同一 pageX/pageY で画像プレースホルダも引く（1 往復・座標一貫）。無し/無効は -1。
+            final int imageNode = NativeEngine.hitImage(handle, pageX, pageY);
             final String s = (href == null) ? null : new String(href, StandardCharsets.UTF_8);
             final Listener l = listener;
             if (l != null) {
-                // ページ座標をエコーバック（href==null なら UI が裸動画の play/pause 判定に使う）。
-                mainHandler.post(() -> l.onLink(s, pageX, pageY));
+                // ページ座標＋画像ノードをエコーバック（UI が link→video→image の順で解決）。
+                mainHandler.post(() -> l.onLink(s, imageNode, pageX, pageY));
             }
+        });
+    }
+
+    /**
+     * 未取得画像プレースホルダのクリック取得（roadmap/20）。当該 node を取得して再フェッチせず
+     * 再 render し、**scrollY をリセットせず**現位置のまま再 blit する（rerender と同順だが scrollY 保持）。
+     * 画像取得でページが reflow し動画矩形が動くため、動画オーバーレイは**非破壊**の
+     * {@link #notifyVideoRects}（onVideoRects）で追従する（onVideos の rebuild は呼ばない＝
+     * 再生/音声/pause 状態を保つ・設計レビュー Major 回収）。
+     */
+    void loadImage(final int node, final int cssWidth, final float scale) {
+        engineHandler.post(() -> {
+            if (handle == 0) {
+                notifyEngineUnavailable();
+                return;
+            }
+            int code = NativeEngine.loadImage(handle, node, cssWidth, scale);
+            if (code < 0) {
+                Log.e(TAG, "loadImage code=" + code + " node=" + node);
+            }
+            refreshBitmap();
+            clampScroll(); // 高さ変化に対し scrollY を新境界へ（reset しない）
+            blit();
+            notifyScroll();     // 動画オーバーレイの追従（位置再評価）
+            notifyVideoRects(); // 非破壊で矩形だけ更新（再生状態保持）
         });
     }
 
@@ -297,6 +331,30 @@ final class EngineThread {
         if (l == null) {
             return;
         }
+        final List<VideoInfo> immutable = pullVideos();
+        mainHandler.post(() -> l.onVideos(immutable)); // 破壊的 rebuild（navigate/rerender）
+    }
+
+    /**
+     * 画像取得後の非破壊な動画オーバーレイ矩形更新（roadmap/20・onVideos の rebuild と対比）。
+     * 同じ pull を通すが post 先が onVideoRects＝構造同一なら矩形だけ差し替えて再生状態を保つ。
+     */
+    private void notifyVideoRects() {
+        final Listener l = listener;
+        if (l == null) {
+            return;
+        }
+        final List<VideoInfo> immutable = pullVideos();
+        mainHandler.post(() -> l.onVideoRects(immutable));
+    }
+
+    /**
+     * 現在 Frame の動画オーバーレイ矩形を pull し immutable な {@link VideoInfo} List を返す
+     * （engine thread 上で count→各 index を引くため index 空間は安定・単一スレッド契約）。
+     * notifyVideos（rebuild）と notifyVideoRects（非破壊更新）が同一 pull／同一フィルタを共有する
+     * （範囲外/未解決 skip の二重管理を避ける・設計レビュー Nit 回収）。
+     */
+    private List<VideoInfo> pullVideos() {
         int n = NativeEngine.frameVideoCount(handle);
         final List<VideoInfo> videos = new ArrayList<>(n);
         for (int i = 0; i < n; i++) {
@@ -311,8 +369,7 @@ final class EngineThread {
                     r[0], r[1], r[2], r[3],
                     new String(src, StandardCharsets.UTF_8), posterStr));
         }
-        final List<VideoInfo> immutable = Collections.unmodifiableList(videos);
-        mainHandler.post(() -> l.onVideos(immutable));
+        return Collections.unmodifiableList(videos);
     }
 
     /** 現在の scrollY（物理 px）を UI へ通知（動画オーバーレイ追従用・値のコピーのみ渡す）。 */

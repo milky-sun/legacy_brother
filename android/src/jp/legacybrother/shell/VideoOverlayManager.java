@@ -81,7 +81,9 @@ final class VideoOverlayManager {
 
     /** 1 動画分の状態（View＋MediaPlayer＋Surface）。 */
     private static final class Overlay {
-        final VideoInfo info;
+        // 矩形（座標のみ）を運ぶ。画像取得の reflow で位置がずれた際、updateRects が差し替える
+        // （player/surface/prepared/userPaused/… の状態は Overlay に紐づき保持される・roadmap/20）。
+        VideoInfo info;
         final TextureView view;
         MediaPlayer player; // SurfaceTexture 準備後に生成
         Surface surface;    // SurfaceTexture から作る（release 対で管理）
@@ -244,7 +246,7 @@ final class VideoOverlayManager {
      * いずれも {@link #reposition} を再評価し、同時再生上限下で手動 play を最優先にし、
      * pause で空いた slot を他の候補に回す。
      */
-    void togglePlaybackAt(int pageX, int pageY) {
+    boolean togglePlaybackAt(int pageX, int pageY) {
         for (Overlay o : overlays) {
             VideoInfo v = o.info;
             boolean inside = pageX >= v.pageX && pageX < v.pageX + v.pageW
@@ -261,8 +263,47 @@ final class VideoOverlayManager {
                 setSound(o); // 手動 play は音声を鳴らす（単一音源・§10）
             }
             reposition(scrollY);
-            return; // 最初のヒットのみトグル
+            return true; // 最初のヒットのみトグル＝動画を消費した（呼び手の link→video→image 順で使う）
         }
+        return false; // 動画にヒットせず（呼び手は次段＝画像プレースホルダ判定へ）
+    }
+
+    /**
+     * 画像取得（roadmap/20 loadImage）後の reflow で動画矩形がずれ得るケースの**非破壊**追従。
+     * 構造同一（本数・順序・src 一致＝画像取得は {@code <video>} DOM を変えないため通常成立）なら
+     * 各 {@link Overlay#info} を差し替え（座標のみ更新）、pageW/pageH 変化時は LayoutParams も更新し、
+     * {@link #reposition} で再配置する。**{@code clear()} を呼ばない**＝再生/音声/pause/優先度・
+     * MediaPlayer/Surface を保つ（tap-play/pause §9・unmute §10 の状態保全・設計レビュー Major 回収）。
+     * 構造変化（画像取得では想定外）は安全側で {@link #setVideos}（rebuild）へフォールバックする。
+     */
+    void updateRects(List<VideoInfo> videos, int scrollY) {
+        boolean sameStructure = videos.size() == overlays.size();
+        if (sameStructure) {
+            for (int i = 0; i < overlays.size(); i++) {
+                if (!videos.get(i).src.equals(overlays.get(i).info.src)) {
+                    sameStructure = false;
+                    break;
+                }
+            }
+        }
+        if (!sameStructure) {
+            setVideos(videos, scrollY); // 構造変化＝安全側で rebuild（想定外）
+            return;
+        }
+        for (int i = 0; i < overlays.size(); i++) {
+            Overlay o = overlays.get(i);
+            VideoInfo v = videos.get(i);
+            o.info = v; // 座標差し替え（状態フィールドは保持）
+            // video 寸法は属性由来ゆえ画像取得では通常不変だが、変わっていれば View サイズも更新（防御）。
+            android.view.ViewGroup.LayoutParams lp = o.view.getLayoutParams();
+            int w = Math.max(1, v.pageW), h = Math.max(1, v.pageH);
+            if (lp != null && (lp.width != w || lp.height != h)) {
+                lp.width = w;
+                lp.height = h;
+                o.view.setLayoutParams(lp);
+            }
+        }
+        reposition(scrollY); // 新座標で再配置・再生候補を再評価（非破壊）
     }
 
     /** onPause: 全再生を止める（省電力・音声解放）。 */

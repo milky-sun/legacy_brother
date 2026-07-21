@@ -112,6 +112,35 @@ impl Session {
             .map(|l| l.href.as_str())
     }
 
+    /// 未取得画像プレースホルダのヒットテスト（roadmap/20）。ページ座標（スクロール加算は
+    /// Java 側）でヒットした `<img>` の DOM arena index を返す。リンク判定の後に呼ぶ契約
+    /// （`<a><img>` は遷移が優先——shell-host `hit_image` と同型）。取得済み img は engine が
+    /// `image_areas` に載せないため、hit 対象は未取得プレースホルダのみ。
+    pub fn hit_image(&self, page_x: f32, page_y: f32) -> Option<usize> {
+        let frame = self.frame.as_ref()?;
+        frame
+            .image_areas
+            .iter()
+            .find(|a| a.rect.contains(page_x, page_y))
+            .map(|a| a.node)
+    }
+
+    /// 未取得画像プレースホルダのクリック取得（roadmap/20）。当該ノードを `load_image` し、
+    /// 成否によらず再 render で反映する（成功＝画像・失敗/上限＝placeholder or alt のまま）。
+    /// スクロールは Java 側が保持（`rerender` と同型・戻り＝エラーコード）。Document 未保持は
+    /// 内部状態エラー。負/範囲外 node は engine 側が末尾 None→false で無害に扱う。
+    pub fn load_image(&mut self, node_index: usize, css_width: u32, scale: f32) -> i32 {
+        match self.doc.take() {
+            Some(mut doc) => {
+                self.engine.load_image(&mut doc, node_index, &*self.net);
+                self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
+                self.doc = Some(doc);
+                CODE_OK
+            }
+            None => CODE_INTERNAL,
+        }
+    }
+
     pub fn current_title(&self) -> &str {
         self.doc.as_ref().map(|d| d.title.as_str()).unwrap_or("")
     }
@@ -422,5 +451,102 @@ mod tests {
         let net = html_net("<p>x</p>", "http://e/");
         let err = Session::new(b"not a font", net);
         assert!(err.is_err());
+    }
+
+    // engine の遅延契約 fixture（roadmap/20）: 2×2 PNG。同一バイトで imagedec が decode 可能。
+    const PNG_2X2: &[u8] = include_bytes!("../../imagedec/testdata/rgba_2x2.png");
+
+    /// URL で body/content-type を出し分ける mock net（`MockNet` は単一固定応答ゆえ、
+    /// load_image の成功パス〔画像 URL→PNG〕検証には不足する——設計レビュー Minor 回収）。
+    /// engine テストの `BytesNet` 相当。未登録 URL は Dns エラー。
+    struct PagesNet {
+        pages: Vec<(&'static str, Vec<u8>, &'static str)>, // (url, body, content_type)
+    }
+    impl Net for PagesNet {
+        fn fetch(&self, url: &str) -> Result<Response, NetError> {
+            for (u, body, ct) in &self.pages {
+                if *u == url {
+                    return Ok(Response {
+                        body: body.clone(),
+                        final_url: String::from(*u),
+                        content_type: Some(String::from(*ct)),
+                    });
+                }
+            }
+            Err(NetError::Dns)
+        }
+    }
+
+    #[test]
+    fn hit_image_returns_node_in_placeholder_and_none_outside() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        // load 遅延ゆえ画像 fetch は不要——<img> を置くだけで image_areas が埋まる（既存 MockNet 可）。
+        let net = html_net(
+            "<body><img src=\"/pic.png\" width=\"120\" height=\"90\"></body>",
+            "http://e/",
+        );
+        let mut s = Session::new(&font, net).unwrap();
+        assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
+        let areas = &s.frame().unwrap().image_areas;
+        assert_eq!(areas.len(), 1, "未取得 img は placeholder hit 領域を持つ");
+        let r = areas[0].rect;
+        let node = areas[0].node;
+        // 矩形の中心はヒット、遥か外は None。
+        assert_eq!(s.hit_image(r.x + r.w / 2.0, r.y + r.h / 2.0), Some(node));
+        assert_eq!(s.hit_image(r.x + r.w + 1000.0, r.y + r.h + 1000.0), None);
+    }
+
+    #[test]
+    fn load_image_fetches_only_clicked_node_and_removes_placeholder() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        // 2 枚の <img>。片方だけ load_image → その placeholder だけが image_areas から外れる。
+        let net: Box<dyn Net> = Box::new(PagesNet {
+            pages: vec![
+                (
+                    "http://e/",
+                    b"<body><img src=\"/a.png\"><img src=\"/b.png\"></body>".to_vec(),
+                    "text/html",
+                ),
+                ("http://e/a.png", PNG_2X2.to_vec(), "image/png"),
+                ("http://e/b.png", PNG_2X2.to_vec(), "image/png"),
+            ],
+        });
+        let mut s = Session::new(&font, net).unwrap();
+        assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
+        assert_eq!(s.frame().unwrap().image_areas.len(), 2, "load 時は両方 placeholder");
+        // 1 枚目のノードを取得。
+        let first = s.frame().unwrap().image_areas[0].node;
+        assert_eq!(s.load_image(first, 320, 1.0), CODE_OK);
+        let areas = &s.frame().unwrap().image_areas;
+        assert_eq!(areas.len(), 1, "取得した 1 枚だけ placeholder から外れる");
+        assert_ne!(areas[0].node, first, "残るのは未取得の方");
+    }
+
+    #[test]
+    fn load_image_without_navigate_is_internal_error() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let net = html_net("<p>x</p>", "http://e/");
+        let mut s = Session::new(&font, net).unwrap();
+        // navigate 前は Document 未保持。
+        assert_eq!(s.load_image(0, 320, 1.0), CODE_INTERNAL);
+    }
+
+    #[test]
+    fn load_image_out_of_range_node_is_harmless() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let net = html_net("<body><img src=\"/a.png\"></body>", "http://e/");
+        let mut s = Session::new(&font, net).unwrap();
+        assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
+        // 範囲外 node は engine 側が末尾 None→false で無害（panic せず CODE_OK・placeholder 継続）。
+        assert_eq!(s.load_image(999_999, 320, 1.0), CODE_OK);
+        assert_eq!(s.frame().unwrap().image_areas.len(), 1, "placeholder のまま");
     }
 }

@@ -226,16 +226,23 @@ public final class BrowserActivity extends Activity
     }
 
     @Override
-    public void onLink(String href, int pageX, int pageY) {
+    public void onLink(String href, int imageNode, int pageX, int pageY) {
         if (destroyed) {
             return; // 破棄後に届いた遅延 hitLink post は無視（onVideos/onScroll と対称・Nit）
         }
+        // 1 タップの解決順＝link → video → image（roadmap/20 §4・動画 §9 と同居）。
+        // 3 者の hit 領域は互いに素だが documented 順序を保つ。
         if (href != null) {
-            loadUrl(href, true); // link 優先（link 内動画はここで遷移＝play/pause しない）
-        } else {
-            // 裸動画（link 矩形なし）のタップ＝play/pause トグル（roadmap/03 §9.2）。
-            // ページ座標はエコーバック済（共有フィールド退避なし＝連続タップ/ scrollY 二重出所を排除）。
-            videoOverlays.togglePlaybackAt(pageX, pageY);
+            loadUrl(href, true); // link 優先（link 内動画/画像はここで遷移＝取得/トグルしない）
+            return;
+        }
+        // 裸動画（link 矩形なし）のタップ＝play/pause トグル（roadmap/03 §9.2）。ヒットしたら消費。
+        if (videoOverlays.togglePlaybackAt(pageX, pageY)) {
+            return;
+        }
+        // 未取得画像プレースホルダのタップ＝当該画像だけ取得（roadmap/20）。
+        if (imageNode >= 0) {
+            engine.loadImage(imageNode, cssWidth, scale);
         }
     }
 
@@ -255,5 +262,14 @@ public final class BrowserActivity extends Activity
             return;
         }
         videoOverlays.reposition(scrollY);
+    }
+
+    @Override
+    public void onVideoRects(java.util.List<VideoInfo> videos) {
+        if (destroyed) {
+            return; // 破棄後に届いた post は無視（onVideos/onScroll と対称）
+        }
+        // 画像取得の reflow に伴う動画矩形の非破壊更新（再生/音声/pause 状態を保つ・roadmap/20）。
+        videoOverlays.updateRects(videos, lastScrollY);
     }
 }
