@@ -5,6 +5,7 @@ metadata:
   node_type: memory
   type: reference
   originSessionId: d286a8d7-171e-4a06-bb55-22ca9e5a5dd4
+  modified: 2026-07-21T04:49:11.863Z
 ---
 
 この端末（darwin）で Android 側をビルドするための道具の所在。実機は保留だが**ビルド検証は可能**。
@@ -22,3 +23,18 @@ metadata:
   →zipalign→apksigner・debug keystore は keytool 生成）で組む。`adb` も PATH 外（`platform-tools/adb` は在る）。
 
 cargo は PATH 外→`export PATH="$HOME/.cargo/bin:$PATH"`。関連: [[MEMORY]] の handoff・implement/18。
+
+## 実機テストの型（2026-07-21・実機接続後に確立）
+
+- 実機＝**KYV43（京セラ・au）/ Android 7.1.2・API25・arm64-v8a**。abilist に `armeabi-v7a` 有り＝
+  我々の armv7/minSdk19 APK はそのまま install/run 可（32bit 互換）。パッケージ=`jp.legacybrother.shell`・
+  Activity=`.BrowserActivity`。
+- ビルド→配布→検証: `android/build_apk.sh` で `.so`＋Java を再ビルド（現行エンジン込み）→
+  `$ADB install -r android/legacy_brother.apk`→`$ADB shell am start -n jp.legacybrother.shell/.BrowserActivity`。
+- **画面確認**: `$ADB shell screencap -p /sdcard/x.png`→`$ADB pull` で PNG を取得し Read で視認
+  （**ホストの screencapture 権限問題とは無関係・端末側で撮れる**＝実機の視覚検証が自律で回る）。
+- **オフライン描画検証**: `$ADB reverse tcp:8091 tcp:8091`＋ホストで `python3 -m http.server 8091`（`tests/` で起動）。
+  端末から `http://127.0.0.1:8091/<fixture>` へ（数値 IP は DNS 不要で AndroidNet が通す）。Wi-Fi on なら実サイトも可。
+- **UI 駆動**: `$ADB shell input tap X Y`（URL バー focus・GO=右上・リンク）／`input text '<url>'`／
+  `input keyevent 123`(MOVE_END)・`67`(DEL)・`4`(BACK=キーボード隠す/履歴戻る)。座標は screencap の px と一致（1080×1920）。
+- ログ: `$ADB logcat -c`→操作→`logcat -d | grep legacy_brother`（`AndroidNet::fetch`・`navigate`・JNI create が出る）。
