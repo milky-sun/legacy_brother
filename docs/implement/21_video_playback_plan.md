@@ -86,7 +86,7 @@
 ---
 
 ## レビュー・検証チェックリスト（[`DEVELOPMENT §5`](../design/DEVELOPMENT.md)）
-- [ ] 本 Plan を独立設計レビュー APPROVE（観点＝engine 無改変で足りるか・getter 粒度・z-order/タッチ透過・追従座標・ライフサイクル/リーク・target/current skew の妥当性）。
-- [ ] 2a 実装→`cargo test -p hal-android` 緑＋実機 logcat 確認→独立コードレビュー。
-- [ ] 2b 実装→実機で再生/追従/クリップ＋非回帰→独立コードレビュー。
-- [ ] 残（人間・次段）: タップ play/pause・裸動画のリンク非透過制御・ホスト再生バックエンド選定（§6）・architecture 昇格 ratify。
+- [x] 本 Plan を独立設計レビュー（条件付き APPROVE→Major-1〔配置の onScroll 依存/初期配置〕・Minor 1〜6 を Plan へ回収済）。
+- [x] 2a 実装→`cargo test --workspace` 緑＋実機 logcat（video.html で count=5・矩形/絶対化 src/poster/`<source>`解決/リンク内一致）→独立コードレビュー APPROVE（Minor-1 floor 統一・Minor-2 単体テスト回収／Minor-3 は非問題）。commit 91fc385/d062baa。
+- [x] 2b 実装→実機（KYV43）で再生（H.264 HW デコーダ）/追従/複数同時（上限2）/ビューポート外 pause/リンク内タップ透過遷移/遷移離脱破棄＋非回帰（動画無しページ=オーバーレイ0）を screencap 検証。commit 08e8a98。独立コードレビュー＝REQUEST_CHANGES→Major 2（openPlayer リーク・post 捕捉レース）/Minor 4/Nit 1 を回収し修正版で再検証（commit cf3f308）。
+- [ ] 残（人間・次段）: **API19 実機スモーク**（実機検証は Android 7.1.2＝target 下限 4.4/API19 は未検証・レビュー Minor-5）・タップ play/pause（target）・裸動画のリンク非透過制御・ホスト再生バックエンド選定（§6）・architecture 昇格 ratify。
