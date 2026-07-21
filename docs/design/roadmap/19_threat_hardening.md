@@ -54,7 +54,7 @@ fuchrome は「サイトが拡張/DevTools/ユーザーを妨害する」手法�
 | URL インジェクション（CRLF 注入） | urlmin 入力衛生（制御文字除去/encode） | `crates/urlmin`（closure url-hygiene） |
 | 演算 under/overflow | saturating/checked 既定（[`DEVELOPMENT §4.1`](../DEVELOPMENT.md)） | 全 core |
 
-**結論**: legacy_brother は敵対的入力に対し既に高い耐性を持つ。残る穴は 2 点——(1) **§5.1（トークン膨張・本 closure で対処）**: 生バイトは httpmin が 32MiB へ縛るが、その 32MiB を大量の極小要素（`<b></b>` 反復）で埋めると `tokenize` が生む `Vec<Token>` が数百 MB に膨張し得る（Android4/512MB で OOM）。(2) **画像の集約デコード（§5.2 遅延読込まで開放）**: 単画像は `MAX_IMAGE_DIM` で capped だが、`engine.load` は Document 内の全 `<img>` を load 時に一括デコードするため**枚数×最大 64MiB の集約上限が無い**——多数の中〜大画像ページで load 時 OOM し得る。第1実装は (1)、(2) は §5.2 が塞ぐ。
+**結論**: legacy_brother は敵対的入力に対し既に高い耐性を持つ。**残る本物の穴は §5.1（トークン膨張・本 closure で対処）のみ**——生バイトは httpmin が 32MiB へ縛るが、その 32MiB を大量の極小要素（`<b></b>` 反復）で埋めると `tokenize` が生む `Vec<Token>` が数百 MB に膨張し得る（Android4/512MB で OOM）。**画像の集約デコードは穴ではない**——単画像は `MAX_IMAGE_DIM=4096`（64MiB/枚）で capped、かつページ集約も `collect_images` の `total` 累積が `MAX_DECODED_IMAGE_BYTES=64MiB` を強制し超過で取得打ち切り（`engine/src/lib.rs:409,445-452`）＝**総量 64MiB で有界**（一過性デコードピークで最悪 ~128MiB・512MB 端末で OOM せず）。遅延読込（§5.2）は**上限を変えず「未閲覧画像の前払い取得/メモリを避ける」便益**（帯域・§1.2①）であって、穴を塞ぐものではない。
 
 ## 3. 設計哲学 — 取得も保持も最小限／制御はユーザー／状態は残しリソースは返す [2026-7-22-threat-hardening]
 
@@ -94,7 +94,7 @@ fuchrome は「サイトが拡張/DevTools/ユーザーを妨害する」手法�
 
 ### 5.2 遅延リソース読込（backlog 起票・§3 哲学 1 の実装）
 
-`<img>`/`<video>` を既定で placeholder/caption に留め、クリックで取得、全自動は許可時のみ（§3 軸 1）。既存の **video 第1 closure（矩形＋プレースホルダ・[`roadmap/03`](03_video.md)）の一般化**であり、`engine.load` の eager 取得（現状 img/CSS を直列取得・[`01 §8`](../architecture/01_engine_pipeline.md)）を「構造は即・重リソースは遅延」へ再編する。メモリ/帯域の中核。**現在の露出窓**＝§2 結論 (2) の集約デコード穴（全 `<img>` 一括デコード・枚数×最大 64MiB の上限なし）を、この遅延化が塞ぐ（それまでは開いた (C)）。**着手時に個別 doc 起票**（昇格先＝architecture/01 §engine API・§描画）。
+`<img>`/`<video>` を既定で placeholder/caption に留め、クリックで取得、全自動は許可時のみ（§3 軸 1）。既存の **video 第1 closure（矩形＋プレースホルダ・[`roadmap/03`](03_video.md)）の一般化**であり、`engine.load` の eager 取得（現状 img/CSS を直列取得・[`01 §8`](../architecture/01_engine_pipeline.md)）を「構造は即・重リソースは遅延」へ再編する。メモリ/帯域の中核＝**未閲覧画像の前払い取得を避ける**（画像の集約 RGBA は既に `MAX_DECODED_IMAGE_BYTES=64MiB` で有界だが、現状は load 時に未閲覧分まで最大 64MiB を前払いデコードする——遅延化でこれを回避。穴ではなく前払いの無駄の解消）。**設計＝[`roadmap/20`](20_lazy_resources.md)**（起票済）・昇格先＝architecture/01 §engine API・§描画。
 
 ### 5.3 細粒度ポリシー層（backlog 起票・§3 哲学 2 の実装）
 

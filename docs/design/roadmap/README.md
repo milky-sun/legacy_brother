@@ -10,6 +10,7 @@
 | [04_backlog.md](04_backlog.md) | 台帳 | 未着手テーマの一覧（着手時に個別起票） |
 | [06_http_state.md](06_http_state.md) | 実2b | Cookie＋HTTP キャッシュ（fetchmin 実装済・ホスト検証済。残=hal-android 配線・実機） |
 | [10_async_fetch.md](10_async_fetch.md) | 実2b | 取得の非同期化（shell-host を worker スレッド化。engine/Net 無改変・Android と同型モデル。実装/ホスト検証済・設計2R＋実装1R 独立レビュー APPROVE。残=手動視覚・架昇格） |
+| [20_lazy_resources.md](20_lazy_resources.md) | 設2 | 遅延リソース読込（img/poster を load 時に一括取得せず placeholder＋caption→ユーザークリックで取得・全自動は許可時。DEVELOPMENT §1.2① fetch-minimal の実装・動画 placeholder の一般化。便益＝帯域・前払いメモリ回避〔集約は既存 64MiB cap で有界〕） |
 | [19_threat_hardening.md](19_threat_hardening.md) | MIXED | 脅威耐性（サイト側妨害への設計耐性・fuchrome カタログ対応・spec カバレッジ方針・設計哲学〔最小取得/細粒度ポリシー/状態・リソース分離〕。**§5.1 資源バジェット〔tokenizer トークン数/属性数上限〕＝実2b 実装済・両レビュー APPROVE**／§5.2 遅延読込・§5.3 細粒度ポリシー・§7 JS wiring＝設計。no-JS 免疫は JS 導入で復活する前提の前向き設計） |
 
 > 2026-07-17: MVP（旧 01_mvp.md）は完成・検証済で撤去。検証記録は [`implement/09`](../../implement/09_mvp_verification.md)、契約は architecture/00〜02（実3）。
