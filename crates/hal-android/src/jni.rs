@@ -90,16 +90,6 @@ unsafe fn new_int_array(env: *mut JNIEnv, data: &[jint]) -> jintArray {
     arr
 }
 
-/// no_std で使う f32→i32 の丸め（video 矩形はページ座標＝非負ゆえ round-half-up。
-/// 負値は 0 に丸める）。paint の `libm_ceil` と同じく core の f32 intrinsic 不在を回避する。
-fn round_i32(v: f32) -> jint {
-    if v <= 0.0 {
-        0
-    } else {
-        (v + 0.5) as jint
-    }
-}
-
 /// ハンドル(`long`)を `&mut Session` へ。null は None。navigate/rerender（状態変更）用。
 ///
 /// # Safety
@@ -330,13 +320,10 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_frameVideoRect(
     let Some(v) = usize::try_from(index).ok().and_then(|i| videos.get(i)) else {
         return core::ptr::null_mut();
     };
-    let r = v.rect;
-    let x = round_i32(r.x);
-    let y = round_i32(r.y);
-    let w = round_i32(r.x + r.w) - x;
-    let hgt = round_i32(r.y + r.h) - y;
+    // 矩形計算（floor 丸め・paint との境界一致）は session.rs に集約しホストで単体テスト済み。
+    let rect = crate::session::video_rect_px(v);
     // SAFETY: env は有効。
-    unsafe { new_int_array(env, &[x, y, w, hgt]) }
+    unsafe { new_int_array(env, &rect) }
 }
 
 /// `byte[] frameVideoSrc(long h, int index)` — 再生元 src（絶対 URL・UTF-8）。範囲外/無効は null。

@@ -118,6 +118,28 @@ impl Session {
     }
 }
 
+/// no_std で使う f32→i32 の floor（非負クランプ）。**paint の焼き込みと同じ丸め規約**に合わせる:
+/// paint は poster/プレースホルダ矩形を `r.x.max(0.0) as u32`＝truncation（floor）で焼く。
+/// オーバーレイ矩形も同じ floor にし、プレースホルダ箱と TextureView 実寸の境界を一致させる
+/// （レビュー Minor-1）。video 矩形はページ座標＝非負。
+fn floor_i32(v: f32) -> i32 {
+    if v <= 0.0 {
+        0
+    } else {
+        v as i32 // 非負の as キャストは 0 方向切り捨て＝floor
+    }
+}
+
+/// `VideoArea` の矩形（f32・ページ座標・物理 px）を `[x, y, w, h]` の i32 へ。
+/// 右端・下端は `floor(x+w)-floor(x)` で導き、x/w を各々 floor した際の 1px ドリフトを避けつつ
+/// paint の焼き込み（floor）と境界を一致させる（レビュー Minor-1）。JNI（`frameVideoRect`）が使う。
+pub fn video_rect_px(v: &VideoArea) -> [i32; 4] {
+    let r = v.rect;
+    let x = floor_i32(r.x);
+    let y = floor_i32(r.y);
+    [x, y, floor_i32(r.x + r.w) - x, floor_i32(r.y + r.h) - y]
+}
+
 /// `LoadError` → エラーコード（roadmap/02:164-167）。
 fn load_error_code(e: &LoadError) -> i32 {
     match e {
@@ -318,6 +340,33 @@ mod tests {
         let v = &s.frame_videos()[0];
         assert!((v.rect.w - 200.0).abs() < 1.0, "w={}", v.rect.w); // 100 CSS × 2
         assert!((v.rect.h - 100.0).abs() < 1.0, "h={}", v.rect.h); // 50 CSS × 2
+    }
+
+    #[test]
+    fn floor_i32_clamps_and_truncates() {
+        assert_eq!(floor_i32(-3.7), 0); // 負値は 0 にクランプ
+        assert_eq!(floor_i32(0.0), 0);
+        assert_eq!(floor_i32(0.9), 0); // 切り捨て（round なら 1）
+        assert_eq!(floor_i32(12.0), 12);
+        assert_eq!(floor_i32(12.99), 12); // floor（round-half-up なら 13＝Minor-1 の回帰ガード）
+        assert_eq!(floor_i32(899.5), 899);
+    }
+
+    #[test]
+    fn video_rect_px_uses_floor_boundaries() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let net = html_net(
+            "<html><body><video width=\"100\" height=\"50\" src=\"m.mp4\"></video></body></html>",
+            "http://e/",
+        );
+        let mut s = Session::new(&font, net).unwrap();
+        s.navigate("http://e/", 800, 1.0);
+        let r = video_rect_px(&s.frame_videos()[0]);
+        assert_eq!(r[2], 100, "w"); // width 属性 100 CSS px（scale=1）
+        assert_eq!(r[3], 50, "h"); // height 属性 50 CSS px
+        assert!(r[0] >= 0 && r[1] >= 0, "ページ座標は非負");
     }
 
     #[test]
