@@ -11,6 +11,9 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- 動画オーバーレイ（VideoOverlayManager の TextureView）は HW アクセラレーション必須。
+         targetSdk>=14 では既定で ON のため明示しないが、この暗黙依存に留意（roadmap/03 第2 closure・
+         レビュー Minor-5）。無効環境で黒画になる場合は android:hardwareAccelerated="true" を明示する。 -->
     <application
         android:name=".BrowserApp"
         android:label="legacy_brother"

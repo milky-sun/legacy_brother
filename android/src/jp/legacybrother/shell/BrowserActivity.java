@@ -39,6 +39,9 @@ public final class BrowserActivity extends Activity
     private int cssWidth = 1;
     // 動画オーバーレイ配置に使う最新スクロール量（engine thread から onScroll で受ける）。
     private int lastScrollY;
+    // onDestroy 済みフラグ。engine thread が post 済みの onVideos/onScroll が破棄後に走っても
+    // 破棄済み manager 上へオーバーレイを再構築しない（リーク/破棄済み Activity 再生防止・Major-2）。
+    private boolean destroyed;
     // 発行〜onNavigated 到達までの二重ナビゲーション（重複 push・二重初回ロード）を抑止する。
     private boolean navInFlight;
 
@@ -172,6 +175,7 @@ public final class BrowserActivity extends Activity
 
     @Override
     protected void onDestroy() {
+        destroyed = true; // 以後 onVideos/onScroll が走っても再構築しない（Major-2）
         engine.clearListenerIf(this); // 破棄済み Activity への callback を防ぐ
         videoOverlays.clear(); // MediaPlayer/Surface を release（リーク防止）
         super.onDestroy();
@@ -230,6 +234,9 @@ public final class BrowserActivity extends Activity
 
     @Override
     public void onVideos(java.util.List<VideoInfo> videos) {
+        if (destroyed) {
+            return; // 破棄後に届いた post は無視（Major-2）
+        }
         // 最新 scrollY（onScroll 先着で更新済み）で初期配置まで行う。
         videoOverlays.setVideos(videos, lastScrollY);
     }
@@ -237,6 +244,9 @@ public final class BrowserActivity extends Activity
     @Override
     public void onScroll(int scrollY) {
         lastScrollY = scrollY;
+        if (destroyed) {
+            return;
+        }
         videoOverlays.reposition(scrollY);
     }
 }
