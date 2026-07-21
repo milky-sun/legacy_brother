@@ -567,6 +567,36 @@ pub fn is_cjk(c: char) -> bool {
     )
 }
 
+/// 行頭禁則（行頭に置いてはいけない文字＝句読点・閉じ括弧・小書き仮名・長音・繰り返し記号）。
+/// 日本語組版の JIS X 4051 主要文字の実務サブセット（roadmap/11）。すべて CJK 範囲内ゆえ
+/// ASCII 記号は非該当＝ラテン折り返しは不変。
+pub fn is_no_start_char(c: char) -> bool {
+    matches!(c,
+        // 句読点・区切り
+        '、' | '。' | '，' | '．' | '・' | '：' | '；' | '！' | '？'
+        // 閉じ括弧
+        | '）' | '」' | '』' | '】' | '〕' | '〉' | '》' | '〗' | '〙' | '〛' | '］' | '｝'
+        // 長音・繰り返し
+        | 'ー' | '々' | 'ゝ' | 'ゞ' | 'ヽ' | 'ヾ'
+        // 小書きひらがな
+        | 'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'っ' | 'ゃ' | 'ゅ' | 'ょ' | 'ゎ' | 'ゕ' | 'ゖ'
+        // 小書きカタカナ
+        | 'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ' | 'ッ' | 'ャ' | 'ュ' | 'ョ' | 'ヮ' | 'ヵ' | 'ヶ'
+        // 半角句読点・半角長音・半角閉じ括弧
+        | '｡' | '､' | '｣' | '･' | 'ｰ'
+        // 小書き半角カタカナ（ｧ..=ｯ）
+        | 'ｧ'..='ｯ'
+    )
+}
+
+/// 行末禁則（行末に残してはいけない文字＝開き括弧）。roadmap/11。CJK 範囲内のみ。
+pub fn is_no_end_char(c: char) -> bool {
+    matches!(c,
+        '（' | '「' | '『' | '【' | '〔' | '〈' | '《' | '〖' | '〘' | '〚' | '［' | '｛'
+        | '｢'
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -851,6 +881,56 @@ mod tests {
         // 1 行目: "ab あ"（10+5+10=25）、2 行目: "漢"
         assert_eq!(t.runs[0].text, "ab あ");
         assert_eq!(t.runs[1].text, "漢");
+    }
+
+    #[test]
+    fn kinsoku_classify() {
+        // 行頭禁則: 句読点・閉じ括弧・小書き仮名・長音（ASCII は非該当）
+        assert!(is_no_start_char('。'));
+        assert!(is_no_start_char('、'));
+        assert!(is_no_start_char('）'));
+        assert!(is_no_start_char('っ')); // 小書き仮名
+        assert!(is_no_start_char('ャ'));
+        assert!(is_no_start_char('ー')); // 長音
+        assert!(!is_no_start_char('あ'));
+        assert!(!is_no_start_char('.')); // ASCII は非該当（非回帰）
+        assert!(!is_no_start_char('('));
+        // 行末禁則: 開き括弧（ASCII は非該当）
+        assert!(is_no_end_char('「'));
+        assert!(is_no_end_char('（'));
+        assert!(is_no_end_char('【'));
+        assert!(!is_no_end_char('。'));
+        assert!(!is_no_end_char('(')); // ASCII は非該当（非回帰）
+    }
+
+    #[test]
+    fn kinsoku_no_start_hangs() {
+        // CJK 1 文字 10px。幅25。"ああ、あ": 、は行頭禁則ゆえ 1 行目末にぶら下げ（overflow）。
+        // 禁則無しなら "ああ"/"、あ" になる。
+        let (_, t) = lay("<body><p>ああ、あ</p></body>", FLAT, 25.0);
+        assert_eq!(t.runs.len(), 2);
+        assert_eq!(t.runs[0].text, "ああ、");
+        assert_eq!(t.runs[1].text, "あ");
+    }
+
+    #[test]
+    fn kinsoku_no_end_pushdown() {
+        // 幅25。"あ「あ": 「は行末禁則ゆえ次行先頭へ追い出す。
+        // 禁則無しなら "あ「"/"あ" になる。
+        let (_, t) = lay("<body><p>あ「あ</p></body>", FLAT, 25.0);
+        assert_eq!(t.runs.len(), 2);
+        assert_eq!(t.runs[0].text, "あ");
+        assert_eq!(t.runs[1].text, "「あ");
+    }
+
+    #[test]
+    fn kinsoku_all_no_end_bounded() {
+        // 行全体が行末禁則文字のみ（"「「" 幅15＝2 文字入らない）。追い出すと空になるため
+        // 追い出さず通常改行＝各行 1 文字・panic/空行/無限ループ無し（bounded degradation）。
+        let (_, t) = lay("<body><p>「「</p></body>", FLAT, 15.0);
+        assert_eq!(t.runs.len(), 2);
+        assert_eq!(t.runs[0].text, "「");
+        assert_eq!(t.runs[1].text, "「");
     }
 
     #[test]

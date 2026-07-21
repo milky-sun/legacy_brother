@@ -9,8 +9,8 @@ use alloc::vec::Vec;
 use dom::{Element, NodeId, NodeKind};
 
 use crate::{
-    is_cjk, Ctx, ImageBox, ImageRef, LayoutTree, Rect, TextRun, VideoBox,
-    DEFAULT_VIDEO_H, DEFAULT_VIDEO_W,
+    is_cjk, is_no_end_char, is_no_start_char, Ctx, ImageBox, ImageRef, LayoutTree, Rect, TextRun,
+    VideoBox, DEFAULT_VIDEO_H, DEFAULT_VIDEO_W,
 };
 
 /// 折り返し単位
@@ -255,6 +255,42 @@ fn place_lines(
         image: Option<(usize, f32)>,
         video: Option<(Option<usize>, f32)>,
     }
+
+    // 行末追い出し（禁則・roadmap/11 §2.2）: 末尾空白をスキップした実効行末から連続する
+    // 「単一行末禁則文字の Word（image/video でない）」を pop し、次行へ繰り下げる carry を返す。
+    // 末尾の連続禁則が非空白実体の全部を占めるなら carry しない（空行/無限ループ防止＝bounded）。
+    // 末尾空白は行へ戻す（flush_line! が落とすため）。carry は元の順序（前→後）を保つ。
+    // line_w は触らない: flush_line! が line_w=0 にリセットし run 生成も Placed.w 累積で line_w
+    // 非依存ゆえ。呼び出し側は pop→flush→carry 再 push（line_w += p.w）の順を守ること。
+    fn pop_trailing_no_end(line: &mut Vec<Placed>) -> Vec<Placed> {
+        let mut end = line.len();
+        while end > 0 && line[end - 1].is_space {
+            end -= 1; // 実効行末（末尾空白を除いた最後の実体）
+        }
+        let mut start = end;
+        while start > 0 {
+            let p = &line[start - 1];
+            let single_no_end = p.image.is_none() && p.video.is_none() && !p.is_space && {
+                let mut it = p.text.chars();
+                matches!((it.next(), it.next()), (Some(c), None) if is_no_end_char(c))
+            };
+            if single_no_end {
+                start -= 1;
+            } else {
+                break;
+            }
+        }
+        let non_space_total = line.iter().filter(|p| !p.is_space).count();
+        let carry_count = end - start;
+        if carry_count == 0 || carry_count >= non_space_total {
+            return Vec::new(); // 繰り下げ対象なし / 行全体が禁則＝bounded degradation
+        }
+        let trailing = line.split_off(end); // 末尾空白（flush が落とす）
+        let carried = line.split_off(start); // 追い出す行末禁則文字（順序保持）
+        line.extend(trailing); // 空白を行へ戻す
+        carried
+    }
+
     let mut cur_y = y;
     let mut line: Vec<Placed> = Vec::new();
     let mut line_w = 0.0f32;
@@ -405,7 +441,13 @@ fn place_lines(
                     dh = (h * s).max(1.0);
                 }
                 if line_w + dw > width && !line.is_empty() {
+                    // 行末禁則: 直前が開き括弧等なら次行へ追い出す（roadmap/11 §2.2）。
+                    let carry = pop_trailing_no_end(&mut line);
                     flush_line!(fs);
+                    for p in carry {
+                        line_w += p.w;
+                        line.push(p);
+                    }
                 }
                 line.push(Placed {
                     text: String::new(),
@@ -428,7 +470,13 @@ fn place_lines(
                     dh = (h * s).max(1.0);
                 }
                 if line_w + dw > width && !line.is_empty() {
+                    // 行末禁則: 直前が開き括弧等なら次行へ追い出す（roadmap/11 §2.2）。
+                    let carry = pop_trailing_no_end(&mut line);
                     flush_line!(fs);
+                    for p in carry {
+                        line_w += p.w;
+                        line.push(p);
+                    }
                 }
                 line.push(Placed {
                     text: String::new(),
@@ -448,7 +496,17 @@ fn place_lines(
                     .map(|c| ctx.measurer.char_advance(c, fs, bold))
                     .sum();
                 if line_w + w > width && !line.is_empty() {
-                    flush_line!(fs);
+                    // 行頭禁則: 次に置く文字が行頭禁則ならぶら下げ（改行せず overflow 配置）。
+                    let is_hang = u.text.chars().next().map_or(false, is_no_start_char);
+                    if !is_hang {
+                        // 行末禁則: 末尾の行末禁則文字を次行先頭へ追い出してから改行（roadmap/11 §2.2）。
+                        let carry = pop_trailing_no_end(&mut line);
+                        flush_line!(fs);
+                        for p in carry {
+                            line_w += p.w;
+                            line.push(p);
+                        }
+                    }
                 }
                 if w <= width || width <= 0.0 {
                     line_w += w;
