@@ -46,17 +46,22 @@ flowchart TD
 |---|---|---|
 | `dom` | no_std+alloc | DOM ノード/ツリー型 |
 | `html` | no_std+alloc | HTML トークナイザ＋ツリービルダ → dom |
+| `charsetmin` | no_std+alloc | charset 検出（BOM/ヘッダ/`<meta>`）＋Shift_JIS(CP932)/EUC-JP→UTF-8 デコード |
 | `css` | no_std+alloc | CSS トークナイザ＋パーサ → スタイルシート型 |
 | `style` | no_std+alloc | カスケード/継承/計算値 → styled tree |
 | `layout` | no_std+alloc | ボックスツリー＋ブロック/インライン整形 |
 | `paint` | no_std+alloc | layout tree → ディスプレイリスト → RGBA |
-| `urlmin` | no_std+alloc | 最小 URL 型・相対→絶対解決 |
+| `imagedec` | no_std+alloc | `<img>` 画像デコード（zune-jpeg/zune-png 委譲・magic bytes 判別・RGBA8 化） |
+| `urlmin` | no_std+alloc | 最小 URL 型・相対→絶対解決・入力衛生（制御文字の除去/encode） |
+| `httpmin` | no_std+alloc | HTTP/1.1 クライアント（GET・redirect/gzip・wire ガード。hal-host/hal-android が socket/TLS を注入） |
+| `fetchmin` | no_std+alloc | Cookie＋HTTP キャッシュの状態層（httpmin を包む） |
 | `hal` | no_std | プラットフォーム trait 定義のみ |
 | `engine` | no_std+alloc | パイプライン統合。二段 API: load（URL+Hal→Document）と render（Document+幅→Frame） |
 | `hal-host` | std | ホスト HAL 実装（通信・fs・フォント供給） |
+| `hal-android` | no_std, cdylib | Android(API19+) HAL 実装（JNI cdylib・core 群を同梱する OS adapter） |
 | `shell-host` | std, bin | ウィンドウ・イベントループ・ナビゲーション |
 
-ワークスペースは `crates/` 直下に flat に置く。core 群（no_std の 9 クレート）は **OS 依存を持たない**。外部クレートへの依存は下記「自作と委譲の線引き」の委譲表にある no_std クレート（fontdue 等）に限り、core 群内部の依存はパイプライン順の一方向（html→dom、engine→全段など）。fontdue に依存するのは layout（テキスト計測）と paint（ラスタライズ）で、計測インタフェースは両者で共有する。
+ワークスペースは `crates/` 直下に flat に置く。core 群（[`GLOSSARY`](../GLOSSARY.md) に明示列挙＝上表の `no_std` 行のうち cdylib/bin の OS adapter〔hal-android〕を除く）は **OS 依存を持たない**。外部クレートへの依存は下記「自作と委譲の線引き」の委譲表にある no_std クレート（fontdue 等）に限り、core 群内部の依存はパイプライン順の一方向（html→dom、engine→全段など）。fontdue に依存するのは layout（テキスト計測）と paint（ラスタライズ）で、計測インタフェースは両者で共有する。
 
 ## 4. 自作と委譲の線引き [2026-7-16-index]
 
@@ -67,7 +72,7 @@ flowchart TD
 | TLS | `rustls`（ホスト・Android とも同梱） | 暗号の自作は禁じ手（[`却下案`](../却下案.md)）。旧 Android の system TLS は現代 Web に非対応のため、CA ストアごと同梱して OS から独立。TLS 実装は Rust だが暗号 provider（aws-lc-rs/ring）は C/asm を含み、Android 向け選定は未決（[`roadmap/02`](../roadmap/02_android_port.md)） |
 | HTTP 実務（redirect/gzip） | `ureq` 等（hal-host 内・std 側） | エンジンの学習価値と無関係な実務 |
 | フォントラスタライズ | `fontdue`（純 Rust・no_std+alloc） | グリフ描画は巨大。学習焦点はレイアウト |
-| 画像デコード | `png` 等（後続） | 同上 |
+| 画像デコード | `zune-jpeg`/`zune-png`（純 Rust・no_std・`imagedec` が委譲） | デコーダは巨大・攻撃面。形式判別は magic bytes |
 | ウィンドウ/入力 | `winit`+`softbuffer` | OS ごとの実装は本題でない |
 | 動画復号 | プラットフォーム（将来。[`roadmap/03`](../roadmap/03_video.md)） | コーデック自作は非現実的 |
 

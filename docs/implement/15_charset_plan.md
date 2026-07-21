@@ -1,6 +1,6 @@
 # implement/15 — 文字コード対応（charsetmin）実装記録
 
-> 設計正典: [`roadmap/07_charset.md`](../design/roadmap/07_charset.md)（closure: charset-decode・設計 Round2 APPROVE）。
+> 設計正典: [`architecture/01 §HTML パース契約`](../design/architecture/01_engine_pipeline.md)（closure: charset-decode・2026-07-21 昇格済。roadmap/07 は撤去）。
 > 本 doc は実装のコードアンカー・配線・検証記録（[`DEVELOPMENT §2.1`](../design/DEVELOPMENT.md) routing）。
 
 ## 到達点
@@ -28,7 +28,7 @@ Shift_JIS(CP932)/EUC-JP のデコードと charset 検出をホスト側で実�
     デコード回避）／`parse_html`＝`Utf8`。
   - `Cargo.toml` workspace members に `charsetmin` 追加。`html`/`engine` に依存追加。
 
-## 意図的逸脱（roadmap/07 §5 準拠）
+## 意図的逸脱（architecture/01 §HTML パース契約・旧 roadmap/07 §5）
 
 - UTF-16・ISO-2022-JP・中韓レガシー・JIS X 0212（EUC-JP 0x8F 前置）・宣言なし統計判定は非対応
   （panic せず fallback/FFFD）。いずれも backlog 予約済み。

@@ -18,11 +18,14 @@ closure＝「独立して収束させたい設計のまとまり」。名は意�
 | `nav-shell` | crates/shell-host・[`implement/07`](../implement/07_stage7_engine_shell.md)〜[`09`](../implement/09_mvp_verification.md) | ウィンドウ・ナビゲーション・ブックマーク/履歴・スクロール（実3） |
 | `android-port` | [`roadmap/02`](roadmap/02_android_port.md) | Android 4 移植（Java+JNI・rustls 同梱・Surface） |
 | `video-overlay` | [`roadmap/03`](roadmap/03_video.md) | 動画のプラットフォームサーフェス合成 |
-| `images` | [`roadmap/05`](roadmap/05_images.md)・crates/imagedec | `<img>` 表示（load 段取得・zune 委譲デコード・置換インライン） |
+| `images` | [`architecture/01 §レイアウト/§描画/§engine API`](architecture/01_engine_pipeline.md)・crates/imagedec | `<img>` 表示（load 段取得・zune 委譲デコード・置換インライン） |
 | `http-state` | [`roadmap/06`](roadmap/06_http_state.md)・crates/fetchmin | Cookie＋HTTP キャッシュの状態層（fetchmin・hal-host の httpmin 一本化を含む） |
-| `charset-decode` | [`roadmap/07`](roadmap/07_charset.md)・crates/charsetmin | 入力バイト列の charset 検出（BOM/ヘッダ/meta）と Shift_JIS/EUC-JP→UTF-8 デコード |
-| `inline-style` | [`roadmap/08`](roadmap/08_inline_style.md)・crates/{css,style} | `style` 属性を author 最優先（origin=2）でカスケードに注入 |
-| `table-layout` | [`roadmap/09`](roadmap/09_table_layout.md)・crates/layout | `<table>` の格子配置（行×列・fixed 風列幅・colspan・セル箱） |
+| `charset-decode` | [`architecture/01 §HTML パース契約`](architecture/01_engine_pipeline.md)・crates/charsetmin | 入力バイト列の charset 検出（BOM/ヘッダ/meta）と Shift_JIS/EUC-JP→UTF-8 デコード |
+| `inline-style` | [`architecture/01 §CSS とスタイル解決`](architecture/01_engine_pipeline.md)・crates/{css,style} | `style` 属性を author 最優先（origin=2）でカスケードに注入 |
+| `table-layout` | [`architecture/01 §レイアウト`](architecture/01_engine_pipeline.md)・crates/layout | `<table>` の格子配置（行×列・fixed 風列幅・colspan・セル箱） |
+| `kinsoku` | [`architecture/01 §レイアウト`](architecture/01_engine_pipeline.md)・crates/layout | 日本語組版の行頭/行末禁則（ぶら下げ・追い出し） |
+| `url-hygiene` | [`architecture/01 §URL 解決`](architecture/01_engine_pipeline.md)・crates/urlmin | URL 入力衛生（制御文字の除去/percent-encode・CRLF 注入無害化） |
+| `in-page-anchor` | [`architecture/01 §URL 解決/§engine API`](architecture/01_engine_pipeline.md)・crates/{engine,shell-host} | 同一ページ `#anchor` スクロール（`LinkArea.anchor_y`。Android UI は follow-up） |
 | `doc-system` | [`DEVELOPMENT.md`](DEVELOPMENT.md) | 文書体系そのもの（kagemusha 移植）。本体 doc はタグ運用対象外のため設計日タグには現れない |
 | `index` | —（closure でない） | 複数 closure を束ねる親見出し・概説 |
 
@@ -41,7 +44,7 @@ closure＝「独立して収束させたい設計のまとまり」。名は意�
 | 使う | 使わない（混入しがち） | 備考 |
 |---|---|---|
 | **HAL** | OS 層 / プラットフォーム層 | エンジンと shell が借りる OS 機能の trait 境界（crates/hal）。実装は hal-host / hal-android |
-| **core 群** | コアクレート等の揺れ | `#![no_std]` のクレート集合（dom/html/css/style/layout/paint/imagedec/urlmin/hal/engine） |
+| **core 群** | コアクレート等の揺れ | `#![no_std]` のクレート集合（dom/html/charsetmin/css/style/layout/paint/imagedec/urlmin/httpmin/fetchmin/hal/engine） |
 | **エンジン** | ブラウザ本体 | core 群のパイプライン統合（crates/engine）。UI・ナビ状態は持たない |
 | **shell** | UI / フロント | ウィンドウ・入力・ナビ状態（履歴スタック等）を持つ側（shell-host） |
 | **ディスプレイリスト** | 描画コマンド列 | paint の中間表現（layout tree → display list → RGBA） |

@@ -4,13 +4,13 @@
 
 | テーマ | 一言 | 想定の昇格先 |
 |---|---|---|
-| 文字コード対応 | Shift_JIS/EUC-JP（レガシーサイトに多い）。no_std で使える変換の調査から | architecture/01 §HTML パース契約 |
 | ビューポート単位描画 | 全ページ RGBA から脱却し、スクロール時に必要域だけ再描画 | architecture/01 §描画 |
 | CSS 拡張 | セレクタ・プロパティの追加（`position`・flex の一部等） | architecture/01 §CSS |
-| style 属性 | インラインスタイル（`style="…"`）の解釈 | architecture/01 §CSS |
-| ~~ページ内リンク~~（[`13`](13_in_page_anchor.md) へ起票・engine/shell-host 実装/検証済／Android UI は follow-up） | fragment（`#anchor`）へのスクロール | architecture/01 §URL 解決 |
-| ~~禁則処理~~（[`11`](11_kinsoku.md) へ起票・実装/ホスト検証済） | 行頭句読点回避等の日本語組版 | architecture/01 §レイアウト |
-| テーブルレイアウト | レガシーサイトの主構造。`<table>` の格子レイアウト | architecture/01 §レイアウト |
+| CSS `!important` | origin/詳細度と直交する優先度軸（inline-style 昇格時に逸脱明示・[`GLOSSARY inline-style`](GLOSSARY.md)） | architecture/01 §CSS |
+| テーブル拡張 | `rowspan`・`border-collapse`・`<caption>`/`<colgroup>`/`<col>`・`table-layout:auto`（table-layout 昇格の scope 外） | architecture/01 §レイアウト |
+| 禁則の分離禁則・追い込み | `…`/`‥` の分割禁止・数字桁区切り、追い込み（前行末を繰り下げ）（kinsoku 昇格の scope 外） | architecture/01 §レイアウト |
+| charset 拡張 | 宣言なしレガシーの統計自動判定・UTF-16・ISO-2022-JP・中韓レガシー（Big5/GBK/EUC-KR）（charset-decode 昇格の scope 外） | architecture/01 §HTML パース契約 |
+| ページ内リンク拡張 | Android の実アンカースクロール UI（`setScrollY`＋JNI）・cross-page `path#foo` の遷移後スクロール・空 `<a name>`/インライン id の解決（in-page-anchor 昇格の scope 外・要 layout の run→要素 index） | architecture/01 §URL 解決・roadmap/02 |
 | フォーム部品オーバーレイ | input/button/select を動画と同型の「プラットフォームオーバーレイ矩形」で借用（HAL trait 化しない＝shell 層責務。パターンは [`03_video.md §2`](03_video.md) が確立） | architecture/01 §描画・02 §1 shell 層 |
 | タブ | 複数ページの開閉・切り替え（shell 層） | architecture/00 §三層構造 or 新 doc |
 | 検索バー統合 | アドレスバー入力を検索エンジンへフォールバック | architecture/00（shell 層） |
@@ -19,7 +19,6 @@
 | ~~取得の非同期化~~（[`10`](10_async_fetch.md) へ起票済） | 現状ナビゲーション時に UI スレッドで同期 fetch（timeout 15s）。大きなページで固まる → shell-host の worker スレッド化で消化 | architecture/01 §engine API |
 | HTTP keep-alive | httpmin は Connection: close 固定（roadmap/02）。接続再利用で多資源ページを高速化 | architecture/02 §Net |
 | fetch の全体デッドライン | socket 単位 timeout では slow-drip サーバに切れない（httpmin 経路＝hal-android・一本化後は hal-host も同様——[`06`](06_http_state.md)） | architecture/02 §Net |
-| ~~urlmin の入力衛生~~（[`12`](12_url_hygiene.md) へ起票・実装/ホスト検証済） | 制御文字を reject/percent-encode しない（httpmin 側の wire ガードで防御中——責務の正筋は urlmin） | architecture/01 §URL 解決 |
 | PSL 縮約版の同梱 | Public Suffix List 不採用の逸脱（[`06 §意図的逸脱`](06_http_state.md)）。マルチラベル suffix へのスーパークッキーを塞ぐ | architecture/02 §HTTP 状態層 |
 | SameSite 判定・third-party 制限 | fetch に first-party 文脈が要る（trait 面変更）。**フォーム対応（POST）時に必須化**（[`06 §意図的逸脱`](06_http_state.md)） | architecture/02 §HTTP 状態層 |
 | 恒久 redirect のキャッシュ | 301/308 の redirect 先記憶（現設計は redirect を経た応答を保存しない——[`06 §キャッシュ`](06_http_state.md)） | architecture/02 §HTTP 状態層 |

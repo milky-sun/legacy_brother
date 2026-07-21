@@ -18,30 +18,34 @@ flowchart LR
     PT --> O["RGBA バッファ＋リンク領域リスト"]
 ```
 
-各段は前段の出力のみを入力とする（後戻りしない）。入力エンコーディングは UTF-8 前提（Shift_JIS/EUC-JP は [`roadmap/04_backlog.md`](../roadmap/04_backlog.md)）。不正な UTF-8 列は U+FFFD に置換して継続する（panic しない）。
+各段は前段の出力のみを入力とする（後戻りしない）。**入力バイト列は charset を検出して UTF-8 へ正規化してからトークナイズする**（Shift_JIS(CP932)/EUC-JP/UTF-8。検出＝BOM→HTTP `Content-Type`→`<meta>` prescan〔先頭 1024B〕→UTF-8 fallback。詳細は §2）。不正・非対応・切れたマルチバイト列は U+FFFD に置換して継続する（panic しない）。
 
-## 2. HTML パース契約 [2026-7-16-render-pipeline]
+## 2. HTML パース契約 [2026-7-16-render-pipeline][2026-7-21-charset-decode]
 
+- **charset 検出とデコード**: `html::parse_document(bytes, content_type)` が入口で `charsetmin`（no_std core crate）により charset を検出し UTF-8 へ正規化する（検出順＝BOM→HTTP ヘッダ→`<meta>` prescan→UTF-8 fallback）。デコード本体は自作の WHATWG index-jis0208 共有表（~22KB・Shift_JIS(CP932)/EUC-JP を 1 表で賄う。encoding_rs は日本語限定 feature が無く数百 KB になるため不採用——移植性の鉄律）。**内部生成ページ（about:/エラー）は UTF-8 既知のため検出を通さない**。tokenizer 以降は `&str`（UTF-8）を受ける契約のまま無改変（「文字は内部 UTF-8」の不変条件）。UTF-16・ISO-2022-JP・中韓レガシー・宣言なしの統計自動判定は非対応（[`backlog`](../roadmap/04_backlog.md)）。
 - 対応するのは **HTML サブセット**: 要素・テキスト・属性・コメント。void 要素（`<br>`・`<img>` 等）と暗黙の終了タグ（`<p>`・`<li>` の連続等）の最小限の扱いを含む。
 - **文字参照をデコードする**: 名前付きの最小セット（`&amp;` `&lt;` `&gt;` `&quot;` `&apos;` `&nbsp;`）と数値参照（`&#…;`・`&#x…;`）。テキストにも属性値にも適用する（`href` 内の `&amp;` を残すとリンク遷移が壊れる）。
 - `<script>` は中身を読み飛ばして**実行しない**（JS エンジンはスコープ外）。`<style>` の中身は CSS 入力として回収する。
 - **寛容なエラー回復が既定**: 未閉じタグ・不正な入れ子でも panic せず、それらしいツリーを返す（壊れた入力で落ちるブラウザにしない。WHATWG の完全なエラー回復アルゴリズムの再現までは求めない）。
 
-## 3. CSS とスタイル解決 [2026-7-16-render-pipeline]
+## 3. CSS とスタイル解決 [2026-7-16-render-pipeline][2026-7-21-inline-style]
 
 - セレクタ: 型・クラス・ID・子孫結合子。詳細度による優先順位付け。
-- プロパティ（MVP セット）: `display`（block/inline/none）・`color`・`background-color`・`font-size`・`margin`/`padding`/`border`（幅と色）・`width`。`style` 属性（インラインスタイル）は MVP 対象外（backlog）。
+- プロパティ（対応セット）: `display`（block/inline/none）・`color`・`background-color`・`font-size`・`margin`/`padding`/`border`（幅と色）・`width`。
+- **`style` 属性（インラインスタイル）を author 由来の最優先スタイルとして適用**する: `compute_element` が `el.attr("style")` を宣言ブロックとしてパースし（`css::parse_declarations`）、カスケードに **origin=2**（UA=0・author セレクタ=1 の上位）で注入する。同一 origin 内はソース左→右順を key で保証（ショートハンド→ロングハンド合成の後勝ちが崩れない）。`!important` は非対応（優先度の別軸・[`backlog`](../roadmap/04_backlog.md)）。
 - **外部 CSS を取得する**: `<link rel="stylesheet" href="…">` を文書の基底 URL で解決し Net で取得する（モダンサイトは外部 CSS が主流のため MVP 必須）。取得失敗・非 CSS 応答はそのシートを無視して継続する。
 - **UA 既定スタイルシートを内蔵**。内容: `body` margin 8px / `h1`〜`h6` の font-size 段階（2.0/1.5/1.17/1.0/0.83/0.67 em 相当）・太字・上下マージン / `p`・`ul` の上下マージン / `li` の字下げ / `a` は色 #0000EE（`text-decoration` 未対応のため下線なし・色のみ）。
 - カスケード順: UA 既定 → 文書順（`<link>`・`<style>` の出現順）。継承プロパティ（`color`・`font-size`）は親から伝播。
 
-## 4. レイアウト [2026-7-16-render-pipeline][2026-7-16-cjk-text]
+## 4. レイアウト [2026-7-16-render-pipeline][2026-7-16-cjk-text][2026-7-21-table-layout][2026-7-21-kinsoku][2026-7-21-images]
 
 - **ブロック整形**: 縦積み・ボックスモデル（margin/border/padding/content）。`width` 指定と auto。
 - **インライン整形**: テキストと inline 要素を行ボックスに詰め、行送りする。
-- **折り返しは Latin/CJK 混在対応**: Latin は単語単位（空白区切り）、CJK は文字単位で折れる。判定はコードポイント範囲（CJK 統合漢字・かな・全角記号）で行う。禁則処理（行頭の句読点回避等）は MVP では扱わない（backlog）。
+- **折り返しは Latin/CJK 混在対応**: Latin は単語単位（空白区切り）、CJK は文字単位で折れる。判定はコードポイント範囲（CJK 統合漢字・かな・全角記号）で行う。
+- **禁則処理（日本語組版・JIS X 4051 主要サブセット）**: 行頭禁則（句読点 `。、`・閉じ括弧・小書き仮名・長音等）は**ぶら下げ**（overflow 許容で改行しない）、行末禁則（開き括弧 `（「『` 等）は末尾の連続禁則文字を**次行へ追い出す**。禁則文字は全て CJK 範囲ゆえ ASCII 記号は非該当（Latin 折り返し不変）。分離禁則・追い込みは非対応（[`backlog`](../roadmap/04_backlog.md)）。
+- **テーブルレイアウト**: `<table>`/`<tr>`/`<td>`/`<th>` を格子配置する（`<thead>`/`<tbody>`/`<tfoot>` は行グループとして flatten）。**列幅は fixed 風**（明示幅〔CSS `width`〔inline 含む〕・HTML `width` 属性〕を尊重し、残り幅を未指定列へ均等配分）。セル内容は列幅で折り返し、各セルはブロック整形コンテキスト＋border/padding。行高＝行内セルの最大高で揃える。`colspan` 対応。`rowspan`・`border-collapse`・`<caption>`/`<colgroup>`・`table-layout:auto` は非対応（[`backlog`](../roadmap/04_backlog.md)）。
 - **空白の正規化**: テキストの連続する空白・改行・タブは 1 個の空白へ collapse し、行頭・行末の空白は落とす（HTML ソースの整形改行を画面に出さない）。`<br>` は強制改行。
-- `<img>` は MVP では画像を描かない: `alt` があればそのテキストをインラインで流し、無ければ 0×0 として扱う（画像デコードは backlog）。
+- **`<img>`（置換インライン要素）**: `load` 段で取得・デコードした画像（§8 の Document 画像ストア）を、表示寸法（`width`/`height` 属性→intrinsic・コンテナ幅で等比クランプ）で行に流す。取得失敗・非対応形式・`alt` のみの `<img>` は `alt` テキスト or 0×0 として寛容に扱う（§6 で Image 命令として blit）。
 - **テキスト計測**: 折り返し・行送りに必要なグリフ advance・メトリクスは、paint と共有する計測インタフェース（fontdue のラッパ）から得る。行の高さの既定は `font-size × 1.2`、ベースラインは fontdue のフォントメトリクスに従う。
 - 演算は `saturating`/`checked` を既定とし、負になり得る減算で panic しない（[`DEVELOPMENT §4.1`](../DEVELOPMENT.md)）。
 
@@ -54,21 +58,23 @@ flowchart LR
 - **フォントデータはエンジンに埋め込まない**。HAL の FontProvider が返すバイト列（TTF/OTF）を使う。ホストは CJK グリフを含むフォントを供給する義務を負う——**日本語は一級市民**であり、豆腐（グリフ欠落）は供給側の契約違反として扱う。
 - MVP は 1 書体・通常ウェイトのみ。字形サイズは `font-size` に従う。
 
-## 6. 描画 [2026-7-16-render-pipeline]
+## 6. 描画 [2026-7-16-render-pipeline][2026-7-21-images]
 
-- layout tree から**ディスプレイリスト**（矩形塗り・テキスト描画の命令列）を生成し、それを RGBA バッファへラスタライズする二段構え。ディスプレイリストを挟むのは、後続のビューポート単位描画・動画矩形の合成（[`roadmap/03`](../roadmap/03_video.md)）への進化点を確保するため。
+- layout tree から**ディスプレイリスト**（矩形塗り・テキスト描画・**画像 blit（Image 命令＝ストア index＋配置矩形・最近傍 scale）**の命令列）を生成し、それを RGBA バッファへラスタライズする二段構え。ディスプレイリストを挟むのは、後続のビューポート単位描画・動画矩形の合成（[`roadmap/03`](../roadmap/03_video.md)）への進化点を確保するため。
 - **MVP の描画モデル**: ページ全体（**高さ上限付き**）を一枚の RGBA に描き、shell がスクロール位置に応じて窓へスライス blit する。高さ上限はメモリ保護のための必須ガード（[`DEVELOPMENT §4.1`](../DEVELOPMENT.md)）で、目安 8192px（幅 720 で約 23MB）——定数として一元宣言する。上限で切り詰めた場合は出力の truncated フラグで伝える（§engine API）。ビューポート単位の再描画は backlog。
 - **ピクセル形式は RGBA を正準とする**（将来の半透明合成に備える意図的な選択。[`却下案`](../却下案.md)）。表示先の形式（softbuffer は 0RGB の u32）への変換は shell の blit 時に行う。
 
-## 7. URL 解決 [2026-7-16-url-resolution]
+## 7. URL 解決 [2026-7-16-url-resolution][2026-7-21-url-hygiene][2026-7-21-in-page-anchor]
 
 - `urlmin` が最小 URL 型（scheme・host・port・path・query）と**相対→絶対解決**（RFC 3986 のサブセット: 絶対 URL・`//` 開始・`/` 開始・相対パス・`..` 正規化）を提供する。
 - リンククリック時の遷移先計算に必須。解決の基底は**リダイレクト後の最終 URL**（HAL の Net が返す。[`02 §trait 契約`](02_hal_contract.md)）。
+- **入力衛生（URL 層でのインジェクション無害化）**: `urlmin` が parse/resolve 入口で ASCII タブ/改行（U+0009/000A/000D）を除去し（CRLF 注入 CWE-93 を無害化）、http/https の path/query の C0 制御・空白・DEL を percent-encode、host に禁止バイトがあれば拒否する（非 ASCII と既存 `%XX` は温存）。`file://` は消費側が literal path で読むため encode 免除。これで wire への制御文字混入を URL 型の時点で塞ぐ（下流 httpmin の wire ガードは defense-in-depth で残置）。
 - 既存 `url` クレートは std 依存のため不採用（[`却下案`](../却下案.md)）。
 - `file://` は host 空の URL として表現し、相対解決の対象に含める（ローカル HTML のテスト経路）。
-- **MVP で辿るのは http / https / file のみ**: `mailto:`・`javascript:` 等の他スキームと、fragment のみのリンク（`#…`）はクリックしても無視する（ページ内スクロールは backlog）。
+- **辿るのは http / https / file のみ**: `mailto:`・`javascript:` 等の他スキームは無視する。
+- **同一ページ内アンカー（`#foo`）**: engine が `collect_links` で pure fragment リンクを分類し、`id`/`<a name>` を持つ要素のページ Y を解決して `LinkArea.anchor_y` に載せる（§8）。shell はヒットテストで得た `anchor_y` へ**再フェッチせず絶対スクロール**する。未登録アンカー・bare `#` は無視。別ページの `path#foo` は path へ navigate（fragment ドロップ・cross-page スクロールは [`backlog`](../roadmap/04_backlog.md)）。
 
-## 8. engine API [2026-7-17-render-pipeline]
+## 8. engine API [2026-7-17-render-pipeline][2026-7-21-images][2026-7-21-in-page-anchor]
 
 🔗依存: hal-boundary（Net/FontProvider を借りる）; url-resolution（基底 URL の解決）
 
@@ -76,8 +82,8 @@ flowchart LR
 再フェッチしない。※戻る時に Document を保持するかは shell の選択——shell-host は保持し再フェッチしない、
 hal-android はメモリ制約で保持せず再フェッチする＝[`roadmap/02`](../roadmap/02_android_port.md) の意図的差）:
 
-- **`load(url, hal) -> Result<Document>`**: フェッチ（外部 CSS 含む）＋パース。**Document** は最終 URL（リダイレクト後＝相対解決の基底）・タイトル（`<title>`、無ければ URL）・DOM・スタイル入力を保持する。
-- **`render(document, CSS 幅, 表示スケール) -> Frame`**: レイアウト＋描画。**レイアウトは CSS px・ラスタライズは物理 px**（display list を scale 倍——HiDPI で文字がシャープなまま実寸になる。2026-07-17 検証 FB で追加）。**Frame** ＝ RGBA バッファ（物理幅×描画高さ）・描画高さ・リンク領域リスト（矩形と遷移先絶対 URL の組。**座標は物理 px のページ座標**——shell がスクロールオフセットを加味してヒットテストする）・truncated フラグ（高さ上限で切り詰めたか）。
+- **`load(url, hal) -> Result<Document>`**: フェッチ（外部 CSS・**`<img src>`/`<video poster>` の画像**含む）＋パース。**Document** は最終 URL（リダイレクト後＝相対解決の基底）・タイトル（`<title>`、無ければ URL）・DOM・スタイル入力・**画像ストア**（デコード済み RGBA 本体〔`images`〕＋「dom index→store index」表〔`image_refs`〕。取得失敗・非画像は表に載らない）を保持する。取得時の「絶対 URL→index」重複排除は load 段の一時表で、Document には残さない。画像は load 段でデコードして保持し render の純粋性を保つ。
+- **`render(document, CSS 幅, 表示スケール) -> Frame`**: レイアウト＋描画。**レイアウトは CSS px・ラスタライズは物理 px**（display list を scale 倍——HiDPI で文字がシャープなまま実寸になる。2026-07-17 検証 FB で追加）。**Frame** ＝ RGBA バッファ（物理幅×描画高さ）・描画高さ・リンク領域リスト（矩形＋遷移先絶対 URL＋`anchor_y`〔同一ページアンカーの目標 Y・`None`＝navigate〕。**座標は物理 px のページ座標**——shell がスクロールオフセットを加味してヒットテストする）・動画オーバーレイ矩形リスト（[`roadmap/03`](../roadmap/03_video.md)）・truncated フラグ（高さ上限で切り詰めたか）。
 - エンジンは**純粋計算**: ナビ状態（履歴スタック・ブックマーク）を持たない。それらは shell 層の責務。この分離により、同じエンジンがホストと Android で無改変に使い回せる（鉄律の実装）。
 - **セッションコンテキスト**: engine は FontProvider から構築した Font とグリフキャッシュを保持し、`render` はそれを参照する（§テキストとフォントの「ナビゲーションを跨いで保持」の主体＝engine。キャッシュは計算資源でありナビ状態ではない——純粋計算の契約と両立）。
 - **エラーページの生成**: shell が用意するエラー HTML 文字列を Document 化できるよう、`load` の HTML パース部を文字列入力で呼ぶ入口も公開する。

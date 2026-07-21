@@ -1,6 +1,6 @@
 # implement/17 — テーブルレイアウト実装記録
 
-> 設計正典: [`roadmap/09_table_layout.md`](../design/roadmap/09_table_layout.md)（closure: table-layout）。
+> 設計正典: [`architecture/01 §レイアウト`](../design/architecture/01_engine_pipeline.md)（closure: table-layout・2026-07-21 昇格済。roadmap/09 は撤去）。
 > 本 doc は実装のコードアンカー・配線・検証記録（[`DEVELOPMENT §2.1`](../design/DEVELOPMENT.md) routing）。
 
 ## 到達点
@@ -28,7 +28,7 @@
   `tr,td,th,thead,tbody,tfoot{display:block}`・`td,th{padding:1px}`・`th{font-weight:bold}`。
 - **無改変**: `BlockBox`/`TextRun`/`ImageBox`・paint・engine・`ComputedStyle`。新規描画命令なし。
 
-## 意図的逸脱（roadmap/09 §4）
+## 意図的逸脱（architecture/01 §レイアウト・旧 roadmap/09 §4）
 
 - `rowspan` 非対応（1 行占有）・`table-layout:auto`（内容ベース列幅）非対応（fixed 風）・
   `border-collapse` 非対応（separated）・`<caption>`/`<colgroup>`/`<col>`・`cellspacing`/`cellpadding`

@@ -1,6 +1,6 @@
 # implement/16 — インラインスタイル（`style` 属性）実装記録
 
-> 設計正典: [`roadmap/08_inline_style.md`](../design/roadmap/08_inline_style.md)（closure: inline-style・設計 Round2 APPROVE）。
+> 設計正典: [`architecture/01 §CSS とスタイル解決`](../design/architecture/01_engine_pipeline.md)（closure: inline-style・2026-07-21 昇格済。roadmap/08 は撤去）。
 > 本 doc は実装のコードアンカー・配線・検証記録（[`DEVELOPMENT §2.1`](../design/DEVELOPMENT.md) routing）。
 
 ## 到達点
@@ -19,7 +19,7 @@
   ソート副作用に非依存）。パース Vec は関数スコープに束縛（借用寿命）。
 - **無改変**: dom（`style` は汎用属性）・layout・paint・`value::apply_declaration`・font-size 2 パス。
 
-## 意図的逸脱（roadmap/08 §3）
+## 意図的逸脱（architecture/01 §CSS とスタイル解決・旧 roadmap/08 §3）
 
 - `!important` 非対応（`parse_declarations` が剥離）。inline 側も author セレクタ側の `!important` も
   通常宣言に落ち、author-important は inline に劣後する（`!important` 軸を持たないモデル）。backlog 予約。
