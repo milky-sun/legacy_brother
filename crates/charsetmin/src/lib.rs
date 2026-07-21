@@ -6,8 +6,10 @@
 //!   prescan → UTF-8 fallback（WHATWG encoding sniffing のサブセット）。
 //! - デコード: Shift_JIS(CP932)・EUC-JP は単一の index-jis0208 表（jis0208.rs・
 //!   NEC/IBM 拡張を pointer 空間に内包）を共有。半角カナ/ASCII は算術。UTF-8 は lossy。
-//! - スコープ外（architecture/01 §5）: UTF-16・ISO-2022-JP・中韓レガシー・JIS X 0212
-//!   （EUC-JP の 0x8F 前置）・宣言なしの統計的自動判定。いずれも panic せず fallback。
+//!   **UTF-16 は BOM 付きのみ対応**（LE/BE・サロゲートペア）。
+//! - スコープ外（architecture/01 §2）: ISO-2022-JP・中韓レガシー・JIS X 0212
+//!   （EUC-JP の 0x8F 前置）・宣言なしの統計的自動判定・**BOM 無し UTF-16**・UTF-32。
+//!   いずれも panic せず fallback。
 
 #![cfg_attr(not(test), no_std)]
 
@@ -25,14 +27,26 @@ pub enum Encoding {
     /// Shift_JIS を CP932(Windows-31J) として解釈（web 慣行）
     ShiftJis,
     EucJp,
+    /// UTF-16 リトルエンディアン（BOM 付きのみ検出・§2.1）
+    Utf16Le,
+    /// UTF-16 ビッグエンディアン
+    Utf16Be,
 }
 
 /// 入力バイト列と（あれば）HTTP `Content-Type` から charset を検出する。
 /// 優先順: BOM(UTF-8) → Content-Type → `<meta>` prescan(先頭 1024B) → UTF-8。
 pub fn detect(bytes: &[u8], content_type: Option<&str>) -> Encoding {
-    // 1. BOM: UTF-8 のみ確定（UTF-16 はスコープ外——architecture/01 §5）
+    // 1. BOM 検出（最優先）。UTF-16 は BOM 付きのみ対応（裸 utf-16 ラベルは header/meta とも
+    //    UTF-8 に倒す＝BOM 必須。§2.1: 真の UTF-16 文書の <meta> は prescan に当たらず、
+    //    当たるのは UTF-8 実体ゆえ UTF-16 デコードは退行になる）。
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         return Encoding::Utf8;
+    }
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        return Encoding::Utf16Le; // UTF-32LE は非対応ゆえ FF FE は UTF-16LE 確定
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        return Encoding::Utf16Be;
     }
     // 2. HTTP Content-Type の charset=
     if let Some(ct) = content_type {
@@ -54,6 +68,8 @@ pub fn decode(bytes: &[u8], enc: Encoding) -> String {
         Encoding::Utf8 => decode_utf8(bytes),
         Encoding::ShiftJis => decode_shift_jis(bytes),
         Encoding::EucJp => decode_euc_jp(bytes),
+        Encoding::Utf16Le => decode_utf16(bytes, true),
+        Encoding::Utf16Be => decode_utf16(bytes, false),
     }
 }
 
@@ -180,6 +196,48 @@ fn decode_utf8(bytes: &[u8]) -> String {
         bytes
     };
     String::from_utf8_lossy(b).into_owned()
+}
+
+/// UTF-16（LE/BE）→ UTF-8。BOM 付きなら先頭 1 個を落とす。サロゲートペアを結合し、
+/// 孤立サロゲート・奇数バイト余りは U+FFFD（panic せず継続）。roadmap/15 §2.2。
+fn decode_utf16(bytes: &[u8], le: bool) -> String {
+    let bom: &[u8] = if le { &[0xFF, 0xFE] } else { &[0xFE, 0xFF] };
+    let b = if bytes.starts_with(bom) { &bytes[2..] } else { bytes };
+    let mut out = String::with_capacity(b.len() / 2);
+    let mut i = 0;
+    let mut high: Option<u32> = None; // 直前の high surrogate（low 待ち）
+    while i + 1 < b.len() {
+        let u = if le {
+            u16::from_le_bytes([b[i], b[i + 1]])
+        } else {
+            u16::from_be_bytes([b[i], b[i + 1]])
+        } as u32;
+        i += 2;
+        if let Some(h) = high.take() {
+            if (0xDC00..=0xDFFF).contains(&u) {
+                // high+low のペアを結合
+                let c = 0x10000 + ((h - 0xD800) << 10) + (u - 0xDC00);
+                out.push(char::from_u32(c).unwrap_or('\u{FFFD}'));
+                continue;
+            }
+            // 孤立 high。FFFD を出し、u は消費せず下で通常処理する（捨てない）。
+            out.push('\u{FFFD}');
+        }
+        if (0xD800..=0xDBFF).contains(&u) {
+            high = Some(u); // high surrogate: 次 unit を待つ
+        } else if (0xDC00..=0xDFFF).contains(&u) {
+            out.push('\u{FFFD}'); // 孤立 low
+        } else {
+            out.push(char::from_u32(u).unwrap_or('\u{FFFD}'));
+        }
+    }
+    if high.is_some() {
+        out.push('\u{FFFD}'); // 末尾の孤立 high
+    }
+    if i < b.len() {
+        out.push('\u{FFFD}'); // 奇数バイト余り
+    }
+    out
 }
 
 fn decode_shift_jis(bytes: &[u8]) -> String {
@@ -435,6 +493,61 @@ mod tests {
         // コメント内はスキップ。実 meta が無ければ fallback
         let html = br#"<!-- <meta charset="shift_jis"> --><body>x</body>"#;
         assert_eq!(detect(html, None), Encoding::Utf8);
+    }
+
+    #[test]
+    fn utf16_detect_bom() {
+        assert_eq!(detect(&[0xFF, 0xFE, 0x42, 0x00], None), Encoding::Utf16Le);
+        assert_eq!(detect(&[0xFE, 0xFF, 0x00, 0x42], None), Encoding::Utf16Be);
+        // BOM がヘッダより優先
+        assert_eq!(
+            detect(&[0xFF, 0xFE, 0x42, 0x00], Some("text/html; charset=shift_jis")),
+            Encoding::Utf16Le
+        );
+    }
+
+    #[test]
+    fn utf16_label_falls_back_to_utf8_not_utf16() {
+        // 裸 utf-16 ラベルは UTF-16 にしない（真の UTF-16 の <meta> は prescan に当たらず、
+        // 当たるのは UTF-8 実体ゆえ退行防止・Major 回収）。header も meta も UTF-8 fallback。
+        assert_eq!(detect(b"<html>", Some("text/html; charset=utf-16")), Encoding::Utf8);
+        assert_eq!(
+            detect(br#"<meta charset="utf-16">"#, None),
+            Encoding::Utf8
+        );
+    }
+
+    #[test]
+    fn utf16_decode_basic() {
+        // LE/BE の "B"（BOM 付き・BOM は落ちる）
+        assert_eq!(decode(&[0xFF, 0xFE, 0x42, 0x00], Encoding::Utf16Le), "B");
+        assert_eq!(decode(&[0xFE, 0xFF, 0x00, 0x42], Encoding::Utf16Be), "B");
+        // あ U+3042（LE = 42 30）
+        assert_eq!(decode(&[0x42, 0x30], Encoding::Utf16Le), "あ");
+    }
+
+    #[test]
+    fn utf16_surrogate_pair() {
+        // 😀 U+1F600 = D83D DE00（LE = 3D D8 00 DE）
+        assert_eq!(decode(&[0x3D, 0xD8, 0x00, 0xDE], Encoding::Utf16Le), "😀");
+        // 孤立 high のみ → U+FFFD
+        assert_eq!(decode(&[0x3D, 0xD8], Encoding::Utf16Le), "\u{FFFD}");
+        // 孤立 high ＋ BMP unit（B）→ FFFD を出し B を再処理（捨てない）
+        assert_eq!(decode(&[0x3D, 0xD8, 0x42, 0x00], Encoding::Utf16Le), "\u{FFFD}B");
+        // 孤立 low → U+FFFD
+        assert_eq!(decode(&[0x00, 0xDC], Encoding::Utf16Le), "\u{FFFD}");
+    }
+
+    #[test]
+    fn utf16_odd_bytes_no_panic() {
+        // 奇数バイト余り → 末尾 U+FFFD（panic せず）
+        assert_eq!(decode(&[0x42, 0x00, 0x41], Encoding::Utf16Le), "B\u{FFFD}");
+    }
+
+    #[test]
+    fn utf16_decode_document_end_to_end() {
+        // 入口契約: BOM 付き UTF-16LE 文書が decode_document で UTF-8 化される
+        assert_eq!(decode_document(&[0xFF, 0xFE, 0x42, 0x00], None), "B");
     }
 
     #[test]
