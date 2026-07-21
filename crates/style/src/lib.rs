@@ -128,7 +128,7 @@ fn compute_element(
     let mut style = ComputedStyle::inherited_from(parent);
 
     // インラインスタイル（`style` 属性）は関数スコープで先に確保し、matched が
-    // 借用しても生存させる（roadmap/08 inline-style）。属性値は html tokenizer で
+    // 借用しても生存させる（architecture/01 inline-style）。属性値は html tokenizer で
     // 文字参照デコード済み・parse_declarations は非デコードのため二重処理はない。
     let inline_decls: Vec<css::Declaration> = el
         .attr("style")

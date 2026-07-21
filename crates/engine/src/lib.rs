@@ -21,12 +21,12 @@ use hal::{FontProvider, Net, NetError};
 use layout::Rect;
 use urlmin::Url;
 
-/// 1 ページの画像取得試行の上限（ユニーク URL 数。roadmap/05 §取得とガード）
+/// 1 ページの画像取得試行の上限（ユニーク URL 数。architecture/01 §取得とガード）
 pub const MAX_IMAGE_FETCHES: usize = 32;
 /// 1 ページのデコード済み RGBA 総量上限（バイト。超過画像は破棄・以降打ち切り）
 pub const MAX_DECODED_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 
-/// build_document の charset 扱い（roadmap/07 charset-decode）。
+/// build_document の charset 扱い（architecture/01 charset-decode）。
 /// `Detect` はネットワーク文書＝charset 検出（ヒント=HTTP Content-Type・None 可）、
 /// `Utf8` は内部/デコード済み文書＝UTF-8 として扱い検出しない。
 enum Charset<'a> {
@@ -72,7 +72,7 @@ pub struct LinkArea {
     pub href: String,
     /// 同一ページ内アンカー（`#foo`）のとき、目標スクロール Y（ページ座標・物理 px）。
     /// `Some(y)`＝shell はその Y へ絶対スクロール（navigate しない）。`None`＝従来の
-    /// navigate リンク。roadmap/13。
+    /// navigate リンク。architecture/01。
     pub anchor_y: Option<f32>,
 }
 
@@ -125,7 +125,7 @@ impl Engine {
             return Err(LoadError::UnsupportedContent(res.content_type));
         }
         if is_html {
-            // ネットワーク HTML: charset 検出（ヒント=Content-Type）——roadmap/07
+            // ネットワーク HTML: charset 検出（ヒント=Content-Type）——architecture/01
             Ok(self.build_document(
                 &res.body,
                 &res.final_url,
@@ -136,7 +136,7 @@ impl Engine {
             // text 系の非 HTML はプレーンテキストとして包んで描画（契約）。
             // charset は本文で検出して UTF-8 化する（Shift_JIS のプレーンテキスト
             // 対応）。包装後は UTF-8 既知なので再検出させない（二重デコード回避
-            // ——roadmap/07 §4）。
+            // ——architecture/01 §4）。
             let text =
                 charsetmin::decode_document(&res.body, res.content_type.as_deref());
             let escaped = escape_html(&text);
@@ -228,7 +228,7 @@ impl Engine {
         if scale != 1.0 {
             for l in &mut links {
                 l.rect = scale_rect(l.rect, scale);
-                // anchor_y は CSS px で載っているので rect と同じ場所で physical 化（roadmap/13 観察-1）
+                // anchor_y は CSS px で載っているので rect と同じ場所で physical 化（architecture/01 観察-1）
                 if let Some(y) = &mut l.anchor_y {
                     *y *= scale;
                 }
@@ -386,7 +386,7 @@ fn starts_with_ignore_case(s: &str, prefix: &str) -> bool {
 }
 
 /// 文書順に `<img src>` を回収・取得・デコードして画像ストアを作る
-/// （roadmap/05 §取得とガード）。同一絶対 URL は 1 回だけ取得。
+/// （architecture/01 §取得とガード）。同一絶対 URL は 1 回だけ取得。
 /// ガード: 取得試行はユニーク URL MAX_IMAGE_FETCHES 件まで・デコード済み
 /// 総量 MAX_DECODED_IMAGE_BYTES まで（超過を引き起こした画像は破棄し
 /// 以降の取得を打ち切る）。失敗は無視（alt fallback は layout 側の挙動）。
@@ -488,7 +488,7 @@ fn resolve_href(base: &Option<Url>, href: &str) -> Option<String> {
     }
 }
 
-/// リンク領域の分類（roadmap/13）: `#foo`（pure fragment）は同一ページアンカー＝目標 Y を
+/// リンク領域の分類（architecture/01）: `#foo`（pure fragment）は同一ページアンカー＝目標 Y を
 /// `anchor_y` に載せる（アンカー未登録/ bare `#` は None＝スキップ）。それ以外は従来どおり
 /// `resolve_href`（fragment は urlmin が落とす）で絶対化し `anchor_y=None` の navigate リンク。
 fn make_link(
@@ -540,7 +540,7 @@ fn collect_links(
             out.push(la);
         }
     }
-    // リンク内画像（<a><img></a>）もリンク領域を持つ（roadmap/05）
+    // リンク内画像（<a><img></a>）もリンク領域を持つ（architecture/01）
     for img in &tree.images {
         let Some(anchor_idx) = img.link else { continue };
         let Some(href) = find_href(&doc.dom, anchor_idx) else {
@@ -565,7 +565,7 @@ fn collect_links(
     out
 }
 
-/// id 属性・`<a name>` を持つ要素 → ページ Y（CSS px）の対応（roadmap/13 §2.1）。
+/// id 属性・`<a name>` を持つ要素 → ページ Y（CSS px）の対応（architecture/01 §2.1）。
 /// 同名は先勝ち。box を持たない空 `<a>`・非 `<a>` インライン id は未解決（載せない）。
 fn collect_anchors(doc: &Document, tree: &layout::LayoutTree) -> Vec<(String, f32)> {
     let dom = &doc.dom;
@@ -600,7 +600,7 @@ fn collect_anchors(doc: &Document, tree: &layout::LayoutTree) -> Vec<(String, f3
 }
 
 /// arena index の要素のページ Y（CSS px）。box（block/img/video）優先、無ければ最近傍 `<a>`
-/// が idx の最初の run（内容つき `<a name>`/`<a id>` をカバー・roadmap/13 §2.1）。
+/// が idx の最初の run（内容つき `<a name>`/`<a id>` をカバー・architecture/01 §2.1）。
 fn box_y(tree: &layout::LayoutTree, idx: usize) -> Option<f32> {
     if let Some(b) = tree.blocks.iter().find(|b| b.node == idx) {
         return Some(b.border_rect.y);

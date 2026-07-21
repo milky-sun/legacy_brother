@@ -89,7 +89,7 @@ enum UserEvent {
     FontError { msg: String },
 }
 
-/// リンククリックの結果（roadmap/13）: 別ページへ navigate か、同一ページ内アンカーへ
+/// リンククリックの結果（architecture/01）: 別ページへ navigate か、同一ページ内アンカーへ
 /// 絶対スクロールか。
 enum ClickAction {
     Navigate(String),
@@ -930,7 +930,7 @@ impl ApplicationHandler<UserEvent> for App {
                     if let Some(action) = self.hit_link(x, page_y) {
                         match action {
                             ClickAction::Navigate(href) => self.nav_url(href),
-                            // 同一ページアンカー: 再フェッチせずその場で絶対スクロール（roadmap/13）
+                            // 同一ページアンカー: 再フェッチせずその場で絶対スクロール（architecture/01）
                             ClickAction::Anchor(y) => {
                                 self.scroll = y.clamp(0.0, self.max_scroll());
                             }

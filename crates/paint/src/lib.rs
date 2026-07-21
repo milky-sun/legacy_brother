@@ -42,7 +42,7 @@ pub enum DisplayItem {
         color: Color,
     },
     /// 画像 blit。ピクセルは複製せず Document 画像ストアの index 参照
-    /// （rasterize が `&[RgbaImage]` を借りる——roadmap/05 §描画）
+    /// （rasterize が `&[RgbaImage]` を借りる——architecture/01 §描画）
     Image { rect: Rect, store: usize },
 }
 

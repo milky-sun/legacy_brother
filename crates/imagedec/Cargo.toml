@@ -6,7 +6,7 @@ license.workspace = true
 
 # 画像デコードの委譲先（設計原則: 自作しない）。
 # zune-jpeg/zune-png: 純 Rust・no_std（ベアメタルビルド実証 2026-07-17・
-# docs/design/roadmap/05_images.md §デコーダの選定）
+# docs/design/architecture/01_engine_pipeline.md §デコーダの選定）
 [dependencies]
 zune-jpeg = { version = "0.4", default-features = false }
 zune-png = { version = "0.4", default-features = false }

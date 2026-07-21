@@ -58,7 +58,7 @@ pub struct BlockBox {
 
 /// 置換インライン画像の参照（engine が「dom arena index → ImageRef」の
 /// 表を構築して layout へ渡す——layout は Document・imagedec を知らない。
-/// 契約は roadmap/05 §レイアウト）
+/// 契約は architecture/01 §レイアウト）
 #[derive(Debug, Clone, Copy)]
 pub struct ImageRef {
     /// Document 画像ストアの index
@@ -136,7 +136,7 @@ pub const DEFAULT_VIDEO_H: f32 = 150.0;
 const MAX_DEPTH: usize = 256;
 
 /// table の列数上限（敵対的 colspan 合計でのメモリ増幅を防ぐ。実レイアウト
-/// table で 1024 列超は非現実的——roadmap/09 §4）
+/// table で 1024 列超は非現実的——architecture/01 §4）
 const MAX_TABLE_COLS: usize = 1024;
 
 pub(crate) struct Ctx<'a> {
@@ -190,14 +190,14 @@ fn layout_children(
             NodeKind::Text(_) => group.push(child),
             NodeKind::Element(el) => {
                 // img/video は display:none 以外は置換インライン扱い
-                // （img{display:block} reset で画像が消えない——roadmap/05 の
+                // （img{display:block} reset で画像が消えない——architecture/01 の
                 // 意図的簡略。ブロック画像の正式対応は将来。video も同型
                 // ——roadmap/03 §3.1）
                 let force_inline = el.name == "img" || el.name == "video";
                 let is_table = el.name == "table";
                 match ctx.styles[child.index()].display {
                     Display::None => {}
-                    // table は display:none 以外は格子配置へ委譲（roadmap/09）。
+                    // table は display:none 以外は格子配置へ委譲（architecture/01）。
                     // None の後に置くことで table{display:none} は隠れる。
                     _ if is_table => {
                         cur_y = inline::flush_group(
@@ -286,7 +286,7 @@ fn layout_block(
     border_y + border_h + margin.bottom
 }
 
-/// `<table>` の格子レイアウト（roadmap/09 table-layout）。行×列に配置し、
+/// `<table>` の格子レイアウト（architecture/01 table-layout）。行×列に配置し、
 /// 列幅は fixed 風（明示 CSS width を尊重し残りを未指定列へ均等配分）。
 /// セルはブロック整形・行高はセル最大高で揃える。戻り値は margin 込みの次の y。
 fn layout_table(
@@ -396,7 +396,7 @@ fn layout_table(
             let ccontent_x = cx + cb.left + cp.left;
             let ccontent_y = row_y + cb.top + cp.top;
             // セル BlockBox を予約（背景・ボーダー）。背景は CSS→ セルの
-            // bgcolor→ 行の bgcolor の順（presentational hint・roadmap/09）。
+            // bgcolor→ 行の bgcolor の順（presentational hint・architecture/01）。
             let cell_bg = cst
                 .background
                 .or_else(|| attr_color(ctx.dom, cell, "bgcolor"))
@@ -568,7 +568,7 @@ pub fn is_cjk(c: char) -> bool {
 }
 
 /// 行頭禁則（行頭に置いてはいけない文字＝句読点・閉じ括弧・小書き仮名・長音・繰り返し記号）。
-/// 日本語組版の JIS X 4051 主要文字の実務サブセット（roadmap/11）。すべて CJK 範囲内ゆえ
+/// 日本語組版の JIS X 4051 主要文字の実務サブセット（architecture/01）。すべて CJK 範囲内ゆえ
 /// ASCII 記号は非該当＝ラテン折り返しは不変。
 pub fn is_no_start_char(c: char) -> bool {
     matches!(c,
@@ -589,7 +589,7 @@ pub fn is_no_start_char(c: char) -> bool {
     )
 }
 
-/// 行末禁則（行末に残してはいけない文字＝開き括弧）。roadmap/11。CJK 範囲内のみ。
+/// 行末禁則（行末に残してはいけない文字＝開き括弧）。architecture/01。CJK 範囲内のみ。
 pub fn is_no_end_char(c: char) -> bool {
     matches!(c,
         '（' | '「' | '『' | '【' | '〔' | '〈' | '《' | '〖' | '〘' | '〚' | '［' | '｛'
@@ -1157,7 +1157,7 @@ mod tests {
 
     #[test]
     fn image_display_block_still_rendered() {
-        // img{display:block} reset でも置換インライン扱い（roadmap/05）
+        // img{display:block} reset でも置換インライン扱い（architecture/01）
         let dom = html::parse(b"<body><p><img src=x></p></body>");
         let mut sheets = alloc::vec![style::ua_stylesheet()];
         sheets.push(css::parse_stylesheet(

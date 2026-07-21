@@ -28,7 +28,7 @@ enum UnitKind {
     Space,
     Break,
     /// 置換インライン画像（表示寸法は属性・intrinsic から決定済み。
-    /// コンテナ幅クランプは行詰め時——roadmap/05 §レイアウト）
+    /// コンテナ幅クランプは行詰め時——architecture/01 §レイアウト）
     Image { store: usize, w: f32, h: f32 },
     /// 置換インライン動画（プラットフォームオーバーレイ矩形——roadmap/03）。
     /// poster ＝静止画ストア index（無ければ None）。表示寸法は属性・既定
@@ -256,7 +256,7 @@ fn place_lines(
         video: Option<(Option<usize>, f32)>,
     }
 
-    // 行末追い出し（禁則・roadmap/11 §2.2）: 末尾空白をスキップした実効行末から連続する
+    // 行末追い出し（禁則・architecture/01 §2.2）: 末尾空白をスキップした実効行末から連続する
     // 「単一行末禁則文字の Word（image/video でない）」を pop し、次行へ繰り下げる carry を返す。
     // 末尾の連続禁則が非空白実体の全部を占めるなら carry しない（空行/無限ループ防止＝bounded）。
     // 末尾空白は行へ戻す（flush_line! が落とすため）。carry は元の順序（前→後）を保つ。
@@ -312,7 +312,7 @@ fn place_lines(
                     .fold(0.0f32, f32::max);
                 // 行の ascent = max(テキスト ascent, 行内画像高の最大)。
                 // 行の descent はテキスト metrics 由来（1.2fs − ascent）。
-                // 画像下端はベースライン（roadmap/05 §レイアウトの式）
+                // 画像下端はベースライン（architecture/01 §レイアウトの式）
                 let text_ascent = ctx.measurer.line_metrics(max_fs).ascent;
                 let text_descent = (max_fs * 1.2 - text_ascent).max(0.0);
                 // 置換要素（画像・動画）の表示高は行 ascent に寄与する
@@ -441,7 +441,7 @@ fn place_lines(
                     dh = (h * s).max(1.0);
                 }
                 if line_w + dw > width && !line.is_empty() {
-                    // 行末禁則: 直前が開き括弧等なら次行へ追い出す（roadmap/11 §2.2）。
+                    // 行末禁則: 直前が開き括弧等なら次行へ追い出す（architecture/01 §2.2）。
                     let carry = pop_trailing_no_end(&mut line);
                     flush_line!(fs);
                     for p in carry {
@@ -470,7 +470,7 @@ fn place_lines(
                     dh = (h * s).max(1.0);
                 }
                 if line_w + dw > width && !line.is_empty() {
-                    // 行末禁則: 直前が開き括弧等なら次行へ追い出す（roadmap/11 §2.2）。
+                    // 行末禁則: 直前が開き括弧等なら次行へ追い出す（architecture/01 §2.2）。
                     let carry = pop_trailing_no_end(&mut line);
                     flush_line!(fs);
                     for p in carry {
@@ -499,7 +499,7 @@ fn place_lines(
                     // 行頭禁則: 次に置く文字が行頭禁則ならぶら下げ（改行せず overflow 配置）。
                     let is_hang = u.text.chars().next().map_or(false, is_no_start_char);
                     if !is_hang {
-                        // 行末禁則: 末尾の行末禁則文字を次行先頭へ追い出してから改行（roadmap/11 §2.2）。
+                        // 行末禁則: 末尾の行末禁則文字を次行先頭へ追い出してから改行（architecture/01 §2.2）。
                         let carry = pop_trailing_no_end(&mut line);
                         flush_line!(fs);
                         for p in carry {

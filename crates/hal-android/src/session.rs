@@ -102,7 +102,7 @@ impl Session {
     /// ページ座標のヒットテスト（スクロール加算は Java 側）。リンク無しは None。
     pub fn hit_link(&self, page_x: f32, page_y: f32) -> Option<&str> {
         let frame = self.frame.as_ref()?;
-        // 同一ページアンカー（anchor_y=Some）は navigate 対象でない（roadmap/13 §2.3）。
+        // 同一ページアンカー（anchor_y=Some）は navigate 対象でない（architecture/01 §2.3）。
         // これを返すと Android で現ページ URL への navigate＝reload になるため除外し、
         // 現状の「アンカー＝no-op」を保つ（実スクロール UI は device follow-up）。
         frame
@@ -298,7 +298,7 @@ mod tests {
             anchor.rect.y + anchor.rect.h / 2.0,
         );
         let (nx, ny) = (nav.rect.x + nav.rect.w / 2.0, nav.rect.y + nav.rect.h / 2.0);
-        // アンカーリンクの中心では hit_link は None（reload 退行防止・roadmap/13 §2.3）。
+        // アンカーリンクの中心では hit_link は None（reload 退行防止・architecture/01 §2.3）。
         assert_eq!(s.hit_link(ax, ay), None);
         // navigate リンクの中心では href を返す（従来どおり）。
         assert_eq!(s.hit_link(nx, ny), Some("http://e/next"));

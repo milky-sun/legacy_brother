@@ -1,12 +1,12 @@
 //! charsetmin — 入力バイト列の charset 検出と Shift_JIS/EUC-JP→UTF-8 デコード。
 //!
-//! 契約の正準は docs/design/roadmap/07_charset.md（closure: charset-decode）。
+//! 契約の正準は docs/design/architecture/01_engine_pipeline.md（closure: charset-decode）。
 //!
 //! - 検出: BOM(UTF-8) → HTTP `Content-Type` の charset → 先頭 1024B の `<meta>`
 //!   prescan → UTF-8 fallback（WHATWG encoding sniffing のサブセット）。
 //! - デコード: Shift_JIS(CP932)・EUC-JP は単一の index-jis0208 表（jis0208.rs・
 //!   NEC/IBM 拡張を pointer 空間に内包）を共有。半角カナ/ASCII は算術。UTF-8 は lossy。
-//! - スコープ外（roadmap/07 §5）: UTF-16・ISO-2022-JP・中韓レガシー・JIS X 0212
+//! - スコープ外（architecture/01 §5）: UTF-16・ISO-2022-JP・中韓レガシー・JIS X 0212
 //!   （EUC-JP の 0x8F 前置）・宣言なしの統計的自動判定。いずれも panic せず fallback。
 
 #![cfg_attr(not(test), no_std)]
@@ -18,7 +18,7 @@ use alloc::string::String;
 mod jis0208;
 use jis0208::JIS0208;
 
-/// 検出・デコードの対象エンコーディング（roadmap/07 §2）。
+/// 検出・デコードの対象エンコーディング（architecture/01 §2）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Encoding {
     Utf8,
@@ -30,7 +30,7 @@ pub enum Encoding {
 /// 入力バイト列と（あれば）HTTP `Content-Type` から charset を検出する。
 /// 優先順: BOM(UTF-8) → Content-Type → `<meta>` prescan(先頭 1024B) → UTF-8。
 pub fn detect(bytes: &[u8], content_type: Option<&str>) -> Encoding {
-    // 1. BOM: UTF-8 のみ確定（UTF-16 はスコープ外——roadmap/07 §5）
+    // 1. BOM: UTF-8 のみ確定（UTF-16 はスコープ外——architecture/01 §5）
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         return Encoding::Utf8;
     }
@@ -57,7 +57,7 @@ pub fn decode(bytes: &[u8], enc: Encoding) -> String {
     }
 }
 
-/// 検出＋デコードの合成入口。engine/html から呼ぶ（roadmap/07 §2）。
+/// 検出＋デコードの合成入口。engine/html から呼ぶ（architecture/01 §2）。
 pub fn decode_document(bytes: &[u8], content_type: Option<&str>) -> String {
     decode(bytes, detect(bytes, content_type))
 }
@@ -127,7 +127,7 @@ fn label_to_encoding(label: &[u8]) -> Option<Encoding> {
     }
 }
 
-/// 先頭 1024 バイトを走査し `<meta>` の charset を探す（roadmap/07 §2）。
+/// 先頭 1024 バイトを走査し `<meta>` の charset を探す（architecture/01 §2）。
 /// 区切り ASCII 記号は全て <0x40 で SJIS trail(0x40–0xFC)/EUC(0x8E/0x8F/0xA1–0xFE)
 /// と非衝突のため、生バイト走査でも多バイト 2 バイト目が区切りに化けない。
 fn prescan_meta(bytes: &[u8]) -> Option<Encoding> {
@@ -237,7 +237,7 @@ fn decode_euc_jp(bytes: &[u8]) -> String {
                 out.push('\u{FFFD}'); // trail は消費しない
             }
         } else if b == 0x8F {
-            // JIS X 0212（補助漢字）はスコープ外（roadmap/07 §5）。
+            // JIS X 0212（補助漢字）はスコープ外（architecture/01 §5）。
             // FFFD を 1 つ出し、後続の trail 域バイトを最大 2 つ読み飛ばして再同期。
             out.push('\u{FFFD}');
             let mut consumed = 0;

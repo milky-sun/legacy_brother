@@ -1,6 +1,6 @@
 //! imagedec — 画像バイト列 → RGBA8 の正規化デコード。
 //!
-//! 契約の正準（実装中の設計 doc）: docs/design/roadmap/05_images.md。
+//! 契約の正準（実装中の設計 doc）: docs/design/architecture/01_engine_pipeline.md。
 //! デコードは vetted 純 Rust（zune-jpeg/zune-png・no_std）へ委譲し、
 //! 本クレートは「magic bytes 判別＋RGBA8 への詰め替え＋寸法ガード」のみ担う。
 //!
@@ -18,7 +18,7 @@ use zune_core::options::DecoderOptions;
 use zune_core::result::DecodingResult;
 
 /// デコード寸法の上限（片辺 px）。メモリ・DoS ガード
-/// （roadmap/05 §取得とガード。4096×4096 RGBA = 64MiB が単画像の最大）
+/// （architecture/01 §取得とガード。4096×4096 RGBA = 64MiB が単画像の最大）
 pub const MAX_IMAGE_DIM: usize = 4096;
 
 /// デコード済み RGBA8 画像（width×height×4 バイト）

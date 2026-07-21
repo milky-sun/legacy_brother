@@ -27,7 +27,7 @@ pub struct Url {
 impl Url {
     /// 絶対 URL のパース。fragment は捨てる。
     pub fn parse(s: &str) -> Option<Url> {
-        let cleaned = sanitize_input(s.trim()); // タブ/改行除去（roadmap/12 §2）
+        let cleaned = sanitize_input(s.trim()); // タブ/改行除去（architecture/01 §2）
         let s = strip_fragment(&cleaned);
         let scheme_end = s.find("://")?;
         let scheme = s[..scheme_end].to_ascii_lowercase();
@@ -96,7 +96,7 @@ impl Url {
 
     /// 相対参照の解決。fragment のみの参照は None（クリック無視の契約）。
     pub fn resolve(&self, reference: &str) -> Option<Url> {
-        let r0 = sanitize_input(reference.trim()); // タブ/改行除去（roadmap/12 §2）
+        let r0 = sanitize_input(reference.trim()); // タブ/改行除去（architecture/01 §2）
         let r = strip_fragment(&r0);
         if r.is_empty() {
             return None; // fragment のみ・空
@@ -152,7 +152,7 @@ impl core::fmt::Display for Url {
 
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
 
-/// 入力から ASCII タブ/改行（U+0009/000A/000D）を除去（WHATWG URL・roadmap/12 §2）。
+/// 入力から ASCII タブ/改行（U+0009/000A/000D）を除去（WHATWG URL・architecture/01 §2）。
 /// CRLF 注入はここで生 CR/LF が消えて無害化される。含まなければ高速路で複製のみ。
 fn sanitize_input(s: &str) -> String {
     if !s.bytes().any(|b| b == b'\t' || b == b'\n' || b == b'\r') {
@@ -163,7 +163,7 @@ fn sanitize_input(s: &str) -> String {
         .collect()
 }
 
-/// 禁止バイト（C0 制御 0x00..=0x1F・空白 0x20・DEL 0x7F）を percent-encode（roadmap/12 §3.1）。
+/// 禁止バイト（C0 制御 0x00..=0x1F・空白 0x20・DEL 0x7F）を percent-encode（architecture/01 §3.1）。
 /// 非 ASCII（>=0x80）・既存 %XX・印字可能 ASCII はそのまま（UTF-8 妥当性を保つ・冪等）。
 fn encode_forbidden(s: &str) -> String {
     if s.bytes().all(|b| b > 0x20 && b != 0x7f) {
@@ -185,7 +185,7 @@ fn encode_forbidden(s: &str) -> String {
     String::from_utf8(out).expect("forbidden bytes are single ASCII; UTF-8 stays valid")
 }
 
-/// URL を確定（roadmap/12 §3.1）: host に禁止バイト（<=0x20 || ==0x7f）があれば拒否。
+/// URL を確定（architecture/01 §3.1）: host に禁止バイト（<=0x20 || ==0x7f）があれば拒否。
 /// http/https は path/query の禁止バイトを percent-encode する（file は encode 免除・§2.3＝
 /// 消費側 fetch_file が literal path を使い decode しないため）。冪等（再適用しても安全）。
 fn finish(mut u: Url) -> Option<Url> {

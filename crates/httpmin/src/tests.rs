@@ -377,7 +377,7 @@ fn unsupported_scheme_rejected() {
 
 #[test]
 fn crlf_and_controls_in_url_neutralized_by_url_layer() {
-    // request 行への注入（CWE-93）は URL 層（urlmin）で無害化される責務へ移動（roadmap/12）:
+    // request 行への注入（CWE-93）は URL 層（urlmin）で無害化される責務へ移動（architecture/01）:
     // 生 CR/LF は入力除去・制御/空白/DEL は percent-encode されて wire に乗るため、注入は
     // 成立しない（connect まで進むが request 行は安全）。wire_safe は defense-in-depth で残置。
     // CRLF 注入: 除去されて注入ヘッダが request に現れない

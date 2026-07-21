@@ -157,7 +157,7 @@ fn parse_length(value: &str, em: f32) -> Option<f32> {
 }
 
 /// 色文字列（`#rgb`/`#rrggbb`/名前）→ Color。presentational 属性
-/// `bgcolor` の解釈（layout の table）でも使う公開入口（roadmap/09）。
+/// `bgcolor` の解釈（layout の table）でも使う公開入口（architecture/01）。
 pub fn parse_color(value: &str) -> Option<Color> {
     let v = value.trim();
     if let Some(hex) = v.strip_prefix('#') {

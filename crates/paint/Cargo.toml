@@ -7,7 +7,7 @@ license.workspace = true
 [dependencies]
 layout = { path = "../layout" }
 style = { path = "../style" }
-# RgbaImage 型（rasterize が画像ストアを借りる——roadmap/05 §描画）
+# RgbaImage 型（rasterize が画像ストアを借りる——architecture/01 §描画）
 imagedec = { path = "../imagedec" }
 # no_std は hashbrown feature 必須（Plan・architecture/01 §テキストとフォント）
 # simd は armv7 移植を考え無効

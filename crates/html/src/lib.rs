@@ -32,7 +32,7 @@ pub fn parse(bytes: &[u8]) -> dom::Dom {
 }
 
 /// HTML バイト列 → DOM ツリー。charset を検出して UTF-8 へ正規化してから
-/// トークナイズする（roadmap/07 charset-decode）。`content_type` は HTTP の
+/// トークナイズする（architecture/01 charset-decode）。`content_type` は HTTP の
 /// `Content-Type` 値（あれば検出ヒント）。ネットワーク由来の HTML に使う。
 pub fn parse_document(bytes: &[u8], content_type: Option<&str>) -> dom::Dom {
     let text = charsetmin::decode_document(bytes, content_type);

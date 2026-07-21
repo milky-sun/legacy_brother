@@ -2,7 +2,7 @@
 //!
 //! **自動生成**: `tools/gen_jis0208.py` が WHATWG index-jis0208.txt から生成する。
 //! 出典: https://encoding.spec.whatwg.org/index-jis0208.txt
-//! 手編集しないこと（再生成で上書きされる）。設計は docs/design/roadmap/07_charset.md。
+//! 手編集しないこと（再生成で上書きされる）。設計は docs/design/architecture/01_engine_pipeline.md。
 //!
 //! 未割当 pointer は 0 番兵（0x0000＝NUL は割当に現れない）。Shift_JIS・EUC-JP
 //! 双方がこの 1 本を引く（NEC/IBM 拡張も pointer 空間に内包）。
