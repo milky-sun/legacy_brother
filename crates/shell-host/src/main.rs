@@ -291,20 +291,39 @@ impl EngineWorker {
         if url.is_empty() {
             return None;
         }
+        // overlay 有無は成功パスのクリアより前に捕える（roadmap/15）。
+        // overlay あり＝エラー表示中のため、reload 対象 URL は現在の履歴
+        // エントリ（overlay 越しに隠れている別ページ）ではなく overlay（失敗
+        // した別 URL）を指す。成功したら「その別 URL への navigate が成功した」
+        // のと等価なので、in-place 置換せず navigate 扱いで積む（現エントリ保全）。
+        let from_overlay = self.overlay.is_some();
         // リロード＝fresh でもキャッシュ検証を強制（寿命はこのナビゲーション
         // 単位・解除は shell 責務——roadmap/06 §7）
         self.net.set_force_revalidate(true);
         let ev = match self.load_or_internal(&url) {
             Ok(doc) => {
                 self.overlay = None;
-                // リロードは履歴位置を保って差し替え
-                if self.history.is_empty() {
+                if from_overlay {
+                    // navigate 扱い: forward を切り捨てて push（navigate() 成功
+                    // パスと同型）。エラーからの初到達なので閲覧履歴にも記録し
+                    // scroll をリセットする。
+                    self.record_history(&doc.final_url, &doc.title);
+                    if !self.history.is_empty() {
+                        self.history.truncate(self.pos + 1);
+                    }
                     self.history.push(Entry { doc });
-                    self.pos = 0;
+                    self.pos = self.history.len() - 1;
+                    self.make_rendered(width, scale, true)
                 } else {
-                    self.history[self.pos] = Entry { doc };
+                    // 通常リロードは履歴位置を保って差し替え（scroll 維持）
+                    if self.history.is_empty() {
+                        self.history.push(Entry { doc });
+                        self.pos = 0;
+                    } else {
+                        self.history[self.pos] = Entry { doc };
+                    }
+                    self.make_rendered(width, scale, false)
                 }
-                self.make_rendered(width, scale, false)
             }
             Err(msg) => {
                 let html = error_page_html(&url, &msg);
@@ -1088,6 +1107,39 @@ mod tests {
         }
         assert_eq!(w.history.len(), 2, "reload は履歴を増やさない");
         assert_eq!(w.pos, 1, "履歴位置を保つ");
+    }
+
+    /// エラー overlay からの reload 成功は in-place 置換でなく navigate 扱い
+    /// （現在の履歴エントリを別 URL で破壊しない——データ損失回帰・roadmap/15）
+    #[test]
+    fn worker_error_overlay_reload_pushes_not_replaces() {
+        let mut w = EngineWorker::new().expect("worker");
+        w.navigate("about:home", 800, 1.0); // history=[home], pos=0
+        assert_eq!(w.history.len(), 1);
+        assert_eq!(w.pos, 0);
+        // B への navigate 失敗を模す: final_url=about:bookmarks を指すエラー doc を
+        // overlay に載せる（about:bookmarks は reload で internal ページとして成功
+        // load でき、ネット不要）。navigate() Err パスと同じ形。
+        let err = w.engine.parse_html(
+            error_page_html("about:bookmarks", "通信エラー").as_bytes(),
+            "about:bookmarks",
+        );
+        w.overlay = Some(err);
+        // reload 成功 → 現エントリ(home) を壊さず push
+        let ev = w.reload(800, 1.0).expect("rendered");
+        match ev {
+            // 新規到達なので scroll リセット
+            UserEvent::Rendered { reset_scroll, .. } => assert!(reset_scroll),
+            _ => panic!("expected Rendered"),
+        }
+        assert!(w.overlay.is_none(), "成功で overlay 解消");
+        assert_eq!(w.history.len(), 2, "置換でなく push");
+        assert_eq!(w.pos, 1);
+        assert_eq!(
+            w.history[0].doc.final_url, "about:home",
+            "元ページ(A) が履歴に生存する"
+        );
+        assert_eq!(w.history[1].doc.final_url, "about:bookmarks");
     }
 
     /// rerender は doc 無しで None・doc ありで reset_scroll=false
