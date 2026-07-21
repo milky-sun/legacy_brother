@@ -141,6 +141,9 @@ const MAX_TABLE_COLS: usize = 1024;
 /// colspan/rowspan の値の上限（敵対的巨大 span ガード・roadmap/14）。
 /// rowspan はさらに残行数へクランプ（build_grid）される。
 const MAX_TABLE_SPAN: usize = 1000;
+/// `<table border>` hint の罫線色（グレー・roadmap/17）。レガシーサイトの
+/// 既定罫線に寄せた単色 1 本（outset 立体は簡略）。
+const TABLE_BORDER_GRAY: Color = Color::rgb(0x80, 0x80, 0x80);
 
 pub(crate) struct Ctx<'a> {
     pub dom: &'a Dom,
@@ -306,8 +309,23 @@ fn layout_table(
     }
     let st = ctx.styles[node.index()].clone();
     let margin = st.margin;
-    let border = st.border_width;
     let padding = st.padding;
+    // border 属性 hint（roadmap/17）: <table border=N> は CSS border 未指定時に
+    // table 外周 N px・各セル 1px の罫線をデフォルト付与（presentational hint は
+    // author CSS に負ける＝border_width 全 0 のときだけ差し込む）。ジオメトリ計算
+    // より前に実効 border を確定する（後付けだと外周罫線がセル内容へ食い込む）。
+    let hint_n = table_border_attr(ctx.dom, node);
+    let (border, table_border_color) =
+        if st.border_width == Edges::default() && hint_n > 0.0 {
+            let e = Edges { top: hint_n, right: hint_n, bottom: hint_n, left: hint_n };
+            (e, TABLE_BORDER_GRAY)
+        } else {
+            (st.border_width, st.border_color)
+        };
+    // 外周を table 枠が担うか（真＝外周セルの最外辺を落とし二重回避／偽＝外周
+    // セルが最外辺を描き欠落回避——§4）
+    let table_has_frame = border != Edges::default();
+    let collapse = st.border_collapse;
 
     // table 自身のボックス幾何（layout_block と同じ規約）。
     // width が CSS auto なら presentational hint の width 属性を見る。
@@ -336,7 +354,7 @@ fn layout_table(
         border_rect: Rect::default(),
         background: st.background.or_else(|| attr_color(ctx.dom, node, "bgcolor")),
         border_width: border,
-        border_color: st.border_color,
+        border_color: table_border_color,
     });
 
     // 行（thead/tbody/tfoot を 1 段 flatten）とセルを収集し、グリッド割り当て（rowspan/
@@ -397,8 +415,37 @@ fn layout_table(
             let cell_bw: f32 = col_w[col..end].iter().sum();
             let cx = col_x[col];
             let cst = ctx.styles[node_id.index()].clone();
-            let cb = cst.border_width;
             let cp = cst.padding;
+            // セル罫線: CSS 未指定＋border 属性 N>0 なら 1px グレーを hint（roadmap/17・
+            // N に依らず 1px＝HTML 規則）。collapse 辺間引きより前に実効 cb を確定。
+            let (mut cb, cb_color) =
+                if cst.border_width == Edges::default() && hint_n > 0.0 {
+                    (Edges { top: 1.0, right: 1.0, bottom: 1.0, left: 1.0 }, TABLE_BORDER_GRAY)
+                } else {
+                    (cst.border_width, cst.border_color)
+                };
+            // border-collapse: collapse の辺間引き（各境界はちょうど 1 辺だけ描く・§4）。
+            // 内部縦境界=左セルの右辺・内部横境界=上セルの下辺が担い、外周は
+            // table_has_frame なら table 枠・偽なら外周セルの最外辺が描く。
+            if collapse {
+                let last_row = r + rowspan - 1;
+                // 右辺: 最右列かつ frame ありは table 枠に委ね 0（それ以外は描く）
+                if col + colspan == ncols && table_has_frame {
+                    cb.right = 0.0;
+                }
+                // 下辺: 最終跨ぎ行かつ frame ありは 0
+                if last_row == nrows - 1 && table_has_frame {
+                    cb.bottom = 0.0;
+                }
+                // 左辺: 最左列かつ frame 無しのときだけ描く（内部・frame 外周は 0）
+                if !(col == 0 && !table_has_frame) {
+                    cb.left = 0.0;
+                }
+                // 上辺: 最上行かつ frame 無しのときだけ描く
+                if !(r == 0 && !table_has_frame) {
+                    cb.top = 0.0;
+                }
+            }
             let cell_content_w =
                 (cell_bw - cb.left - cb.right - cp.left - cp.right).max(0.0);
             let ccontent_x = cx + cb.left + cp.left;
@@ -415,7 +462,7 @@ fn layout_table(
                 border_rect: Rect { x: cx, y: cur_y, w: cell_bw, h: 0.0 },
                 background: cell_bg,
                 border_width: cb,
-                border_color: cst.border_color,
+                border_color: cb_color,
             });
             let after = layout_children(
                 ctx, tree, node_id, ccontent_x, ccontent_y, cell_content_w,
@@ -497,6 +544,25 @@ fn attr_len(dom: &Dom, node: NodeId, name: &str, basis: f32) -> Option<f32> {
         return Some(v.max(0.0));
     }
     None
+}
+
+/// `<table border>` の罫線幅を解決（roadmap/17）。属性なし/`0`/不正 → 0、
+/// 値なし `<table border>` → 1（HTML 規則で present＝1px 相当）、`N`/`Npx` → N。
+fn table_border_attr(dom: &Dom, node: NodeId) -> f32 {
+    if let NodeKind::Element(el) = &dom.node(node).kind {
+        if let Some(raw) = el.attr("border") {
+            let t = raw.trim();
+            if t.is_empty() {
+                return 1.0; // 値なし属性 <table border>
+            }
+            let num = t.strip_suffix("px").unwrap_or(t).trim();
+            if let Ok(v) = num.parse::<f32>() {
+                return v.max(0.0); // border=0 は 0（罫線なし）
+            }
+            // 非数（不正値）は罫線なし（HTML: 整数解釈失敗で無視）
+        }
+    }
+    0.0
 }
 
 /// 要素の色属性（`bgcolor` 等）→ Color。presentational hint 用。
@@ -755,6 +821,33 @@ mod tests {
             .collect()
     }
 
+    /// td/th セルの border_width（4 辺）を文書順で返す（roadmap/17）
+    fn cell_borders(dom: &Dom, t: &LayoutTree) -> Vec<Edges> {
+        let m = name_map(dom);
+        t.blocks
+            .iter()
+            .filter(|b| {
+                matches!(m.get(&b.node).map(|s| s.as_str()), Some("td") | Some("th"))
+            })
+            .map(|b| b.border_width)
+            .collect()
+    }
+
+    /// table 要素の BlockBox（border_rect, border_width）を返す（roadmap/17）
+    fn table_box(dom: &Dom, t: &LayoutTree) -> (Rect, Edges) {
+        let m = name_map(dom);
+        let b = t
+            .blocks
+            .iter()
+            .find(|b| m.get(&b.node).map(|s| s.as_str()) == Some("table"))
+            .expect("table block");
+        (b.border_rect, b.border_width)
+    }
+
+    // border 属性 hint 検証用: CSS で border を一切指定しない（未指定＝hint 適用）
+    const TB_NOCSS: &str =
+        "body{margin:0;font-size:10px} table,tr,td,th{margin:0;padding:0}";
+
     #[test]
     fn table_2x2_grid_positions() {
         let (_, t) = lay(
@@ -793,6 +886,157 @@ mod tests {
         // 同一行のセルは同じ高さ（行高で揃う）
         assert!(close(rects[0].h, rects[1].h));
         assert!(close(rects[2].h, rects[3].h));
+    }
+
+    // ---- roadmap/17 テーブル罫線（border 属性 hint＋border-collapse） ----
+
+    /// <table border=1> は CSS 未指定時に各セルへ 1px・table 外周へ N px を付与
+    #[test]
+    fn table_border_attr_adds_cell_borders() {
+        let (d, t) = lay(
+            "<body><table border=2><tr><td>a</td><td>b</td></tr></table></body>",
+            TB_NOCSS,
+            100.0,
+        );
+        let cb = cell_borders(&d, &t);
+        assert_eq!(cb.len(), 2);
+        for e in &cb {
+            // separate（デフォルト）＝各セル 4 辺とも 1px
+            assert_eq!(*e, Edges { top: 1.0, right: 1.0, bottom: 1.0, left: 1.0 });
+        }
+        // table 外周は N(=2) px
+        let (_, tbw) = table_box(&d, &t);
+        assert_eq!(tbw, Edges { top: 2.0, right: 2.0, bottom: 2.0, left: 2.0 });
+    }
+
+    /// CSS の border 指定は hint に勝つ（border 属性があっても CSS 値を保つ）
+    #[test]
+    fn css_border_beats_attr_hint() {
+        let (d, t) = lay(
+            "<body><table border=1><tr><td>a</td></tr></table></body>",
+            "body{margin:0;font-size:10px} table,tr{margin:0;padding:0} \
+             td{margin:0;padding:0;border:3px}",
+            100.0,
+        );
+        let cb = cell_borders(&d, &t);
+        assert_eq!(cb[0], Edges { top: 3.0, right: 3.0, bottom: 3.0, left: 3.0 });
+    }
+
+    /// collapse＋table 枠あり: 内部セルは top/left が 0・右下のみ／外周セルの最外辺は 0
+    #[test]
+    fn border_collapse_thins_internal_edges() {
+        let (d, t) = lay(
+            "<body><table border=1><tr><td>a</td><td>b</td></tr>\
+             <tr><td>c</td><td>d</td></tr></table></body>",
+            "body{margin:0;font-size:10px} table,tr,td,th{margin:0;padding:0} \
+             table{border-collapse:collapse}",
+            100.0,
+        );
+        let cb = cell_borders(&d, &t);
+        // [0]=r0c0: 内部の右・下のみ / top・left は 0（frame が外周担当）
+        assert_eq!(cb[0], Edges { top: 0.0, right: 1.0, bottom: 1.0, left: 0.0 });
+        // [3]=r1c1: 右下は最外辺で frame 担当ゆえ 0・top/left も 0 → 全 0
+        assert_eq!(cb[3], Edges { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0 });
+    }
+
+    /// collapse＋table 枠なし（CSS td 罫線のみ）: 外周セルの最外辺が残り枠が消えない（Major-1 回帰）
+    #[test]
+    fn css_collapse_no_table_border_keeps_outer_frame() {
+        let (d, t) = lay(
+            "<body><table><tr><td>a</td><td>b</td></tr>\
+             <tr><td>c</td><td>d</td></tr></table></body>",
+            "body{margin:0;font-size:10px} table,tr{margin:0;padding:0} \
+             td{margin:0;padding:0;border:1px} table{border-collapse:collapse}",
+            100.0,
+        );
+        let cb = cell_borders(&d, &t);
+        // [0]=r0c0（左上角）: 外周の左・上をセルが担い、内部の右・下も 1 → 全 1
+        assert_eq!(cb[0], Edges { top: 1.0, right: 1.0, bottom: 1.0, left: 1.0 });
+        // [3]=r1c1（右下角）: 外周の右・下をセルが担う（frame なしゆえ残す）・top/left は 0
+        assert_eq!(cb[3], Edges { top: 0.0, right: 1.0, bottom: 1.0, left: 0.0 });
+    }
+
+    /// <table border=N> の外周罫線はセルの外側に出る（内容へ食い込まない・Major-2 回帰）
+    #[test]
+    fn table_border_hint_sits_outside_cells() {
+        let (d, t) = lay(
+            "<body><table border=3><tr><td>a</td><td>b</td></tr></table></body>",
+            TB_NOCSS,
+            100.0,
+        );
+        let (trect, tbw) = table_box(&d, &t);
+        assert_eq!(tbw.left, 3.0);
+        let cells = cell_rects(&d, &t);
+        // 最左列セルの x が table border_rect.x より N(=3) px 外側（インセット済）
+        assert!(
+            close(cells[0].x - trect.x, 3.0),
+            "cell.x={} table.x={}",
+            cells[0].x,
+            trect.x
+        );
+    }
+
+    /// 値なし <table border> は 1px 相当（cell 1px・table 1px・roadmap/17 Minor-1）
+    #[test]
+    fn table_border_valueless_is_one() {
+        let (d, t) = lay(
+            "<body><table border><tr><td>a</td></tr></table></body>",
+            TB_NOCSS,
+            100.0,
+        );
+        assert_eq!(
+            cell_borders(&d, &t)[0],
+            Edges { top: 1.0, right: 1.0, bottom: 1.0, left: 1.0 }
+        );
+        let (_, tbw) = table_box(&d, &t);
+        assert_eq!(tbw, Edges { top: 1.0, right: 1.0, bottom: 1.0, left: 1.0 });
+    }
+
+    /// collapse＋frame＋colspan: 最右まで届く colspan セルの右辺は 0（内部下辺は残る）
+    #[test]
+    fn collapse_colspan_rightmost_edge() {
+        let (d, t) = lay(
+            "<body><table border=1><tr><td colspan=2>wide</td></tr>\
+             <tr><td>a</td><td>b</td></tr></table></body>",
+            "body{margin:0;font-size:10px} table,tr,td,th{margin:0;padding:0} \
+             table{border-collapse:collapse}",
+            100.0,
+        );
+        let cb = cell_borders(&d, &t);
+        // [0]=wide(r0,c0,colspan2): 最右(col+colspan==ncols)かつframe→右0・内部横境界の下1・top/left0
+        assert_eq!(cb[0], Edges { top: 0.0, right: 0.0, bottom: 1.0, left: 0.0 });
+    }
+
+    /// collapse＋frame＋rowspan: 最終跨ぎ行まで届く rowspan セルの下辺は 0・途中行の内部横境界は残る
+    #[test]
+    fn collapse_rowspan_bottom_edge() {
+        let (d, t) = lay(
+            "<body><table border=1><tr><td rowspan=2>tall</td><td>a</td></tr>\
+             <tr><td>b</td></tr></table></body>",
+            "body{margin:0;font-size:10px} table,tr,td,th{margin:0;padding:0} \
+             table{border-collapse:collapse}",
+            100.0,
+        );
+        let cb = cell_borders(&d, &t);
+        // [0]=tall(r0,c0,rowspan2): 最終跨ぎ行かつframe→下0・内部縦境界の右1
+        assert_eq!(cb[0], Edges { top: 0.0, right: 1.0, bottom: 0.0, left: 0.0 });
+        // [1]=a(r0,c1): 途中行の内部横境界（r0/r1 間）ゆえ下1・最右かつframe→右0
+        assert_eq!(cb[1], Edges { top: 0.0, right: 0.0, bottom: 1.0, left: 0.0 });
+    }
+
+    /// separate（デフォルト）は間引かず 4 辺とも残る
+    #[test]
+    fn separate_keeps_all_edges() {
+        let (d, t) = lay(
+            "<body><table border=1><tr><td>a</td><td>b</td></tr>\
+             <tr><td>c</td><td>d</td></tr></table></body>",
+            TB_NOCSS,
+            100.0,
+        );
+        let cb = cell_borders(&d, &t);
+        for e in &cb {
+            assert_eq!(*e, Edges { top: 1.0, right: 1.0, bottom: 1.0, left: 1.0 });
+        }
     }
 
     #[test]

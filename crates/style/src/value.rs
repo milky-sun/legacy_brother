@@ -98,6 +98,10 @@ pub fn apply_declaration(name: &str, value: &str, style: &mut ComputedStyle) {
                 }
             }
         }
+        "border-collapse" => {
+            // collapse のみ true・それ以外（separate/初期値）は false（roadmap/17）
+            style.border_collapse = value.trim() == "collapse";
+        }
         "border-width" => apply_box_shorthand(value, em, &mut style.border_width),
         "border-color" => {
             if let Some(c) = parse_color(value) {

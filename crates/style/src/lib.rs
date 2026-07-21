@@ -59,6 +59,9 @@ pub struct ComputedStyle {
     pub border_width: Edges,
     pub border_color: Color,
     pub width: Width,
+    /// border-collapse: collapse（table 要素に指定・非継承の簡易実装。
+    /// layout_table が table ノードの値のみ見る——roadmap/17）
+    pub border_collapse: bool,
 }
 
 pub const DEFAULT_FONT_SIZE: f32 = 16.0;
@@ -78,6 +81,7 @@ impl ComputedStyle {
             border_width: Edges::default(),
             border_color: Color::BLACK,
             width: Width::Auto,
+            border_collapse: false,
         }
     }
 
@@ -261,6 +265,27 @@ mod tests {
         assert_eq!(style_of(&d, &s, "a").display, Display::Inline);
         assert_eq!(style_of(&d, &s, "head").display, Display::None);
         assert_eq!(style_of(&d, &s, "body").margin.left, 8.0);
+    }
+
+    #[test]
+    fn border_collapse_parsed() {
+        // collapse → true・separate/未指定 → false（roadmap/17）
+        let (d, s) = styled(
+            "<table><tr><td>x</td></tr></table>",
+            "table { border-collapse: collapse }",
+        );
+        assert!(style_of(&d, &s, "table").border_collapse);
+        assert!(!style_of(&d, &s, "td").border_collapse, "非継承（td は false）");
+
+        let (d2, s2) = styled(
+            "<table><tr><td>x</td></tr></table>",
+            "table { border-collapse: separate }",
+        );
+        assert!(!style_of(&d2, &s2, "table").border_collapse);
+
+        // 未指定はデフォルト false
+        let (d3, s3) = styled("<table><tr><td>x</td></tr></table>", "");
+        assert!(!style_of(&d3, &s3, "table").border_collapse);
     }
 
     #[test]
