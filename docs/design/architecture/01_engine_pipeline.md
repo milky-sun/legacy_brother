@@ -28,22 +28,23 @@ flowchart LR
 - `<script>` は中身を読み飛ばして**実行しない**（JS エンジンはスコープ外）。`<style>` の中身は CSS 入力として回収する。
 - **寛容なエラー回復が既定**: 未閉じタグ・不正な入れ子でも panic せず、それらしいツリーを返す（壊れた入力で落ちるブラウザにしない。WHATWG の完全なエラー回復アルゴリズムの再現までは求めない）。
 
-## 3. CSS とスタイル解決 [2026-7-16-render-pipeline][2026-7-21-inline-style]
+## 3. CSS とスタイル解決 [2026-7-16-render-pipeline][2026-7-21-inline-style][2026-7-21-table-borders]
 
 - セレクタ: 型・クラス・ID・子孫結合子。詳細度による優先順位付け。
-- プロパティ（対応セット）: `display`（block/inline/none）・`color`・`background-color`・`font-size`・`margin`/`padding`/`border`（幅と色）・`width`。
+- プロパティ（対応セット）: `display`（block/inline/none）・`color`・`background-color`・`font-size`・`margin`/`padding`/`border`（幅と色）・`width`・`border-collapse`（collapse/separate・table の罫線モデル＝§4）。
 - **`style` 属性（インラインスタイル）を author 由来の最優先スタイルとして適用**する: `compute_element` が `el.attr("style")` を宣言ブロックとしてパースし（`css::parse_declarations`）、カスケードに **origin=2**（UA=0・author セレクタ=1 の上位）で注入する。同一 origin 内はソース左→右順を key で保証（ショートハンド→ロングハンド合成の後勝ちが崩れない）。`!important` は非対応（優先度の別軸・[`backlog`](../roadmap/04_backlog.md)）。
 - **外部 CSS を取得する**: `<link rel="stylesheet" href="…">` を文書の基底 URL で解決し Net で取得する（モダンサイトは外部 CSS が主流のため MVP 必須）。取得失敗・非 CSS 応答はそのシートを無視して継続する。
 - **UA 既定スタイルシートを内蔵**。内容: `body` margin 8px / `h1`〜`h6` の font-size 段階（2.0/1.5/1.17/1.0/0.83/0.67 em 相当）・太字・上下マージン / `p`・`ul` の上下マージン / `li` の字下げ / `a` は色 #0000EE（`text-decoration` 未対応のため下線なし・色のみ）。
 - カスケード順: UA 既定 → 文書順（`<link>`・`<style>` の出現順）。継承プロパティ（`color`・`font-size`）は親から伝播。
 
-## 4. レイアウト [2026-7-16-render-pipeline][2026-7-16-cjk-text][2026-7-21-table-layout][2026-7-21-kinsoku][2026-7-21-images]
+## 4. レイアウト [2026-7-16-render-pipeline][2026-7-16-cjk-text][2026-7-21-table-layout][2026-7-21-kinsoku][2026-7-21-images][2026-7-21-table-borders]
 
 - **ブロック整形**: 縦積み・ボックスモデル（margin/border/padding/content）。`width` 指定と auto。
 - **インライン整形**: テキストと inline 要素を行ボックスに詰め、行送りする。
 - **折り返しは Latin/CJK 混在対応**: Latin は単語単位（空白区切り）、CJK は文字単位で折れる。判定はコードポイント範囲（CJK 統合漢字・かな・全角記号）で行う。
 - **禁則処理（日本語組版・JIS X 4051 主要サブセット）**: 行頭禁則（句読点 `。、`・閉じ括弧・小書き仮名・長音等）は**ぶら下げ**（overflow 許容で改行しない）、行末禁則（開き括弧 `（「『` 等）は末尾の連続禁則文字を**次行へ追い出す**。禁則文字は全て CJK 範囲ゆえ ASCII 記号は非該当（Latin 折り返し不変）。分離禁則・追い込みは非対応（[`backlog`](../roadmap/04_backlog.md)）。
-- **テーブルレイアウト**: `<table>`/`<tr>`/`<td>`/`<th>` を格子配置する（`<thead>`/`<tbody>`/`<tfoot>` は行グループとして flatten）。**列幅は fixed 風**（明示幅〔CSS `width`〔inline 含む〕・HTML `width` 属性〕を尊重し、残り幅を未指定列へ均等配分）。セル内容は列幅で折り返し、各セルはブロック整形コンテキスト＋border/padding。行高＝行内セルの最大高で揃える。`colspan` 対応。`rowspan`・`border-collapse`・`<caption>`/`<colgroup>`・`table-layout:auto` は非対応（[`backlog`](../roadmap/04_backlog.md)）。
+- **テーブルレイアウト**: `<table>`/`<tr>`/`<td>`/`<th>` を格子配置する（`<thead>`/`<tbody>`/`<tfoot>` は行グループとして flatten）。**列幅は fixed 風**（明示幅〔CSS `width`〔inline 含む〕・HTML `width` 属性〕を尊重し、残り幅を未指定列へ均等配分）。セル内容は列幅で折り返し、各セルはブロック整形コンテキスト＋border/padding。行高＝行内セルの最大高で揃える。`colspan` 対応。`rowspan`・`<caption>`/`<colgroup>`・`table-layout:auto` は非対応（[`backlog`](../roadmap/04_backlog.md)）。
+- **テーブル罫線**: `<table border=N>`（値なしは `1`・`0`/不正は無効）を presentational hint とし、CSS 由来 border が未指定のときだけ table 外周に `N` px・各セルに `1` px のグレー罫線を付与する（author CSS が優先）。`border-collapse`（既定 `separate`・table への指定のみ有効＝非継承の簡易実装）が `collapse` のとき、セル境界の二重罫線を **1 本化**する——各境界はちょうど 1 辺が描き（内部縦＝左セルの右辺・内部横＝上セルの下辺）、外周は table 枠があれば table が、無ければ外周セルの最外辺が担う（欠落も二重も生じない）。`separate` は各セルが 4 辺を描く（＝CSS 準拠）。辺の間引きは描画前に `border_width` を辺単位で 0 化して行い、描画（paint）は無改変。
 - **空白の正規化**: テキストの連続する空白・改行・タブは 1 個の空白へ collapse し、行頭・行末の空白は落とす（HTML ソースの整形改行を画面に出さない）。`<br>` は強制改行。
 - **`<img>`（置換インライン要素）**: `load` 段で取得・デコードした画像（§8 の Document 画像ストア）を、表示寸法（`width`/`height` 属性→intrinsic・コンテナ幅で等比クランプ）で行に流す。取得失敗・非対応形式・`alt` のみの `<img>` は `alt` テキスト or 0×0 として寛容に扱う（§6 で Image 命令として blit）。
 - **テキスト計測**: 折り返し・行送りに必要なグリフ advance・メトリクスは、paint と共有する計測インタフェース（fontdue のラッパ）から得る。行の高さの既定は `font-size × 1.2`、ベースラインは fontdue のフォントメトリクスに従う。

@@ -7,7 +7,7 @@
 | ビューポート単位描画 | 全ページ RGBA から脱却し、スクロール時に必要域だけ再描画 | architecture/01 §描画 |
 | CSS 拡張 | セレクタ・プロパティの追加（`position`・flex の一部等） | architecture/01 §CSS |
 | CSS `!important` | origin/詳細度と直交する優先度軸（inline-style 昇格時に逸脱明示・[`GLOSSARY inline-style`](GLOSSARY.md)） | architecture/01 §CSS |
-| テーブル拡張 | ~~`rowspan`~~（[`14`](14_table_rowspan.md) へ起票・実装/ホスト検証済）・`border-collapse`・`<caption>`/`<colgroup>`/`<col>`・`table-layout:auto`（table-layout 昇格の scope 外） | architecture/01 §レイアウト |
+| テーブル拡張 | ~~`rowspan`~~（[`14`](14_table_rowspan.md)）・~~`border-collapse`~~（[`17`](17_table_borders.md) で border 属性 hint と共に実装/昇格済＝architecture/01 §4）・`<caption>`/`<colgroup>`/`<col>`・`table-layout:auto`（table-layout 昇格の scope 外） | architecture/01 §レイアウト |
 | 禁則の分離禁則・追い込み | `…`/`‥` の分割禁止・数字桁区切り、追い込み（前行末を繰り下げ）（kinsoku 昇格の scope 外） | architecture/01 §レイアウト |
 | charset 拡張 | 宣言なしレガシーの統計自動判定・~~UTF-16~~（BOM 付きは実装/昇格済＝architecture/01 §2・BOM 無しは残）・ISO-2022-JP・中韓レガシー（Big5/GBK/EUC-KR）（charset-decode 昇格の scope 外） | architecture/01 §HTML パース契約 |
 | ページ内リンク拡張 | Android の実アンカースクロール UI（`setScrollY`＋JNI）・cross-page `path#foo` の遷移後スクロール・空 `<a name>`/インライン id の解決（in-page-anchor 昇格の scope 外・要 layout の run→要素 index） | architecture/01 §URL 解決・roadmap/02 |
