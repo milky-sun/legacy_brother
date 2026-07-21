@@ -22,7 +22,9 @@
 
 ## 2. 次の一手（おすすめ順）
 
-0. **backlog 続き（おすすめ順・ホスト検証可）**: エラー overlay からの reload の履歴破壊修正（shell-host ナビ状態の実バグ・bounded）→ HostStorage の atomic 書き込み → テーブル拡張（border-collapse 等）→ 禁則の分離禁則/追い込み → ビューポート単位描画（[`roadmap/04`](../design/roadmap/04_backlog.md)）。
+- ~~**エラー overlay からの reload の履歴破壊修正**~~ → **2026-07-21 完遂**（commit `ed4788c` 実装＋`0191be3` 昇格）。reload 成功時に overlay 有無を（クリア前に）捕え、overlay あり＝navigate 扱い（push・現エントリ保全）／なし＝従来 in-place。engine 無改変・shell-host 完結。設計→独立設計レビュー APPROVE（Minor2 回収）→実装→独立コードレビュー APPROVE（指摘0）。回帰テスト 1 件（旧コードで落ち新コードで通る）。契約は [`architecture/01 §engine API`](../design/architecture/01_engine_pipeline.md) §エラーの契約へ昇格・closure=nav-shell。
+
+0. **backlog 続き（おすすめ順・ホスト検証可）**: HostStorage の atomic 書き込み（temp 書き＋rename・[`backlog`](../design/roadmap/04_backlog.md)）→ テーブル拡張（border-collapse 等）→ 禁則の分離禁則/追い込み → ビューポート単位描画（[`roadmap/04`](../design/roadmap/04_backlog.md)）。
 1. **実機タスク（device 提供後にまとめて）**: ①API19（Android 4.4）実機スモーク〔未検証・レビュー Minor-5〕 ②tap play/pause の device 検証 ③unmute の device 検証（音・フォーカス）④#anchor の Android 実スクロール UI 実装（`setScrollY`＋onLink 分岐＋anchor Y の JNI getter）。すべて実機必須。[[android-build-toolchain]] §実機テストの型。
 2. ~~**architecture 昇格 ratify**~~ → **2026-07-21 実施済**: 05 images・07 charset・08 inline-style・09 table・11 kinsoku・12 url-hygiene・13 anchor(engine 部) を [`architecture/01`](../design/architecture/01_engine_pipeline.md)・[`00`](../design/architecture/00_overview.md) へ吸収し roadmap を撤去、GLOSSARY 台帳・backlog 更新（独立レビュー予定）。**残昇格**＝02/03/06/10（device/視覚残ゆえ据え置き）。
 3. **backlog の残ホスト検証可テーマ**: 禁則の分離禁則/追い込み・ビューポート単位描画・CSS 拡張・テーブル拡張（rowspan 等）・charset 拡張（自動判定/UTF-16）等（[`roadmap/04`](../design/roadmap/04_backlog.md)）。
