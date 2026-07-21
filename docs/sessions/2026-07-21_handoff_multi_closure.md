@@ -28,7 +28,9 @@
 
 - ~~**HostStorage の temp 残骸 GC**~~ → **2026-07-21 完遂**（commit `e299408` 実装＋昇格）。初期化時に `.<key>.tmp.` 残骸を sweep（構文判定・best-effort・冪等）。architecture/02 §3 へ 1 文昇格・closure=hal-boundary。trivial ゆえ実装後に設計＋コード 1 回レビュー→APPROVE（Minor2 回収）。
 
-0. **backlog 続き（おすすめ順・ホスト検証可）**: 禁則の分離禁則/追い込み → テーブル拡張（`<caption>`/`<colgroup>`/`<col>` 等）→ ビューポート単位描画（[`roadmap/04`](../design/roadmap/04_backlog.md)）。rowspan（roadmap/14）は実装済だが architecture 未昇格＝昇格候補。
+- ~~**rowspan の architecture 昇格**~~ → **2026-07-21 完遂**（commit `d310c98`）。実装/検証済（roadmap/14・16630d8）だが §4 が「rowspan 非対応」と誤記のままだった skew を解消し architecture/01 §4 へ昇格（closure=table-rowspan・GLOSSARY 追加・roadmap/14 撤去）。撤去済み 14/17 への backlog dangling link も修正。
+
+0. **backlog 続き（おすすめ順・ホスト検証可）**: 禁則の分離禁則/追い込み → テーブル拡張（`<caption>`/`<colgroup>`/`<col>` 等）→ ビューポート単位描画（[`roadmap/04`](../design/roadmap/04_backlog.md)）。
 1. **実機タスク（device 提供後にまとめて）**: ①API19（Android 4.4）実機スモーク〔未検証・レビュー Minor-5〕 ②tap play/pause の device 検証 ③unmute の device 検証（音・フォーカス）④#anchor の Android 実スクロール UI 実装（`setScrollY`＋onLink 分岐＋anchor Y の JNI getter）。すべて実機必須。[[android-build-toolchain]] §実機テストの型。
 2. ~~**architecture 昇格 ratify**~~ → **2026-07-21 実施済**: 05 images・07 charset・08 inline-style・09 table・11 kinsoku・12 url-hygiene・13 anchor(engine 部) を [`architecture/01`](../design/architecture/01_engine_pipeline.md)・[`00`](../design/architecture/00_overview.md) へ吸収し roadmap を撤去、GLOSSARY 台帳・backlog 更新（独立レビュー予定）。**残昇格**＝02/03/06/10（device/視覚残ゆえ据え置き）。
 3. **backlog の残ホスト検証可テーマ**: 禁則の分離禁則/追い込み・ビューポート単位描画・CSS 拡張・テーブル拡張（rowspan 等）・charset 拡張（自動判定/UTF-16）等（[`roadmap/04`](../design/roadmap/04_backlog.md)）。
