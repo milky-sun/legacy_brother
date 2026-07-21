@@ -138,6 +138,9 @@ const MAX_DEPTH: usize = 256;
 /// table の列数上限（敵対的 colspan 合計でのメモリ増幅を防ぐ。実レイアウト
 /// table で 1024 列超は非現実的——architecture/01 §4）
 const MAX_TABLE_COLS: usize = 1024;
+/// colspan/rowspan の値の上限（敵対的巨大 span ガード・roadmap/14）。
+/// rowspan はさらに残行数へクランプ（build_grid）される。
+const MAX_TABLE_SPAN: usize = 1000;
 
 pub(crate) struct Ctx<'a> {
     pub dom: &'a Dom,
@@ -336,21 +339,13 @@ fn layout_table(
         border_color: st.border_color,
     });
 
-    // 行（thead/tbody/tfoot を 1 段 flatten）とセルを収集
+    // 行（thead/tbody/tfoot を 1 段 flatten）とセルを収集し、グリッド割り当て（rowspan/
+    // colspan の占有追跡）を 1 度計算して列幅・配置で共有する（roadmap/14 §2.2）。
     let rows = collect_rows(ctx.dom, node);
-    let mut row_cells: Vec<Vec<(NodeId, usize)>> = Vec::new();
-    let mut ncols = 0usize;
-    for &r in &rows {
-        let cells = collect_cells(ctx.dom, r);
-        // saturating で 32bit usize でも合計オーバーフローしない・毎回 cap で
-        // ncols が MAX_TABLE_COLS を超えて増幅しない（M1: 敵対的 colspan 対策）
-        let cols = cells
-            .iter()
-            .map(|(_, cs)| *cs)
-            .fold(0usize, |a, b| a.saturating_add(b));
-        ncols = ncols.max(cols).min(MAX_TABLE_COLS);
-        row_cells.push(cells);
-    }
+    let nrows = rows.len();
+    let row_cells: Vec<Vec<(NodeId, usize, usize)>> =
+        rows.iter().map(|&r| collect_cells(ctx.dom, r)).collect();
+    let (placed, ncols) = build_grid(&row_cells);
 
     if ncols == 0 {
         // セル無し: table 箱だけ確定
@@ -363,7 +358,7 @@ fn layout_table(
         return border_y + bh + margin.bottom;
     }
 
-    let col_w = compute_col_widths(ctx, &row_cells, ncols, content_width);
+    let col_w = compute_col_widths(ctx, &placed, ncols, content_width);
     // 列 x の開始位置（content_x からの累積）
     let mut col_x: Vec<f32> = Vec::with_capacity(ncols + 1);
     let mut acc = content_x;
@@ -373,61 +368,85 @@ fn layout_table(
         col_x.push(acc);
     }
 
-    let mut cur_y = content_y;
-    for (ri, cells) in row_cells.iter().enumerate() {
-        let row_node = rows[ri];
-        let row_y = cur_y;
-        let mut cc = 0usize;
-        let mut cell_boxes: Vec<usize> = Vec::new();
-        let mut row_h = 0.0f32;
-        for &(cell, span) in cells {
-            if cc >= ncols {
-                break;
-            }
-            let span = span.max(1);
-            let end = (cc + span).min(ncols);
-            let cell_bw: f32 = col_w[cc..end].iter().sum();
-            let cx = col_x[cc];
-            let cst = ctx.styles[cell.index()].clone();
+    // 配置: 行高を上から確定しつつ、各セル内容を最終 y に 1 度だけ置く（row_top は
+    // 単調確定＝roadmap/14 §2.5）。box 高（rowspan は跨ぐ行高の和）は全行確定後に一括設定。
+    struct Pend {
+        bi: usize,      // セル BlockBox の index
+        row: usize,     // 開始行
+        rowspan: usize, // 実効 rowspan（build_grid で残行数へクランプ済）
+        cell_bh: f32,   // セル内容基準の必要高（growth 判定用）
+    }
+    let mut row_h: Vec<f32> = Vec::new();
+    row_h.resize(nrows, 0.0);
+    let mut pend: Vec<Pend> = Vec::with_capacity(placed.len());
+    // rowspan セルを「最終跨ぎ行」でバケツ化（growth を行あたり O(そこで終わる rowspan 数)
+    // に抑える＝低速機での大表の二次コスト回避・レビュー Minor）。
+    let mut ends_at: Vec<Vec<usize>> = Vec::new();
+    ends_at.resize_with(nrows, Vec::new);
+    let mut cur_y = content_y; // = row_top[現在行]（確定済み行の和）
+    let mut pi = 0usize; // placed のカーソル（row 昇順）
+    for r in 0..nrows {
+        let row_node = rows[r];
+        while pi < placed.len() && placed[pi].row == r {
+            let node_id = placed[pi].node;
+            let col = placed[pi].col;
+            let colspan = placed[pi].colspan;
+            let rowspan = placed[pi].rowspan;
+            pi += 1;
+            let end = (col + colspan).min(ncols);
+            let cell_bw: f32 = col_w[col..end].iter().sum();
+            let cx = col_x[col];
+            let cst = ctx.styles[node_id.index()].clone();
             let cb = cst.border_width;
             let cp = cst.padding;
             let cell_content_w =
                 (cell_bw - cb.left - cb.right - cp.left - cp.right).max(0.0);
             let ccontent_x = cx + cb.left + cp.left;
-            let ccontent_y = row_y + cb.top + cp.top;
-            // セル BlockBox を予約（背景・ボーダー）。背景は CSS→ セルの
-            // bgcolor→ 行の bgcolor の順（presentational hint・architecture/01）。
+            let ccontent_y = cur_y + cb.top + cp.top; // start 行の top（確定済）
+            // 背景は CSS→ セルの bgcolor→ 行の bgcolor の順（presentational hint）。
             let cell_bg = cst
                 .background
-                .or_else(|| attr_color(ctx.dom, cell, "bgcolor"))
+                .or_else(|| attr_color(ctx.dom, node_id, "bgcolor"))
                 .or_else(|| attr_color(ctx.dom, row_node, "bgcolor"));
             let bi = tree.blocks.len();
+            // y は start 行の top（cur_y）。高さは全行確定後に設定（h=0 で予約）。
             tree.blocks.push(BlockBox {
-                node: cell.index(),
-                border_rect: Rect::default(),
+                node: node_id.index(),
+                border_rect: Rect { x: cx, y: cur_y, w: cell_bw, h: 0.0 },
                 background: cell_bg,
                 border_width: cb,
                 border_color: cst.border_color,
             });
             let after = layout_children(
-                ctx, tree, cell, ccontent_x, ccontent_y, cell_content_w,
+                ctx, tree, node_id, ccontent_x, ccontent_y, cell_content_w,
                 depth + 1,
             );
             let cell_content_h = (after - ccontent_y).max(0.0);
             let cell_bh =
                 cb.top + cp.top + cell_content_h + cp.bottom + cb.bottom;
-            tree.blocks[bi].border_rect = Rect {
-                x: cx, y: row_y, w: cell_bw, h: cell_bh,
-            };
-            cell_boxes.push(bi);
-            row_h = row_h.max(cell_bh);
-            cc = end;
+            // rowspan==1 のみ当行高に寄与。rowspan>1 は最終跨ぎ行の growth で吸収。
+            if rowspan == 1 {
+                row_h[r] = row_h[r].max(cell_bh);
+            } else {
+                // 最終跨ぎ行（= r + rowspan - 1・クランプ済で <= nrows-1）で growth 対象に登録
+                ends_at[r + rowspan - 1].push(pend.len());
+            }
+            pend.push(Pend { bi, row: r, rowspan, cell_bh });
         }
-        // 行高で各セルを伸長（背景・ボーダーが行高で揃う。内容は上寄せ）
-        for &bi in &cell_boxes {
-            tree.blocks[bi].border_rect.h = row_h;
+        // 行 r で終わる rowspan の不足を最終跨ぎ行（=r）へ加算（追い出し growth）。
+        for &idx in &ends_at[r] {
+            let p = &pend[idx];
+            let available: f32 = row_h[p.row..=r].iter().sum();
+            if p.cell_bh > available {
+                row_h[r] += p.cell_bh - available;
+            }
         }
-        cur_y = row_y + row_h;
+        cur_y += row_h[r]; // row_top[r+1] 確定
+    }
+    // box 高の一括設定（跨ぐ行高の和・rowspan==1 は自行高。last<=nrows-1＝クランプ保証）。
+    for p in &pend {
+        let last = p.row + p.rowspan - 1;
+        tree.blocks[p.bi].border_rect.h = row_h[p.row..=last].iter().sum();
     }
 
     let content_height = (cur_y - content_y).max(0.0);
@@ -488,58 +507,111 @@ fn attr_color(dom: &Dom, node: NodeId, name: &str) -> Option<Color> {
     None
 }
 
-/// `<tr>` の子から td/th を (NodeId, colspan) で収集
-fn collect_cells(dom: &Dom, row: NodeId) -> Vec<(NodeId, usize)> {
+/// `<tr>` の子から td/th を (NodeId, colspan, rowspan) で収集（roadmap/14）。
+/// colspan/rowspan とも 0/不正は 1・`MAX_TABLE_SPAN` で頭打ち（敵対的巨大 span ガード）。
+fn collect_cells(dom: &Dom, row: NodeId) -> Vec<(NodeId, usize, usize)> {
+    let span_attr = |el: &dom::Element, name: &str| {
+        el.attr(name)
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .filter(|&n| n >= 1)
+            .unwrap_or(1)
+            .min(MAX_TABLE_SPAN)
+    };
     let mut cells = Vec::new();
     for &c in dom.children(row) {
         if let NodeKind::Element(el) = &dom.node(c).kind {
             if el.name == "td" || el.name == "th" {
-                let span = el
-                    .attr("colspan")
-                    .and_then(|s| s.trim().parse::<usize>().ok())
-                    .filter(|&n| n >= 1)
-                    .unwrap_or(1)
-                    .min(1000); // 敵対的巨大 colspan ガード
-                cells.push((c, span));
+                cells.push((c, span_attr(el, "colspan"), span_attr(el, "rowspan")));
             }
         }
     }
     cells
 }
 
+/// グリッド割り当て後の 1 セル（roadmap/14 §2.2）。rowspan は残行数へクランプ済（eff_rs）。
+struct PlacedCell {
+    node: NodeId,
+    row: usize,
+    col: usize,
+    colspan: usize,
+    rowspan: usize,
+}
+
+/// 行×列のグリッド割り当て（rowspan/colspan の占有追跡・roadmap/14 §2.2）。
+/// `occ[c]` ＝列 c が最後に占有される行 index（-1=未占有）。上の rowspan が占有中の
+/// 列を下の行がスキップして正しい列に流れる。戻り＝(配置セル〔row 昇順・同 row 内 col 昇順〕, ncols)。
+fn build_grid(row_cells: &[Vec<(NodeId, usize, usize)>]) -> (Vec<PlacedCell>, usize) {
+    let nrows = row_cells.len();
+    let mut occ: Vec<i32> = Vec::new(); // 遅延伸長（未到達列は -1 相当）
+    let mut placed: Vec<PlacedCell> = Vec::new();
+    let mut ncols = 0usize;
+    for (r, cells) in row_cells.iter().enumerate() {
+        let ri = r as i32;
+        let mut c = 0usize;
+        for &(node, colspan, rowspan) in cells {
+            // 上の rowspan が占有中の列をスキップ（cap で無限ループ無し・境界 panic 回避）
+            while c < MAX_TABLE_COLS && c < occ.len() && occ[c] >= ri {
+                c += 1;
+            }
+            if c >= MAX_TABLE_COLS {
+                break; // 残りセルを捨てる（寛容）
+            }
+            let end = (c + colspan.max(1)).min(MAX_TABLE_COLS);
+            // 実効 rowspan＝行数を超えない（行数超過の不正 HTML でも row_h 範囲外にしない）
+            let eff_rs = rowspan.max(1).min(nrows - r);
+            placed.push(PlacedCell {
+                node,
+                row: r,
+                col: c,
+                colspan: end - c,
+                rowspan: eff_rs,
+            });
+            if eff_rs > 1 {
+                let last = ri + eff_rs as i32 - 1;
+                if end > occ.len() {
+                    occ.resize(end, -1);
+                }
+                for o in &mut occ[c..end] {
+                    *o = last;
+                }
+            }
+            ncols = ncols.max(end);
+            c = end;
+        }
+    }
+    (placed, ncols.min(MAX_TABLE_COLS))
+}
+
 /// 列幅（fixed 風）: 明示 CSS width を列へ配り、残りを未指定列に均等配分。
 /// colspan セルの明示幅は跨る列へ均等按分（未指定列のみ・first wins）。
 fn compute_col_widths(
     ctx: &Ctx,
-    row_cells: &[Vec<(NodeId, usize)>],
+    placed: &[PlacedCell],
     ncols: usize,
     content_width: f32,
 ) -> Vec<f32> {
     let mut hint: Vec<Option<f32>> = Vec::new();
     hint.resize(ncols, None);
-    for cells in row_cells {
-        let mut cc = 0usize;
-        for &(cell, span) in cells {
-            if cc >= ncols {
-                break;
-            }
-            let span = span.max(1);
-            let end = (cc + span).min(ncols);
-            let w = match ctx.styles[cell.index()].width {
-                Width::Px(w) => Some(w.max(0.0)),
-                Width::Percent(p) => Some((content_width * p / 100.0).max(0.0)),
-                // CSS auto なら width 属性（presentational hint）を見る
-                Width::Auto => attr_len(ctx.dom, cell, "width", content_width),
-            };
-            if let Some(w) = w {
-                let per = w / (end - cc) as f32;
-                for c in cc..end {
-                    if hint[c].is_none() {
-                        hint[c] = Some(per);
-                    }
+    // placed は (row 昇順・同 row 内 col 昇順)＝first wins が保たれる。占有スキップは
+    // build_grid が解決済みゆえカーソル不要（rowspan で列がずれる旧バグも消える）。
+    for pc in placed {
+        if pc.col >= ncols {
+            continue;
+        }
+        let end = (pc.col + pc.colspan).min(ncols);
+        let w = match ctx.styles[pc.node.index()].width {
+            Width::Px(w) => Some(w.max(0.0)),
+            Width::Percent(p) => Some((content_width * p / 100.0).max(0.0)),
+            // CSS auto なら width 属性（presentational hint）を見る
+            Width::Auto => attr_len(ctx.dom, pc.node, "width", content_width),
+        };
+        if let Some(w) = w {
+            let per = w / (end - pc.col).max(1) as f32;
+            for c in pc.col..end {
+                if hint[c].is_none() {
+                    hint[c] = Some(per);
                 }
             }
-            cc = end;
         }
     }
     let explicit_total: f32 = hint.iter().filter_map(|h| *h).sum();
@@ -833,6 +905,77 @@ mod tests {
         let rects = cell_rects(&d, &t);
         assert_eq!(rects.len(), 2);
         assert!(t.height.is_finite());
+    }
+
+    #[test]
+    fn table_rowspan_shifts_lower_cells_and_box_height() {
+        // A は 2 行にまたがる。下の行の C は A の下（列0）でなく列1（B の下）に来る（列ずれ防止）。
+        let (d, t) = lay(
+            "<body><table><tr><td rowspan=2>A</td><td>B</td></tr>\
+             <tr><td>C</td></tr></table></body>",
+            TCSS,
+            100.0,
+        );
+        let by = |s: &str| t.runs.iter().find(|r| r.text == s).unwrap().rect;
+        // C は B と同じ列（x≈50）。rowspan 無視だと C.x≈0 になる。
+        assert!(close(by("B").x, 50.0), "B.x={}", by("B").x);
+        assert!(close(by("C").x, 50.0), "C.x={}", by("C").x);
+        assert!(by("C").y > by("B").y + 1.0, "C は B の下の行");
+        // 箱高: A（rowspan2）＝2 行分＝B.h＋C.h。A は列0・幅 50。
+        let rects = cell_rects(&d, &t); // 配置順 = A, B, C
+        assert_eq!(rects.len(), 3);
+        assert!(
+            close(rects[0].h, rects[1].h + rects[2].h),
+            "A.h={} B.h={} C.h={}", rects[0].h, rects[1].h, rects[2].h
+        );
+        assert!(close(rects[0].x, 0.0));
+        assert!(close(rects[0].w, 50.0));
+    }
+
+    #[test]
+    fn table_rowspan_colspan_pushes_ncols() {
+        // A は 2 行×2 列。下の行の C,D は占有列(0,1)を避け col2,col3 に流れ ncols=4 に拡張。
+        let (_, t) = lay(
+            "<body><table><tr><td rowspan=2 colspan=2>A</td></tr>\
+             <tr><td>C</td><td>D</td></tr></table></body>",
+            TCSS,
+            120.0,
+        );
+        let by = |s: &str| t.runs.iter().find(|r| r.text == s).unwrap().rect;
+        // ncols=4 → 各列 30px。C=col2(x=60)・D=col3(x=90)。rowspan 無視だと C.x≈0。
+        assert!(close(by("C").x, 60.0), "C.x={}", by("C").x);
+        assert!(close(by("D").x, 90.0), "D.x={}", by("D").x);
+    }
+
+    #[test]
+    fn table_rowspan_grows_last_spanned_row() {
+        // A(rowspan2)の内容が跨ぐ2行の素の高さ和を超えると、最終跨ぎ行が伸びて箱高＝内容高。
+        let (d, t) = lay(
+            "<body><table><tr><td rowspan=2>a<br>b<br>c</td><td>x</td></tr>\
+             <tr><td>y</td></tr></table></body>",
+            TCSS,
+            100.0,
+        );
+        let rects = cell_rects(&d, &t); // 配置順 = A, X, Y
+        assert_eq!(rects.len(), 3);
+        // A の内容＝3 行＝36px。行0=12。growth で行1=24。A.h=12+24=36。
+        assert!(close(rects[0].h, 36.0), "A.h={}", rects[0].h);
+        assert!(close(rects[2].h, 24.0), "row1(Y).h={}", rects[2].h);
+    }
+
+    #[test]
+    fn table_rowspan_exceeding_rows_no_panic() {
+        // 行数超過 rowspan（1 行なのに rowspan=2・巨大 rowspan・最終行の rowspan）でも
+        // eff_rs が残行数へクランプされ panic/OOM しない（Major 回収）。
+        for html in [
+            "<body><table><tr><td rowspan=2>a</td></tr></table></body>",
+            "<body><table><tr><td rowspan=9999>a</td><td>b</td></tr></table></body>",
+            "<body><table><tr><td>a</td></tr><tr><td rowspan=5>b</td></tr></table></body>",
+        ] {
+            let (d, t) = lay(html, TCSS, 100.0);
+            assert!(t.height.is_finite(), "{html:?}");
+            assert!(!cell_rects(&d, &t).is_empty(), "{html:?}");
+        }
     }
 
     #[test]
