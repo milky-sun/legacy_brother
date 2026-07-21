@@ -1,6 +1,8 @@
 package jp.legacybrother.shell;
 
+import android.content.Context;
 import android.graphics.SurfaceTexture;
+import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.util.Log;
 import android.view.Surface;
@@ -24,8 +26,9 @@ import java.util.List;
  * <p><b>スレッド</b>: すべて UI（メイン）スレッドからのみ触る。{@link EngineThread} から
  * {@code onVideos}/{@code onScroll} 経由で駆動される。
  *
- * <p><b>target/current skew</b>（DEVELOPMENT §1.2）: current は「ミュート自動ループ再生」。
- * タップ play/pause・裸動画のリンク非透過制御は次段（target）。
+ * <p><b>再生制御</b>: 自動再生はミュートループ（§10・autoplay 規約）。裸動画のタップで
+ * play/pause トグル（§9）、手動 play した 1 本のみ音声を鳴らす（§10 unmute・音声フォーカス管理）。
+ * リンク内動画はタッチ透過で hitLink 遷移（第1 closure）。device 検証は実機提供後（実機未接続）。
  */
 final class VideoOverlayManager {
     private static final String TAG = "legacy_brother";
@@ -48,8 +51,32 @@ final class VideoOverlayManager {
      */
     private boolean userInteracted;
 
+    // ---- 音声（unmute・roadmap/03 §10）: 単一・一時的音源。UI スレッドのみで触る。 ----
+    /** システムの AudioManager（getSystemService 失敗で null＝フォーカス管理不可＝ミュート維持）。 */
+    private final AudioManager audioManager;
+    /** 音声フォーカス変化リスナ（喪失で音源を durable pause）。null 可。 */
+    private final AudioManager.OnAudioFocusChangeListener afListener;
+    /** 現在の音源（高々 1 本・タップ再生中の動画のみ）。null＝全ミュート。 */
+    private Overlay soundOverlay;
+    /** 音声フォーカス保持中か（abandon 対称管理）。 */
+    private boolean hasFocus;
+
     VideoOverlayManager(FrameLayout container) {
         this.container = container;
+        Object svc = container.getContext().getSystemService(Context.AUDIO_SERVICE);
+        this.audioManager = (svc instanceof AudioManager) ? (AudioManager) svc : null;
+        this.afListener = focusChange -> {
+            // フォーカス喪失（他アプリ再生等）: 音源を durable pause（次 reposition でも
+            // 無音再開しない＝ユーザ pause と同格）。duck も pause 扱い（§10.3）。
+            if (focusChange == AudioManager.AUDIOFOCUS_LOSS
+                    || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+                    || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+                if (soundOverlay != null) {
+                    soundOverlay.userPaused = true; // Minor-1: durable
+                    pauseIfPlaying(soundOverlay); // = clearSound + pause
+                }
+            }
+        };
     }
 
     /** 1 動画分の状態（View＋MediaPlayer＋Surface）。 */
@@ -63,6 +90,7 @@ final class VideoOverlayManager {
         boolean errored;    // onError 済（以後 start/isPlaying を呼ばない）
         boolean userPaused; // ユーザが明示 pause（sticky・自動再生から除外・§9.3）
         long userPlaySeq;   // ユーザ手動 play の優先度（大＝優先。既定 0＝未タップ・§9.3）
+        boolean muted = true; // 音量（true=0・false=1）。既定ミュート・音源のみ false（§10）
 
         Overlay(VideoInfo info, TextureView view) {
             this.info = info;
@@ -230,6 +258,7 @@ final class VideoOverlayManager {
             } else {
                 o.userPaused = false;
                 o.userPlaySeq = ++playSeqCounter; // 手動 play を最優先に
+                setSound(o); // 手動 play は音声を鳴らす（単一音源・§10）
             }
             reposition(scrollY);
             return; // 最初のヒットのみトグル
@@ -272,6 +301,7 @@ final class VideoOverlayManager {
             o.player.setOnPreparedListener(p -> {
                 o.prepared = true;
                 if (o.shouldPlay) {
+                    applyVolume(o); // muted に従って音量を適用（音源なら音が出る・§10）
                     p.start();
                 }
             });
@@ -281,12 +311,64 @@ final class VideoOverlayManager {
                 // Error 状態の player へ以後 start/isPlaying を呼ばない（ISE 回避・Minor-3/Nit-7）。
                 o.errored = true;
                 o.prepared = false;
+                // 音源がエラーしたら即フォーカス放棄（次 reposition を待たない・§10 Minor-1）。
+                if (o == soundOverlay) {
+                    clearSound();
+                }
                 return true; // ハンドル済（onCompletion を呼ばせない）
             });
             o.player.prepareAsync();
         } catch (Exception e) {
             Log.e(TAG, "openPlayer 失敗 src=" + o.info.src + ": " + e);
             releaseOverlay(o);
+        }
+    }
+
+    // ---- 音声（§10）----
+
+    /**
+     * o を唯一の音源に指定して音声フォーカスを取る（§10.2）。旧音源はミュート＋放棄。
+     * AudioManager/リスナ不在やフォーカス拒否ならミュート維持（音源にしない）。
+     */
+    private void setSound(Overlay o) {
+        clearSound(); // 旧音源をミュート＋フォーカス放棄
+        if (audioManager == null || afListener == null) {
+            return; // フォーカス管理不可＝ミュート維持（Minor-2）
+        }
+        int r = audioManager.requestAudioFocus(
+                afListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+        if (r == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            hasFocus = true;
+            o.muted = false;
+            soundOverlay = o;
+            applyVolume(o); // 再生中なら即座に音が出る（未 prepared なら onPrepared/start で適用）
+        }
+        // 拒否ならミュート維持（o.muted は true のまま・soundOverlay 変えない）
+    }
+
+    /** 音源を解除: ミュートへ戻し音声フォーカスを放棄（冪等・§10.2）。 */
+    private void clearSound() {
+        if (soundOverlay != null) {
+            soundOverlay.muted = true;
+            applyVolume(soundOverlay);
+            soundOverlay = null;
+        }
+        if (hasFocus && audioManager != null && afListener != null) {
+            audioManager.abandonAudioFocus(afListener);
+            hasFocus = false;
+        }
+    }
+
+    /** muted フラグに従って音量を適用（2 引数・ISE ガード・§10.2）。 */
+    private void applyVolume(Overlay o) {
+        if (o.player == null || !o.prepared || o.errored) {
+            return;
+        }
+        try {
+            float v = o.muted ? 0f : 1f;
+            o.player.setVolume(v, v);
+        } catch (IllegalStateException e) {
+            Log.e(TAG, "setVolume 失敗: " + e);
         }
     }
 
@@ -309,6 +391,7 @@ final class VideoOverlayManager {
         // isPlaying() も Error 状態で ISE を投げ得るため try 内に置く（pauseIfPlaying と対称・Minor-3）。
         try {
             if (!o.player.isPlaying()) {
+                applyVolume(o); // 開始時に muted に従う音量（音源なら音が出る・§10）
                 o.player.start();
             }
         } catch (IllegalStateException e) {
@@ -317,6 +400,10 @@ final class VideoOverlayManager {
     }
 
     private void pauseIfPlaying(Overlay o) {
+        // どんな理由の pause でも音声を止めてフォーカスを放棄（§10・player 状態に依らず先に）。
+        if (o == soundOverlay) {
+            clearSound();
+        }
         if (o.player == null || !o.prepared || o.errored) {
             return;
         }
@@ -330,6 +417,9 @@ final class VideoOverlayManager {
     }
 
     private void releaseOverlay(Overlay o) {
+        if (o == soundOverlay) {
+            clearSound(); // 対象ガード付き（Nit-5・他音源のフォーカスを誤放棄しない）
+        }
         if (o.player != null) {
             try {
                 o.player.release(); // stop 含む

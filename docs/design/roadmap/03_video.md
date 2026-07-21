@@ -173,7 +173,7 @@ handoff の二択「engine に `VideoArea.link` を付与 / shell でヒット�
 
 ### 9.4 意図的割り切り（skew の縮小）
 
-- **ミュート維持**: 手動 play でも `setVolume(0,0)` のまま（音声フォーカス／複数動画の音の競合を避ける）。unmute はさらなる target。
+- **ミュート維持**: 手動 play でも `setVolume(0,0)` のまま（音声フォーカス／複数動画の音の競合を避ける）。unmute は §10 で実装（さらなる target）。
 - **sticky pause はページ単位**（再構築でリセット）。回転で再生位置が先頭へ戻るのは第2 closure と同じ既知割り切り（[`implement/21`](../../implement/21_video_playback_plan.md) Minor-4）。
 - **タップ判定は単一点**（矩形内外）。fling/長押し等のジェスチャとは独立（`onSingleTapUp` のみ）。
 
@@ -181,6 +181,40 @@ handoff の二択「engine に `VideoArea.link` を付与 / shell でヒット�
 
 - **ホスト**: engine 無改変ゆえ `cargo test --workspace` 非回帰（新規 Rust test 無し＝Java のみの変更）。`javac` コンパイル・`build_apk.sh` の APK ビルド成功。
 - **実機（残・device 必須）**: 裸動画タップで play↔pause トグル・link 内動画タップは遷移（トグルしない）・同時上限下で手動 play が優先されること・pause の sticky（スクロール往復で自動再開しない）を screencap／logcat 検証。**このホストは実機未接続ゆえ device 検証は保留**（[`android-build-toolchain`] の API19 スモークと同じ扱い＝実機提供後に実施）。
+
+## 10. タップ unmute（target の実装・shell 層のみ・engine 無改変） [2026-7-21-video-unmute]
+
+🔗依存: shell 層（`VideoOverlayManager`・§9 タップ play/pause）
+
+§9.4 の割り切り「手動 play でもミュート維持」を解き、**ユーザがタップ再生した動画の音声を鳴らす**。engine 無改変（§9 と同じく shell 層のみ）。
+
+### 10.1 モデル＝単一・一時的な音源
+
+- **音源は同時に 1 本だけ**（`soundOverlay`）。複数動画の音が混ざるのを防ぐ。
+- **音声は一時的**: ユーザがタップ再生している動画が**実際に再生中**の間だけ鳴る。**pause・ビューポート外・音声フォーカス喪失・再生エラー（onError）・新ナビゲーション・破棄のいずれでもミュートへ戻し、音声フォーカスを放棄**する。これにより「音付きで見ていた動画がスクロールで画面外→自動でミュート」等が自然に成立し、状態が単純化する（scroll-back での意図せぬ再発音も防ぐ）。
+- **自動再生は常にミュート**（`muted` 既定 true）。ブラウザの autoplay 規約（音付き autoplay 不可）とも整合。§9 の同時再生上限内の自動再生は無音のまま。
+
+### 10.2 実装（`VideoOverlayManager`）
+
+- `Overlay.muted`（既定 true）。再生時の音量は `setVolume(muted?0:1, …)`。
+- manager: `AudioManager`（`container.getContext().getSystemService(AUDIO_SERVICE)`・null 可）・`OnAudioFocusChangeListener afListener`・`Overlay soundOverlay`・`boolean hasFocus`。
+- **`setSound(o)`**（§9.3 の `togglePlaybackAt` **play 分岐**で呼ぶ）: `clearSound()` で旧音源をミュート＋フォーカス放棄 → **`audioManager==null`/`afListener==null` なら拒否扱い**（ミュート維持・音源にしない・Minor-2）。さもなくば **音声フォーカス要求**（レガシー API＝`requestAudioFocus(afListener, STREAM_MUSIC, AUDIOFOCUS_GAIN)`・minSdk19 で有効）。**GRANTED なら** `o.muted=false`・`soundOverlay=o`・`hasFocus=true`・`applyVolume(o)`。**拒否なら** ミュートのまま。
+- **`clearSound()`**: `soundOverlay` があれば `muted=true`＋`applyVolume`＋`soundOverlay=null`。`hasFocus` なら `abandonAudioFocus(afListener)`＋`hasFocus=false`。冪等。
+- **`pauseIfPlaying(o)`**: 先頭で `if (o == soundOverlay) clearSound()`。→ **どんな理由の pause（scroll 外・同時上限あぶれ・onPause・ユーザ pause）でも音声が止まる**（reposition が音源を pause した瞬間にミュート＋放棄）。
+- **`afListener`**: `AUDIOFOCUS_LOSS`/`LOSS_TRANSIENT`/`LOSS_TRANSIENT_CAN_DUCK` で **`soundOverlay != null` を確認**（Minor-3）し、`soundOverlay.userPaused = true`（**durable pause**＝Minor-1：他アプリに譲ったら次 reposition でも無音再開せず止まったまま。ユーザ pause と同格の sticky）→ `pauseIfPlaying(soundOverlay)`（＝`clearSound`＋pause）。フォーカスコールバックは既定でメインスレッド＝UI スレッド不変条件を満たす。
+- **`applyVolume(o)`**: player 準備済みなら `setVolume(o.muted?0f:1f, o.muted?0f:1f)`（**2 引数**・Minor-4・ISE ガード）。`startIfReady`／`onPrepared` の start 前にも適用（開始時に正しい音量）。
+- **`releaseOverlay(o)`**: 先頭で **`if (o == soundOverlay) clearSound()`**（対象ガード付き・Nit-5＝将来の単一 release 経路で他音源のフォーカスを誤放棄しない）。`clear()`/`setVideos()`（先頭 `clear()`）/`onDestroy` は releaseOverlay 経由でフォーカスを確実に放棄（リーク防止）。
+
+### 10.3 意図的割り切り
+
+- **音源 1 本・一時的**（§10.1）。「複数動画に個別音量」「音付きのまま scroll 追従を跨いで保持」はしない。
+- **duck 非対応**（`LOSS_TRANSIENT_CAN_DUCK` も pause 扱い＝単純化）。
+- レガシー `requestAudioFocus`（API26 で deprecated だが minSdk/targetSdk=19 で正）。`AudioFocusRequest`（API26+）は使わない。
+
+### 10.4 検証（device 検証は保留＝実機未接続）
+
+- **ホスト/ビルド**: engine 無改変ゆえ `cargo test --workspace` 非回帰。`javac`／APK ビルド成功。
+- **実機（残・device 必須）**: 裸動画タップで音が出る・別動画タップで音源が移る（前の音が止む）・pause/scroll 外/他アプリ再生（フォーカス喪失）で無音化＋フォーカス放棄・自動再生は無音維持・遷移/破棄でフォーカス漏れ無しを logcat（`AudioManager`）＋実聴で確認。**実機未接続ゆえ保留**（§9.5・API19 スモークと同扱い）。
 
 ## 参考文献
 
