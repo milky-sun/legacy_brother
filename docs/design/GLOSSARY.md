@@ -14,7 +14,7 @@ closure＝「独立して収束させたい設計のまとまり」。名は意�
 | `render-pipeline` | [`architecture/01`](architecture/01_engine_pipeline.md)・crates/{dom,html,css,style,layout,paint,engine} | HTML→RGBA の自作パイプライン（パース〜スタイル〜レイアウト〜描画） |
 | `hal-boundary` | [`architecture/02`](architecture/02_hal_contract.md)・crates/{hal,hal-host} | OS 依存を閉じ込める trait 境界（Net/Storage/Clock/FontProvider） |
 | `url-resolution` | [`architecture/01 §URL 解決`](architecture/01_engine_pipeline.md)・crates/urlmin | no_std の最小 URL 型・相対→絶対解決 |
-| `cjk-text` | [`architecture/01 §テキストとフォント`](architecture/01_engine_pipeline.md) | 日本語一級市民（HAL フォント注入・CJK 文字単位折り返し） |
+| `cjk-text` | [`architecture/01 §テキストとフォント`](architecture/01_engine_pipeline.md) | CJK（中日）一級市民（HAL の CJK フォント注入・CJK 文字単位折り返し。韓国語/地域別字形は精緻化＝正典 [`DEVELOPMENT §1.2`](DEVELOPMENT.md)） |
 | `nav-shell` | crates/shell-host・[`implement/07`](../implement/07_stage7_engine_shell.md)〜[`09`](../implement/09_mvp_verification.md)・[`architecture/01 §engine API`](architecture/01_engine_pipeline.md)（overlay reload の履歴契約） | ウィンドウ・ナビゲーション・ブックマーク/履歴・スクロール（実3） |
 | `android-port` | [`roadmap/02`](roadmap/02_android_port.md) | Android 4 移植（Java+JNI・rustls 同梱・Surface） |
 | `video-overlay` | [`roadmap/03`](roadmap/03_video.md) | 動画のプラットフォームサーフェス合成 |
