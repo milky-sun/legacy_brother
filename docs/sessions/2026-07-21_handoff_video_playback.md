@@ -11,7 +11,7 @@
 - **レビュー**: 設計レビュー（条件付き APPROVE→Major-1〔配置の onScroll 依存/初期配置〕＋Minor を Plan 回収）・2a コードレビュー APPROVE（Minor-1 floor・Minor-2 test 回収）・2b コードレビュー REQUEST_CHANGES→**Major 2〔openPlayer リーク・post 捕捉レース〕＋Minor 4＋Nit 1 を回収**（commit cf3f308）。
 
 ## 2. 次の一手（おすすめ順）
-1. **API19 実機スモーク**（レビュー Minor-5・残）: 実機検証は Android 7.1.2 で、**target 下限 4.4/API19 実機は未検証**。TextureView＋同時2 MediaPlayer＋largeHeap の同居は低メモリ機で挙動が変わり得る。API19 実機 or 4.4 エミュレータで再生/追従スモーク。
+1. **API19 スモーク**（レビュー Minor-5・残）: 実機検証は Android 7.1.2 で、**target 下限 4.4/API19 は未検証**。TextureView＋同時2 MediaPlayer＋largeHeap の同居は低メモリ機で挙動が変わり得る。**注意＝API19 エミュレータは本ホスト（Apple M2/arm64）では起動不可**（emulator 36.4 は 32bit ARM 非対応・aarch64 ホストは x86 非対応・arm64 の API19 イメージは存在しない＝[[android-build-toolchain]] に記録）。現実的経路＝**実機 Android 4.4 端末 or Intel Mac/Linux ホスト or クラウド device farm**。
 2. **architecture 昇格 ratify**（人間・実機視覚検証が揃った）: 05/07/08/09/02/10/03 を [`architecture/01 §8`](../design/architecture/01_engine_pipeline.md)（`Frame.videos`）・[`§6`](../design/architecture/01_engine_pipeline.md)（video プリミティブ）・[`02 §1`](../design/architecture/02_hal_contract.md)（動画サーフェス=shell 責務）へ吸収し roadmap/03 撤去（roadmap/03 §昇格先予約）。
 3. **タップ play/pause**（target・§7 skew）: 現状ミュート自動ループ。裸動画のタップで play/pause（リンク内動画の遷移と両立＝engine に VideoArea.link 付与 or shell でヒット判定）。
 4. **ホスト再生バックエンド選定**（roadmap/03 §6・純 Rust/vetted・優先度低）。

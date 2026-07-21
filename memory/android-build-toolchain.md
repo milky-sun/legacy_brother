@@ -5,7 +5,7 @@ metadata:
   node_type: memory
   type: reference
   originSessionId: d286a8d7-171e-4a06-bb55-22ca9e5a5dd4
-  modified: 2026-07-21T04:49:11.863Z
+  modified: 2026-07-21T06:13:55.281Z
 ---
 
 この端末（darwin）で Android 側をビルドするための道具の所在。実機は保留だが**ビルド検証は可能**。
@@ -38,3 +38,12 @@ cargo は PATH 外→`export PATH="$HOME/.cargo/bin:$PATH"`。関連: [[MEMORY]]
 - **UI 駆動**: `$ADB shell input tap X Y`（URL バー focus・GO=右上・リンク）／`input text '<url>'`／
   `input keyevent 123`(MOVE_END)・`67`(DEL)・`4`(BACK=キーボード隠す/履歴戻る)。座標は screencap の px と一致（1080×1920）。
 - ログ: `$ADB logcat -c`→操作→`logcat -d | grep legacy_brother`（`AndroidNet::fetch`・`navigate`・JNI create が出る）。
+
+## API19 エミュレータは本ホスト（Apple Silicon）では起動不可（2026-07-21 確認）
+
+target 下限 Android 4.4/API19 の**エミュレータ検証は、この端末（Apple M2・arm64）では不可能**。理由:
+- emulator 36.4（QEMU2/gfxstream）は **32bit ARM ゲスト非対応**（`CPU Architecture 'arm' is not supported ... classic engine is deprecated`）→ `system-images;android-19;...;armeabi-v7a` 起動 FATAL。
+- **aarch64 ホストは x86 ゲスト非対応**（`x86 is not supported by the QEMU2 emulator on aarch64 host. System image must match the host architecture`）→ `...;android-19;...;x86` も FATAL。
+- **arm64-v8a の API19 イメージは存在しない**（arm64 は API21 から）。∴ arm64 ホストに合致する API19 イメージが無い。
+- 導入済みイメージ（armeabi-v7a/x86・各 ~200MB）は `~/Library/Android/sdk/system-images/android-19/` に残置（使えないので削除可）。sdkmanager/avdmanager は JBR 必須（`JAVA_HOME=Android Studio JBR`）。
+- **API19 検証の現実的経路＝実機 Android 4.4 端末 or Intel Mac/Linux（x86）ホスト or クラウド device farm**。手元の実機は KYV43=Android 7.1.2/API25 のみ。
