@@ -6,7 +6,7 @@
 |---|---|---|
 | tokenizer 集約メモリ有界化 | `MAX_TOKENS`/`MAX_ATTRS_PER_TAG` はカウント系病理を塞ぐが、多数タグ×上限内属性の**集約**メモリは `MAX_BODY_BYTES`(32MiB)×増幅率(~12×) に依存し最悪 ~400MB（512MB 端末で綱渡り・[`19 §5.1`](19_threat_hardening.md)）。tokenizer のグローバル allocation/unit budget か Android 向け `MAX_BODY_BYTES` 引き下げで有界化 | architecture/01 §HTML パース契約・02 §Net |
 | 遅延リソース読込 | `<img>`/`<video>` を既定 placeholder/caption→クリックで取得・全自動は許可時のみ（[`19 §3 哲学1・§5.2`](19_threat_hardening.md)・video 第1 closure の一般化・最小取得＝メモリ/帯域防御） | architecture/01 §engine API・§描画 |
-| 細粒度ポリシー層 | cookie/redirect/リソース種別の per-site ユーザーポリシー＋egress 同意（次ホストへ運ぶ cookie/param を提示し go/no-go/データ除去。[`19 §3 哲学2・§5.3`](19_threat_hardening.md)・fuchrome T-08/T-11 を一体化） | architecture/00 shell 層・02 §Net/§HTTP 状態層 |
+| ~~細粒度ポリシー層~~（[`21`](21_site_policy.md) へ起票済） | cookie/redirect/リソース種別の per-site ユーザーポリシー＋egress 同意（次ホストへ運ぶ cookie/param を提示し go/no-go/データ除去。[`19 §3 哲学2・§5.3`](19_threat_hardening.md)・fuchrome T-08/T-11 を一体化）。**設計＋独立設計レビュー APPROVE 済（2026-07-22・closure `site-policy`）**・実装は §7 の 3 phasing（autofetch-policy／cookie-policy／egress-consent） | architecture/00 shell 層・02 §Net/§HTTP 状態層 |
 | ビューポート単位描画 | 全ページ RGBA から脱却し、スクロール時に必要域だけ再描画（2D カリング＋パン UI＋状態/リソース分離〔Status のみ永続・Resource は再取得〕＋viewport 詐称〔JS 時〕＝[`19 §3 哲学3・§7`](19_threat_hardening.md)） | architecture/01 §描画 |
 | CSS 拡張 | セレクタ・プロパティの追加（`position`・flex の一部等） | architecture/01 §CSS |
 | CSS `!important` | origin/詳細度と直交する優先度軸（inline-style 昇格時に逸脱明示・[`GLOSSARY inline-style`](GLOSSARY.md)） | architecture/01 §CSS |
