@@ -41,6 +41,11 @@ final class EngineThread {
          * shell がこの矩形にネイティブ動画サーフェスを重ねる（roadmap/03 §2）。
          */
         void onVideos(List<VideoInfo> videos);
+        /**
+         * 現在のスクロール量（物理 px）。動画オーバーレイの追従に使う（roadmap/03 §5）。
+         * scrollBy／navigate（0）／rerender（保持値）で emit。scrollY の所有は engine thread。
+         */
+        void onScroll(int scrollY);
     }
 
     private final HandlerThread thread;
@@ -131,6 +136,7 @@ final class EngineThread {
             refreshBitmap();
             blit();
             notifyNavigated(code);
+            notifyScroll(); // onVideos より先に scrollY を UI へ（初期配置の整合・Major-1）
             notifyVideos();
         });
     }
@@ -147,6 +153,7 @@ final class EngineThread {
             clampScroll();
             blit();
             notifyNavigated(code);
+            notifyScroll(); // 回転/幅変更は scrollY を保持＝現在値で再配置（Major-1）
             notifyVideos();
         });
     }
@@ -157,6 +164,7 @@ final class EngineThread {
             scrollY += dy;
             clampScroll();
             blit();
+            notifyScroll(); // 動画オーバーレイをスクロールに追従（roadmap/03 §5）
         });
     }
 
@@ -299,6 +307,16 @@ final class EngineThread {
         }
         final List<VideoInfo> immutable = Collections.unmodifiableList(videos);
         mainHandler.post(() -> l.onVideos(immutable));
+    }
+
+    /** 現在の scrollY（物理 px）を UI へ通知（動画オーバーレイ追従用・値のコピーのみ渡す）。 */
+    private void notifyScroll() {
+        final Listener l = listener;
+        if (l == null) {
+            return;
+        }
+        final int sy = scrollY;
+        mainHandler.post(() -> l.onScroll(sy));
     }
 
     /** create 失敗（handle=0）で navigate/rerender されたとき、白画面のままにせず UI へ通知する。 */

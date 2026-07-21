@@ -14,6 +14,7 @@ import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 
 /**
@@ -30,10 +31,14 @@ public final class BrowserActivity extends Activity
     private EngineThread engine;
     private EditText addressBar;
     private SurfaceView surfaceView;
+    private FrameLayout contentFrame;
+    private VideoOverlayManager videoOverlays;
     private GestureDetector gestures;
 
     private float scale = 1f;
     private int cssWidth = 1;
+    // 動画オーバーレイ配置に使う最新スクロール量（engine thread から onScroll で受ける）。
+    private int lastScrollY;
     // 発行〜onNavigated 到達までの二重ナビゲーション（重複 push・二重初回ロード）を抑止する。
     private boolean navInFlight;
 
@@ -101,14 +106,22 @@ public final class BrowserActivity extends Activity
         bar.addView(addressBar);
         bar.addView(goButton);
 
-        surfaceView = new SurfaceView(this);
-        surfaceView.setLayoutParams(new LinearLayout.LayoutParams(
+        // content 領域は FrameLayout（第1子＝描画 SurfaceView・以降に動画オーバーレイを重ねる）。
+        contentFrame = new FrameLayout(this);
+        contentFrame.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        surfaceView = new SurfaceView(this);
+        surfaceView.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         surfaceView.getHolder().addCallback(this);
         surfaceView.setOnTouchListener((v, event) -> gestures.onTouchEvent(event));
+        contentFrame.addView(surfaceView);
+
+        videoOverlays = new VideoOverlayManager(contentFrame);
 
         root.addView(bar);
-        root.addView(surfaceView);
+        root.addView(contentFrame);
         root.setGravity(Gravity.TOP);
         return root;
     }
@@ -146,8 +159,21 @@ public final class BrowserActivity extends Activity
     }
 
     @Override
+    protected void onPause() {
+        videoOverlays.pauseAll(); // バックグラウンドでは再生停止（省電力・音声解放）
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        videoOverlays.resumeVisible(); // 復帰で可視オーバーレイの自動ループを再開
+    }
+
+    @Override
     protected void onDestroy() {
         engine.clearListenerIf(this); // 破棄済み Activity への callback を防ぐ
+        videoOverlays.clear(); // MediaPlayer/Surface を release（リーク防止）
         super.onDestroy();
     }
 
@@ -204,14 +230,13 @@ public final class BrowserActivity extends Activity
 
     @Override
     public void onVideos(java.util.List<VideoInfo> videos) {
-        // 増分 2a: 受け取り配線の検証（実機 logcat で矩形/src を確認）。
-        // 増分 2b でこのリストからネイティブ動画オーバーレイを構築する。
-        Log.i(TAG, "onVideos: count=" + videos.size());
-        for (int i = 0; i < videos.size(); i++) {
-            VideoInfo v = videos.get(i);
-            Log.i(TAG, "  video[" + i + "] rect=(" + v.pageX + "," + v.pageY
-                    + " " + v.pageW + "x" + v.pageH + ") src=" + v.src
-                    + " poster=" + v.poster);
-        }
+        // 最新 scrollY（onScroll 先着で更新済み）で初期配置まで行う。
+        videoOverlays.setVideos(videos, lastScrollY);
+    }
+
+    @Override
+    public void onScroll(int scrollY) {
+        lastScrollY = scrollY;
+        videoOverlays.reposition(scrollY);
     }
 }

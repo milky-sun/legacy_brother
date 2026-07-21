@@ -1,0 +1,29 @@
+<!doctype html>
+<html>
+<head>
+  <title>動画再生テスト</title>
+  <style>
+    body { font-size: 16px; }
+    .box { border: 2px solid #333333; padding: 8px; margin: 8px 0; }
+    .spacer { height: 500px; background: #eef; padding: 8px; }
+  </style>
+</head>
+<body>
+  <h1>動画 再生バックエンド 実機検証</h1>
+  <div class="box">
+    <p>再生 A（240×135・poster 付き・sample.mp4）:</p>
+    <video width="240" height="135" poster="img/stripes_48x32.png" src="sample.mp4"></video>
+  </div>
+  <div class="spacer"><p>スクロール追従の間隔（この下に 2 本目）。</p></div>
+  <div class="box">
+    <p>再生 B（既定 300×150・sample.mp4）:</p>
+    <video src="sample.mp4"></video>
+  </div>
+  <div class="spacer"><p>さらにスクロール（この下にリンク内動画）。</p></div>
+  <div class="box">
+    <p>リンク内動画（タップで basic.html へ遷移＝オーバーレイ透過の確認）:</p>
+    <a href="basic.html"><video width="200" height="112" poster="img/photo_48x32.jpg" src="sample.mp4"></video></a>
+  </div>
+  <div class="spacer"><p>末尾。</p></div>
+</body>
+</html>
