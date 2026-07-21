@@ -49,6 +49,13 @@ public final class BrowserActivity extends Activity
 
         gestures = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
             @Override
+            public boolean onDown(MotionEvent e) {
+                // ACTION_DOWN を消費しないと後続の MOVE/UP がリスナへ届かず
+                // onScroll/onSingleTapUp が発火しない（SimpleOnGestureListener の既定 onDown=false）。
+                return true;
+            }
+
+            @Override
             public boolean onScroll(MotionEvent e1, MotionEvent e2, float dx, float dy) {
                 engine.scrollBy(Math.round(dy)); // dy=old-new＝下スクロールで正
                 return true;
