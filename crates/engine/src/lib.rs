@@ -70,6 +70,10 @@ pub struct LinkArea {
     pub rect: Rect,
     /// 絶対 URL 解決済み
     pub href: String,
+    /// 同一ページ内アンカー（`#foo`）のとき、目標スクロール Y（ページ座標・物理 px）。
+    /// `Some(y)`＝shell はその Y へ絶対スクロール（navigate しない）。`None`＝従来の
+    /// navigate リンク。roadmap/13。
+    pub anchor_y: Option<f32>,
 }
 
 #[derive(Debug, Clone)]
@@ -218,11 +222,16 @@ impl Engine {
             font,
             &doc.images,
         );
-        let mut links = collect_links(doc, &tree);
+        let anchors = collect_anchors(doc, &tree);
+        let mut links = collect_links(doc, &tree, &anchors);
         let mut videos = collect_videos(doc, &tree);
         if scale != 1.0 {
             for l in &mut links {
                 l.rect = scale_rect(l.rect, scale);
+                // anchor_y は CSS px で載っているので rect と同じ場所で physical 化（roadmap/13 観察-1）
+                if let Some(y) = &mut l.anchor_y {
+                    *y *= scale;
+                }
             }
             for v in &mut videos {
                 v.rect = scale_rect(v.rect, scale);
@@ -479,8 +488,45 @@ fn resolve_href(base: &Option<Url>, href: &str) -> Option<String> {
     }
 }
 
-/// run・画像のリンク anchor（arena index）→ href の絶対 URL 解決
-fn collect_links(doc: &Document, tree: &layout::LayoutTree) -> Vec<LinkArea> {
+/// リンク領域の分類（roadmap/13）: `#foo`（pure fragment）は同一ページアンカー＝目標 Y を
+/// `anchor_y` に載せる（アンカー未登録/ bare `#` は None＝スキップ）。それ以外は従来どおり
+/// `resolve_href`（fragment は urlmin が落とす）で絶対化し `anchor_y=None` の navigate リンク。
+fn make_link(
+    rect: Rect,
+    raw_href: &str,
+    base: &Option<Url>,
+    anchors: &[(String, f32)],
+) -> Option<LinkArea> {
+    if let Some(name) = raw_href.strip_prefix('#') {
+        // 同一ページアンカー。名前を引く（空 / 未登録は None＝スキップ）
+        let y = anchors.iter().find(|(n, _)| n == name).map(|(_, y)| *y)?;
+        // href は未使用（shell は anchor_y を読み、Android は anchor_y.is_some() で除外）。
+        // Android フィルタ判定と debug 可視性のため現ページ URL を素直に載せる。
+        // base が None（final_url がパース不能）なら丸ごと落とす（`?`）——同条件では navigate
+        // リンクも resolve_href で全滅するため対称・実運用の final_url は通常パース可能。
+        let href = base
+            .as_ref()
+            .map(|b| alloc::string::ToString::to_string(b))?;
+        return Some(LinkArea {
+            rect,
+            href,
+            anchor_y: Some(y),
+        });
+    }
+    let abs = resolve_href(base, raw_href)?;
+    Some(LinkArea {
+        rect,
+        href: abs,
+        anchor_y: None,
+    })
+}
+
+/// run・画像・動画のリンク anchor（arena index）→ LinkArea（navigate or 同一ページアンカー）。
+fn collect_links(
+    doc: &Document,
+    tree: &layout::LayoutTree,
+    anchors: &[(String, f32)],
+) -> Vec<LinkArea> {
     let base = Url::parse(&doc.final_url);
     let mut out = Vec::new();
     for run in &tree.runs {
@@ -490,13 +536,9 @@ fn collect_links(doc: &Document, tree: &layout::LayoutTree) -> Vec<LinkArea> {
         let Some(href) = find_href(&doc.dom, anchor_idx) else {
             continue;
         };
-        let Some(abs) = resolve_href(&base, &href) else {
-            continue;
-        };
-        out.push(LinkArea {
-            rect: run.rect,
-            href: abs,
-        });
+        if let Some(la) = make_link(run.rect, &href, &base, anchors) {
+            out.push(la);
+        }
     }
     // リンク内画像（<a><img></a>）もリンク領域を持つ（roadmap/05）
     for img in &tree.images {
@@ -504,13 +546,9 @@ fn collect_links(doc: &Document, tree: &layout::LayoutTree) -> Vec<LinkArea> {
         let Some(href) = find_href(&doc.dom, anchor_idx) else {
             continue;
         };
-        let Some(abs) = resolve_href(&base, &href) else {
-            continue;
-        };
-        out.push(LinkArea {
-            rect: img.rect,
-            href: abs,
-        });
+        if let Some(la) = make_link(img.rect, &href, &base, anchors) {
+            out.push(la);
+        }
     }
     // リンク内動画（<a><video></a>）もリンク領域を持つ（roadmap/03）。
     // 動画矩形はプラットフォームサーフェスが重なるが、poster/プレースホルダ
@@ -520,15 +558,63 @@ fn collect_links(doc: &Document, tree: &layout::LayoutTree) -> Vec<LinkArea> {
         let Some(href) = find_href(&doc.dom, anchor_idx) else {
             continue;
         };
-        let Some(abs) = resolve_href(&base, &href) else {
-            continue;
-        };
-        out.push(LinkArea {
-            rect: v.rect,
-            href: abs,
-        });
+        if let Some(la) = make_link(v.rect, &href, &base, anchors) {
+            out.push(la);
+        }
     }
     out
+}
+
+/// id 属性・`<a name>` を持つ要素 → ページ Y（CSS px）の対応（roadmap/13 §2.1）。
+/// 同名は先勝ち。box を持たない空 `<a>`・非 `<a>` インライン id は未解決（載せない）。
+fn collect_anchors(doc: &Document, tree: &layout::LayoutTree) -> Vec<(String, f32)> {
+    let dom = &doc.dom;
+    let mut out: Vec<(String, f32)> = Vec::new();
+    let mut stack: Vec<dom::NodeId> = alloc::vec![dom.root()];
+    while let Some(id) = stack.pop() {
+        if let NodeKind::Element(el) = &dom.node(id).kind {
+            let idx = id.index();
+            if let Some(v) = el.attr("id") {
+                if !v.is_empty() {
+                    if let Some(y) = box_y(tree, idx) {
+                        out.push((String::from(v), y));
+                    }
+                }
+            }
+            // <a name>（id と同値でなければ）も同一ページアンカー対象
+            if el.name == "a" {
+                if let Some(v) = el.attr("name") {
+                    if !v.is_empty() && el.attr("id") != Some(v) {
+                        if let Some(y) = box_y(tree, idx) {
+                            out.push((String::from(v), y));
+                        }
+                    }
+                }
+            }
+        }
+        for &c in dom.children(id).iter().rev() {
+            stack.push(c);
+        }
+    }
+    out
+}
+
+/// arena index の要素のページ Y（CSS px）。box（block/img/video）優先、無ければ最近傍 `<a>`
+/// が idx の最初の run（内容つき `<a name>`/`<a id>` をカバー・roadmap/13 §2.1）。
+fn box_y(tree: &layout::LayoutTree, idx: usize) -> Option<f32> {
+    if let Some(b) = tree.blocks.iter().find(|b| b.node == idx) {
+        return Some(b.border_rect.y);
+    }
+    if let Some(i) = tree.images.iter().find(|i| i.node == idx) {
+        return Some(i.rect.y);
+    }
+    if let Some(v) = tree.videos.iter().find(|v| v.node == idx) {
+        return Some(v.rect.y);
+    }
+    tree.runs
+        .iter()
+        .find(|r| r.link == Some(idx))
+        .map(|r| r.rect.y)
 }
 
 /// tree.videos → VideoArea（src/poster の絶対 URL 解決）。roadmap/03 §3.3。
@@ -782,6 +868,71 @@ mod tests {
             .filter(|p| p[0] != 0xFF)
             .count();
         assert!(nonwhite > 10);
+    }
+
+    #[test]
+    fn in_page_anchor_populates_anchor_y_and_scales() {
+        let Some(bytes) = load_font_bytes() else {
+            eprintln!("skip: フォント無し");
+            return;
+        };
+        let net = MockNet {
+            pages: vec![(
+                "https://ex.jp/doc",
+                "text/html",
+                r##"<body><p><a href="#sec">節へ</a> <a href="#top">先頭</a>
+                    <a href="#missing">無</a> <a href="#">bare</a></p>
+                    <a name="top">アンカー</a><h2 id="sec">節</h2><p>本文</p></body>"##,
+            )],
+            log: RefCell::new(vec![]),
+        };
+        let mut e = Engine::new();
+        e.ensure_font(&BytesFont(bytes)).unwrap();
+        let doc = e.load("https://ex.jp/doc", &net).unwrap();
+        let frame = e.render(&doc, 400, 1.0);
+
+        // #sec（h2 の id・block）と #top（<a name> 内容つき・run 経由）の 2 本だけ anchor_y を持つ。
+        // #missing（未登録）と #（bare）は skip。全リンクが fragment ゆえ navigate リンクは 0。
+        let anchors: Vec<f32> = frame.links.iter().filter_map(|l| l.anchor_y).collect();
+        assert_eq!(anchors.len(), 2, "sec と top のみ解決");
+        assert_eq!(frame.links.len(), 2, "missing/bare は載らない");
+        assert!(anchors.iter().all(|y| y.is_finite() && *y >= 0.0));
+        assert!((anchors[0] - anchors[1]).abs() > 0.01, "別要素ゆえ Y は異なる");
+
+        // scale=2 で anchor_y も 2 倍（昇順に対応づけて比較）
+        let frame2 = e.render(&doc, 400, 2.0);
+        let mut a1 = anchors.clone();
+        let mut a2: Vec<f32> = frame2.links.iter().filter_map(|l| l.anchor_y).collect();
+        assert_eq!(a2.len(), 2);
+        a1.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        a2.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        for (y1, y2) in a1.iter().zip(a2.iter()) {
+            assert!((y2 - y1 * 2.0).abs() < 1.0, "anchor_y が scale 2 で 2 倍");
+        }
+    }
+
+    #[test]
+    fn cross_page_fragment_navigates_not_anchor() {
+        let Some(bytes) = load_font_bytes() else {
+            eprintln!("skip: フォント無し");
+            return;
+        };
+        let net = MockNet {
+            pages: vec![(
+                "https://ex.jp/dir/page",
+                "text/html",
+                r##"<body><p><a href="other#foo">別ページ</a></p></body>"##,
+            )],
+            log: RefCell::new(vec![]),
+        };
+        let mut e = Engine::new();
+        e.ensure_font(&BytesFont(bytes)).unwrap();
+        let doc = e.load("https://ex.jp/dir/page", &net).unwrap();
+        let frame = e.render(&doc, 400, 1.0);
+        assert_eq!(frame.links.len(), 1);
+        // path#foo は fragment を落として navigate（anchor_y=None・href は path 解決先）
+        assert!(frame.links[0].anchor_y.is_none());
+        assert_eq!(frame.links[0].href, "https://ex.jp/dir/other");
     }
 
     /// バイナリボディ対応の MockNet（画像テスト用）

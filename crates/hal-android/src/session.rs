@@ -102,10 +102,13 @@ impl Session {
     /// ページ座標のヒットテスト（スクロール加算は Java 側）。リンク無しは None。
     pub fn hit_link(&self, page_x: f32, page_y: f32) -> Option<&str> {
         let frame = self.frame.as_ref()?;
+        // 同一ページアンカー（anchor_y=Some）は navigate 対象でない（roadmap/13 §2.3）。
+        // これを返すと Android で現ページ URL への navigate＝reload になるため除外し、
+        // 現状の「アンカー＝no-op」を保つ（実スクロール UI は device follow-up）。
         frame
             .links
             .iter()
-            .find(|l| l.rect.contains(page_x, page_y))
+            .find(|l| l.anchor_y.is_none() && l.rect.contains(page_x, page_y))
             .map(|l| l.href.as_str())
     }
 
@@ -264,6 +267,41 @@ mod tests {
         assert_eq!(frame.pixels.len(), (frame.width * frame.height * 4) as usize);
         assert_eq!(s.current_title(), "やあ");
         assert_eq!(s.current_url(), "http://example.com/");
+    }
+
+    #[test]
+    fn hit_link_skips_in_page_anchor() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        // navigate リンク（/next）と同一ページアンカー（#sec→h2 id）を 1 本ずつ。
+        let net = html_net(
+            "<body><p><a href=\"/next\">外</a> <a href=\"#sec\">内</a></p>\
+             <h2 id=\"sec\">節</h2></body>",
+            "http://e/",
+        );
+        let mut s = Session::new(&font, net).unwrap();
+        assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
+        let frame = s.frame().unwrap();
+        let nav = frame
+            .links
+            .iter()
+            .find(|l| l.anchor_y.is_none())
+            .expect("navigate link");
+        let anchor = frame
+            .links
+            .iter()
+            .find(|l| l.anchor_y.is_some())
+            .expect("anchor link");
+        let (ax, ay) = (
+            anchor.rect.x + anchor.rect.w / 2.0,
+            anchor.rect.y + anchor.rect.h / 2.0,
+        );
+        let (nx, ny) = (nav.rect.x + nav.rect.w / 2.0, nav.rect.y + nav.rect.h / 2.0);
+        // アンカーリンクの中心では hit_link は None（reload 退行防止・roadmap/13 §2.3）。
+        assert_eq!(s.hit_link(ax, ay), None);
+        // navigate リンクの中心では href を返す（従来どおり）。
+        assert_eq!(s.hit_link(nx, ny), Some("http://e/next"));
     }
 
     #[test]

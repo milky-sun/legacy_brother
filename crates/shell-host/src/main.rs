@@ -89,6 +89,13 @@ enum UserEvent {
     FontError { msg: String },
 }
 
+/// リンククリックの結果（roadmap/13）: 別ページへ navigate か、同一ページ内アンカーへ
+/// 絶対スクロールか。
+enum ClickAction {
+    Navigate(String),
+    Anchor(f32),
+}
+
 // ============================================================
 // 永続化の記録型（値は shell が JSON 化——architecture/02 の契約）
 // ============================================================
@@ -583,12 +590,15 @@ impl App {
         (fh - self.view_height() as f32).max(0.0)
     }
 
-    /// ページ座標クリックのヒットテスト → 遷移先 href
-    fn hit_link(&self, page_x: f32, page_y: f32) -> Option<String> {
+    /// ページ座標クリックのヒットテスト → クリック結果（navigate or 同一ページアンカー）
+    fn hit_link(&self, page_x: f32, page_y: f32) -> Option<ClickAction> {
         let frame = self.page_frame.as_ref()?;
         for l in &frame.links {
             if l.rect.contains(page_x, page_y) {
-                return Some(l.href.clone());
+                return Some(match l.anchor_y {
+                    Some(y) => ClickAction::Anchor(y),
+                    None => ClickAction::Navigate(l.href.clone()),
+                });
             }
         }
         None
@@ -917,8 +927,14 @@ impl ApplicationHandler<UserEvent> for App {
                 if y >= tb {
                     // カーソルもリンク領域も物理 px（scale 済み）で一致
                     let page_y = y - tb + self.scroll;
-                    if let Some(href) = self.hit_link(x, page_y) {
-                        self.nav_url(href);
+                    if let Some(action) = self.hit_link(x, page_y) {
+                        match action {
+                            ClickAction::Navigate(href) => self.nav_url(href),
+                            // 同一ページアンカー: 再フェッチせずその場で絶対スクロール（roadmap/13）
+                            ClickAction::Anchor(y) => {
+                                self.scroll = y.clamp(0.0, self.max_scroll());
+                            }
+                        }
                         self.request_redraw();
                     }
                 }
