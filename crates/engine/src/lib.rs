@@ -99,6 +99,25 @@ pub struct ImageArea {
     pub node: usize,
 }
 
+/// リソース・フィルタの manifest 種別（roadmap/22 §3）。今は Image のみ。
+/// CSS/iframe/JS は forward（列挙対象を広げる際に variant 追加・additive）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResourceKind {
+    Image,
+}
+
+/// フェッチ候補（manifest の 1 要素・roadmap/22 §3）。engine は fetch せず列挙する。
+/// shell が per-site ポリシー（種別既定＋blacklist）で候補を絞り、許可分だけ
+/// 既存の `load_image` で取得する（取得実行 = engine・ポリシー = shell の分界）。
+#[derive(Debug, Clone)]
+pub struct ResourceCandidate {
+    pub kind: ResourceKind,
+    /// 対象ノードの dom arena index（`load_image` に渡す）
+    pub node: usize,
+    /// `doc.final_url` を基底に解決済みの絶対 URL（blacklist 判定・表示用）
+    pub url: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct LinkArea {
     pub rect: Rect,
@@ -327,6 +346,35 @@ impl Engine {
         for node in collect_image_nodes(&doc.dom) {
             load_one(doc, node, net);
         }
+    }
+
+    /// パース済み DOM から画像候補を **fetch せず** 列挙する（roadmap/22 §3 の
+    /// pre-fetch manifest）。`load_all_images` と同じ img/video ノードを走査するが
+    /// 取得も Document 変更もしない read-only getter。`img_raw_source` と同じ可否
+    /// 判定（data:/javascript:/空/src 無しを除外）を共有し、`doc.final_url` を基底に
+    /// 絶対化できた候補のみ返す（解決不能は列挙しない＝取得もできないため）。
+    /// 取得試行の有無（`doc.img_load`）には依らず全候補を列挙する（ポリシー評価は
+    /// shell 側の責務）。
+    pub fn image_manifest(&self, doc: &Document) -> Vec<ResourceCandidate> {
+        let base = Url::parse(&doc.final_url);
+        let mut out = Vec::new();
+        for node in collect_image_nodes(&doc.dom) {
+            let Some(raw) = img_raw_source(&doc.dom, node) else {
+                continue; // fetch 対象でない（src 無し・data: 等）
+            };
+            let Some(base) = &base else {
+                continue; // 基底が不正なら絶対化できない
+            };
+            let Some(url) = base.resolve(raw.trim_start()) else {
+                continue; // 解決不能は取得もできないため候補にしない
+            };
+            out.push(ResourceCandidate {
+                kind: ResourceKind::Image,
+                node,
+                url: alloc::string::ToString::to_string(&url),
+            });
+        }
+        out
     }
 }
 
@@ -1111,6 +1159,41 @@ mod tests {
             .filter(|s| **s == ImgLoadState::Failed)
             .count();
         assert_eq!(failed, 1, "broken のみ Failed");
+    }
+
+    /// image_manifest は fetch せず候補を絶対 URL で列挙する（roadmap/22 §3）。
+    /// data:/src 無し video は除外・相対 src は base で絶対化・Document 非破壊。
+    #[test]
+    fn image_manifest_enumerates_without_fetch() {
+        let html = br#"<body>
+            <img src="/a.png">
+            <img src="rel/b.png">
+            <img src="data:image/png;base64,AAAA">
+            <img>
+            <video src="v.mp4"></video>
+            <video poster="/p.jpg"></video>
+            </body>"#;
+        let mut e = Engine::new();
+        let doc = e.parse_html(html, "https://ex.jp/dir/page");
+        let m = e.image_manifest(&doc);
+        let urls: Vec<&str> = m.iter().map(|c| c.url.as_str()).collect();
+        // 相対 /a.png・rel/b.png（page 相対）・video poster /p.jpg の 3 件。
+        // data: img・src 無し img・poster 無し video src は除外。
+        assert_eq!(
+            urls,
+            vec![
+                "https://ex.jp/a.png",
+                "https://ex.jp/dir/rel/b.png",
+                "https://ex.jp/p.jpg",
+            ]
+        );
+        assert!(m.iter().all(|c| c.kind == ResourceKind::Image));
+        // 非破壊: 列挙で取得しない
+        assert!(doc.images.is_empty());
+        assert!(doc.image_refs.is_empty());
+        assert!(doc.img_load.is_empty());
+        // node は load_image に渡せる（DOM の img/video を指す）
+        assert!(m.iter().all(|c| c.node < doc.dom.node_count()));
     }
 
     #[test]
