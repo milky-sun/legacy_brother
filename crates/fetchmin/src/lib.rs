@@ -360,6 +360,7 @@ pub fn fetch(
             first_hop_headers: &cond_refs,
             observer: Some(&mut capture),
             egress: egress.map(|g| g as &mut dyn EgressHook),
+            initial_spec: None,
         },
     ) {
         Ok(r) => r,
@@ -526,6 +527,67 @@ pub fn fetch(
         &res.final_url,
         Disposition::Network,
         is_redirect(url, &res.final_url),
+        res.status,
+        res.body.len(),
+        capture.spec.take(),
+    );
+    Ok(res)
+}
+
+/// ログ済み/編集済み [`RequestSpec`] を **その spec のまま**再送する（roadmap/23 §4.4 forward）。
+///
+/// キャッシュは読まない・書かない（再送は常にネットへ出る・ユーザー主導の side-channel）。
+/// jar は通す（Set-Cookie は cookie-policy gate を経て保存し persist・送出 cookie は spec に
+/// 載っているぶんだけ）。egress gate は掛けない（ユーザーが明示的に選んだ再送）。
+///
+/// 再送は cache 検証子（`Source::Conditional`）を落とす: cache を迂回するのに If-None-Match 等を
+/// 送るとサーバが 304（空 body）を返し得るが保存 body が無く「中身が空」になるため（設計レビュー
+/// Minor-1）。落とした後の spec が実送出＝ログの spec と一致する（honest）。
+///
+/// ⚠️ redirect すると後続 hop は build_spec に戻り jar cookie が再付与され得る（gate も無し）。
+/// ログの spec は first-hop のみゆえ、strip 再送しても redirect 先へ cookie が載る事実は spec から
+/// 読めない（設計レビュー Major-1＝shell 側の redirect 開示警告で塞ぐ・§network_page）。
+pub fn fetch_spec(
+    store: &mut dyn StateStore,
+    jar: &mut Jar,
+    connector: &mut dyn Connector,
+    now_unix: u64,
+    spec: &RequestSpec,
+    mut log: Option<&mut Vec<RequestRecord>>,
+) -> Result<FetchResponse, FetchError> {
+    jar.set_now(now_unix);
+    // cache 検証子を除去した clone を送る（cache 迂回ゆえ無意味・空 304 を避ける）
+    let mut cleaned = spec.clone();
+    cleaned.headers.retain(|h| h.source != Source::Conditional);
+    let url = httpmin::spec::request_url(&cleaned);
+
+    let mut capture = FirstSpecCapture { spec: None };
+    let res = match httpmin::fetch_with(
+        connector,
+        &url,
+        FetchOptions {
+            jar: Some(jar),
+            first_hop_headers: &[],
+            observer: Some(&mut capture),
+            egress: None,
+            initial_spec: Some(&cleaned),
+        },
+    ) {
+        Ok(r) => r,
+        // ネットエラーは記録して Err のまま返す（persist しない＝通常 fetch のエラー時と対称）。
+        Err(e) => {
+            log_push(&mut log, &url, &url, Disposition::Network, false, 0, 0, capture.spec.take());
+            return Err(e);
+        }
+    };
+    // Set-Cookie を保存（cookie-policy gate は Jar::store 内・Deny host は非保存）
+    persist_jar(store, jar);
+    log_push(
+        &mut log,
+        &url,
+        &res.final_url,
+        Disposition::Network,
+        is_redirect(&url, &res.final_url),
         res.status,
         res.body.len(),
         capture.spec.take(),

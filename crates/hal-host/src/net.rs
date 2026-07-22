@@ -120,6 +120,31 @@ impl HostNet {
         self.log.borrow_mut().clear();
     }
 
+    /// request-spec forward: ログ済み/編集済み spec を再送する（roadmap/23 §4.4）。
+    /// trait 面でなく inherent（`take_pending_request` 前例と同型）＝hal::Net は無改変。
+    /// connector は実装内で調達（引数へ露出しない）。cache は読まない/書かない（fetch_spec）。
+    /// egress gate は掛けない（ユーザーが明示的に選んだ再送）。
+    pub fn fetch_spec(&self, spec: &RequestSpec) -> Result<Response, NetError> {
+        let mut connector = HostConnector::new(self.tls_config.clone());
+        let res = fetchmin::fetch_spec(
+            &mut *self.state.borrow_mut(),
+            &mut self.jar.borrow_mut(),
+            &mut connector,
+            now_unix(),
+            spec,
+            Some(&mut self.log.borrow_mut()),
+        )
+        .map_err(map_err);
+        self.cap_log();
+        let res = res?;
+        let content_type = res.header("content-type").map(String::from);
+        Ok(Response {
+            body: res.body,
+            final_url: res.final_url,
+            content_type,
+        })
+    }
+
     /// ログを上限まで詰める（超過ぶんを先頭から drain＝古いものを捨てる）。
     fn cap_log(&self) {
         let mut log = self.log.borrow_mut();
@@ -672,6 +697,69 @@ mod tests {
             net2.cookie_policy_list(),
             vec![(String::from("e.com"), CookiePolicy::Deny)],
             "policy が別プロセス相当で復元される"
+        );
+    }
+
+    // ---- request-spec forward（roadmap/23 §4.4）: fetch_spec 再送 E2E ----
+
+    #[test]
+    fn fetch_spec_resends_and_bypasses_cache() {
+        // fresh キャッシュ（max-age=60）があっても fetch_spec はネットへ出る＝2 接続目。
+        let (base, count) = spawn_server(vec![
+            Box::new(|_| body_resp("Cache-Control: max-age=60\r\n", "one")),
+            Box::new(|_| body_resp("Cache-Control: no-store\r\n", "two")),
+        ]);
+        let net = test_net("fetch_spec_resend");
+        let url = format!("{base}/p");
+        net.fetch(&url).unwrap();
+        let spec = net.request_log()[0].spec.clone().expect("HTTP fetch は spec を持つ");
+        let r = net.fetch_spec(&spec).unwrap();
+        assert_eq!(r.body, b"two");
+        assert_eq!(count.load(Ordering::SeqCst), 2, "fetch_spec は cache 迂回でネットへ出る");
+        let log = net.request_log();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[1].disposition, Disposition::Network);
+    }
+
+    #[test]
+    fn fetch_spec_strip_cookie_suppresses_send() {
+        // cookie を含む spec を strip して fetch_spec → echo が受けた Cookie 行に載らない。
+        let (base, _) = spawn_server(vec![
+            Box::new(|_| {
+                String::from(
+                    "HTTP/1.1 200 OK\r\nSet-Cookie: sid=1; Path=/\r\n\
+                     Cache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+                )
+            }),
+            Box::new(|req: &str| {
+                let cookie = req
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("cookie:"))
+                    .unwrap_or("(no cookie)")
+                    .to_string();
+                body_resp("Cache-Control: no-store\r\n", &cookie)
+            }),
+            Box::new(|req: &str| {
+                let cookie = req
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("cookie:"))
+                    .unwrap_or("(no cookie)")
+                    .to_string();
+                body_resp("Cache-Control: no-store\r\n", &cookie)
+            }),
+        ]);
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join("lb_net_state_fetch_spec_strip"));
+        let net = test_net("fetch_spec_strip");
+        net.fetch(&format!("{base}/set")).unwrap(); // cookie 保存
+        let res = net.fetch(&format!("{base}/echo")).unwrap();
+        assert!(String::from_utf8_lossy(&res.body).contains("sid=1"), "2 回目は cookie を送る");
+        let spec = net.request_log().last().unwrap().spec.clone().unwrap();
+        let stripped = httpmin::spec::strip(spec, true, false);
+        let echo = net.fetch_spec(&stripped).unwrap();
+        assert!(
+            !String::from_utf8_lossy(&echo.body).contains("sid=1"),
+            "strip 再送で cookie は送出されない: {}",
+            String::from_utf8_lossy(&echo.body)
         );
     }
 }

@@ -125,6 +125,9 @@ pub struct FetchOptions<'a> {
     pub observer: Option<&'a mut dyn SpecObserver>,
     /// egress ポリシー hook（None＝gate しない＝既定挙動不変）。roadmap/21 §5 egress-consent。
     pub egress: Option<&'a mut dyn EgressHook>,
+    /// hop 0 の送出 spec を呼び手が指定する（編集済み spec の再送＝roadmap/23 §4.4 forward）。
+    /// None なら hop 0 も build_spec＝既定挙動不変（byte 一致維持）。redirect 後続 hop は常に build_spec。
+    pub initial_spec: Option<&'a spec::RequestSpec>,
 }
 
 // ---- 結果型 ----
@@ -208,9 +211,16 @@ pub fn fetch_with(
         let default_port: u16 = if tls { 443 } else { 80 };
         let port = current.port.unwrap_or(default_port);
 
-        let mut cookie = match opts.jar.as_mut() {
-            Some(jar) => jar.cookie_header(&current),
-            None => None,
+        // hop 0 で initial_spec 指定時は jar cookie を算出しない（wire に載らず・cookie_header の
+        // LRU last_access bump も起こさない＝再送 privacy／無駄計算回避・roadmap/23 §4.4）。
+        let use_init = hop == 0 && opts.initial_spec.is_some();
+        let mut cookie = if use_init {
+            None
+        } else {
+            match opts.jar.as_mut() {
+                Some(jar) => jar.cookie_header(&current),
+                None => None,
+            }
         };
         // egress 分類（roadmap/21 §5）: redirect 遷移 prev -> current を判定する。
         // hop 0（prev=None）は top-level ゆえ gate しない。jar が算出済みの cookie を
@@ -247,7 +257,11 @@ pub fn fetch_with(
         // データ先行の RequestSpec を組み、observer に見せてから wire へ直列化する 2 段
         // （roadmap/23）。observer は build_spec と to_wire の「間」に挟むだけで to_wire は
         // 無改変ゆえ、未編集 spec の byte 一致（request-spec-core）は保たれる。
-        let spec = spec::build_spec(&current, port, default_port, cookie.as_deref(), extra);
+        // hop 0 で initial_spec 指定時は呼び手の spec を verbatim に送る（forward の再送）。
+        let spec = match (hop, opts.initial_spec) {
+            (0, Some(init)) => init.clone(),
+            _ => spec::build_spec(&current, port, default_port, cookie.as_deref(), extra),
+        };
         if let Some(obs) = opts.observer.as_mut() {
             obs.on_request(&spec);
         }

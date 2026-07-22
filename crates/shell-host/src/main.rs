@@ -406,6 +406,11 @@ impl EngineWorker {
         if let Some(rest) = url.strip_prefix("about:cookie/") {
             return self.handle_cookie_decision(rest, width, scale);
         }
+        // request-spec forward: 再送リンク傍受（`about:request/<action>/<idx>[/<paramidx>]`）。
+        // `about:network`（一覧ページ）とは prefix が異なる（`about:request/`）。
+        if let Some(rest) = url.strip_prefix("about:request/") {
+            return self.handle_resend(rest, width, scale);
+        }
         match self.load_or_internal(url) {
             Ok(mut doc) => {
                 self.record_history(&doc.final_url, &doc.title);
@@ -523,6 +528,35 @@ impl EngineWorker {
             }
         }
         self.navigate("about:cookies", width, scale)
+    }
+
+    /// request-spec forward の再送（`about:request/<action>/<idx>[/<paramidx>]` リンク由来・
+    /// roadmap/23 §4.4）。ログ済み spec を drop/strip 編集して `fetch_spec` で再送し、帰結を
+    /// about:network の新しいログ行で見せる。不正形・範囲外・spec 無しは安全 no-op で一覧へ。
+    fn handle_resend(&mut self, rest: &str, width: u32, scale: f32) -> Option<UserEvent> {
+        if let Some((idx, kind)) = parse_resend(rest) {
+            let log = self.net.request_log();
+            if let Some(spec) = log.get(idx).and_then(|rec| rec.spec.as_ref()) {
+                // 編集を適用（範囲外 param は None＝再送しない）。値は spec 由来のみ＝
+                // 任意値注入面が無い（設計レビューの構造安全性）。
+                let edited = match kind {
+                    ResendKind::AsIs => Some(spec.clone()),
+                    ResendKind::NoCookie => Some(hal_host::strip(spec.clone(), true, false)),
+                    ResendKind::NoParams => Some(hal_host::strip(spec.clone(), false, true)),
+                    ResendKind::DropParam(p) => spec.query.params().get(p).map(|param| {
+                        hal_host::apply_edit(
+                            spec.clone(),
+                            &hal_host::Edit::DropParam(param.key.clone()),
+                        )
+                    }),
+                };
+                if let Some(e) = edited {
+                    // 帰結はログに残る（戻り値は破棄・再送結果の描画は範囲外＝implement/32 §0）。
+                    let _ = self.net.fetch_spec(&e);
+                }
+            }
+        }
+        self.navigate("about:network", width, scale)
     }
 
     fn reload(&mut self, width: u32, scale: f32) -> Option<UserEvent> {
@@ -796,6 +830,43 @@ fn history_page(log: &[HistoryRecord]) -> String {
     )
 }
 
+/// 再送アクション（`about:request/<action>/...` の意味・roadmap/23 §4.4 forward）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResendKind {
+    /// そのまま再送。
+    AsIs,
+    /// Cookie ヘッダを外して再送。
+    NoCookie,
+    /// 親注入 query param を全て外して再送。
+    NoParams,
+    /// 指定位置（params() 内 index）の param を外して再送。
+    DropParam(usize),
+}
+
+/// `about:request/` の残り（`<action>/<idx>[/<paramidx>]`）を純粋にパースする。
+/// 不正形・未知 action・非数値・余剰要素は None（呼び手が安全 no-op で一覧へ落とす）。
+/// 純関数ゆえ net/env 非依存でテストできる（範囲判定は呼び手が実ログに対して行う）。
+fn parse_resend(rest: &str) -> Option<(usize, ResendKind)> {
+    let mut it = rest.split('/');
+    let action = it.next()?;
+    let idx: usize = it.next()?.parse().ok()?;
+    let kind = match action {
+        "resend" => ResendKind::AsIs,
+        "nocookie" => ResendKind::NoCookie,
+        "noparams" => ResendKind::NoParams,
+        "dropparam" => {
+            let pidx: usize = it.next()?.parse().ok()?;
+            ResendKind::DropParam(pidx)
+        }
+        _ => return None,
+    };
+    // 余剰要素があれば不正形（末尾ゴミを弾く）。
+    if it.next().is_some() {
+        return None;
+    }
+    Some((idx, kind))
+}
+
 /// net-inspector（roadmap/22 §7.3・roadmap/23 §4.3）: fetch ログを自作エンジンで描画。
 /// 各レコードの帰結（Network/キャッシュ/再検証）・status・サイズ・URL と、送出リクエストの
 /// 「親注入の前提条件」（送った Cookie・query param）を由来タグ付きで見せる。読み取り専用
@@ -808,8 +879,9 @@ fn network_page(log: &[hal_host::RequestRecord]) -> String {
             "<html><head><title>通信ログ</title></head><body>{body}</body></html>"
         );
     }
-    // 新しい順（記録は古い順ゆえ逆順表示）
-    for rec in log.iter().rev() {
+    // 新しい順（記録は古い順ゆえ逆順表示）。idx は記録順の位置＝再送リンクのキー
+    // （about: は net 非経由でログ不変ゆえ、描画〜クリック間で idx は有効・§handle_resend）。
+    for (idx, rec) in log.iter().enumerate().rev() {
         body.push_str("<ul>");
         let label = match rec.disposition {
             hal_host::Disposition::Network => "Network",
@@ -823,12 +895,31 @@ fn network_page(log: &[hal_host::RequestRecord]) -> String {
             rec.status,
             engine::escape_html(&rec.url)
         ));
+        // spec が Cookie/QueryParam を運ぶか（redirect 開示警告と再送リンク導線で共用＝
+        // 判定重複を 1 箇所に集約・コードレビュー Minor-1）。
+        let (has_cookie, has_param) = match &rec.spec {
+            Some(s) => (
+                s.headers.iter().any(|h| h.source == hal_host::Source::Cookie),
+                s.query.params().iter().any(|p| p.source == hal_host::Source::QueryParam),
+            ),
+            None => (false, false),
+        };
         // 真に redirect を辿った時のみ最終 URL を出す（判定は fetchmin が正規化して確定
         // ＝rec.redirected。生比較は末尾スラッシュ差で偽陽性になる——コードレビュー Minor）。
         if rec.redirected && !rec.final_url.is_empty() {
+            // 後続 hop の送出は表示 spec（first-hop）と異なり得る。spec が Cookie/QueryParam
+            // を運ぶ redirect は、strip 再送しても後続 hop で再付与され得るため明示警告する
+            // （設計レビュー Major-1＝silently ineffective の開示）。
+            let sensitive = has_cookie || has_param;
+            let note = if sensitive {
+                "（リダイレクト・表示 spec は元リクエスト＝後続 hop で cookie/param が再付与され得る）"
+            } else {
+                "（リダイレクト・表示 spec は元リクエスト）"
+            };
             body.push_str(&format!(
-                "<li>→ {}（リダイレクト・表示 spec は元リクエスト）</li>",
-                engine::escape_html(&rec.final_url)
+                "<li>→ {}{}</li>",
+                engine::escape_html(&rec.final_url),
+                note
             ));
         }
         body.push_str(&format!("<li>サイズ: {} バイト</li>", rec.body_len));
@@ -864,6 +955,30 @@ fn network_page(log: &[hal_host::RequestRecord]) -> String {
                 "<li>curl: {}</li>",
                 engine::escape_html(&hal_host::to_curl(spec))
             ));
+            // 再送リンク（roadmap/23 §4.4 forward）。host は drop/strip 編集＋再送のみ
+            // （任意値 Set 編集は text 入力を要し Android パネルへ・§implement/32 §0）。
+            body.push_str(&format!(
+                "<li><a href=\"about:request/resend/{idx}\">そのまま再送</a></li>"
+            ));
+            if has_cookie {
+                body.push_str(&format!(
+                    "<li><a href=\"about:request/nocookie/{idx}\">cookie 無しで再送</a></li>"
+                ));
+            }
+            let params = spec.query.params();
+            if has_param {
+                body.push_str(&format!(
+                    "<li><a href=\"about:request/noparams/{idx}\">param 無しで再送</a></li>"
+                ));
+                for (pidx, p) in params.iter().enumerate() {
+                    if p.source == hal_host::Source::QueryParam {
+                        body.push_str(&format!(
+                            "<li><a href=\"about:request/dropparam/{idx}/{pidx}\">この param を外して再送: {}</a></li>",
+                            engine::escape_html(&p.key)
+                        ));
+                    }
+                }
+            }
         } else {
             body.push_str("<li>（wire リクエスト無し）</li>");
         }
@@ -1708,6 +1823,83 @@ mod tests {
         assert!(page.contains("wire リクエスト無し"));
         assert!(page.contains("?a=1&amp;b=2"), "URL の & がエスケープされる");
         assert!(!page.contains("?a=1&b=2"));
+        // spec 無しレコードには再送リンクが出ない
+        assert!(!page.contains("about:request/"));
+    }
+
+    #[test]
+    fn network_page_renders_resend_links() {
+        // Cookie＋QueryParam を持つ spec には resend/nocookie/noparams/dropparam リンクが出る。
+        let u = urlmin::Url::parse("http://e.jp/p?utm=x&b=1").unwrap();
+        let spec = hal_host::build_spec(&u, 80, 80, Some("sid=abc"), &[]);
+        let rec = hal_host::RequestRecord {
+            url: String::from("http://e.jp/p?utm=x&b=1"),
+            final_url: String::from("http://e.jp/p?utm=x&b=1"),
+            disposition: hal_host::Disposition::Network,
+            redirected: false,
+            status: 200,
+            body_len: 3,
+            spec: Some(spec),
+        };
+        let page = network_page(&[rec]);
+        assert!(page.contains("about:request/resend/0"), "そのまま再送リンク");
+        assert!(page.contains("about:request/nocookie/0"), "cookie 無し再送（Cookie あり）");
+        assert!(page.contains("about:request/noparams/0"), "param 無し再送（QueryParam あり）");
+        assert!(page.contains("about:request/dropparam/0/0"), "param 個別除去（1 個目）");
+        assert!(page.contains("about:request/dropparam/0/1"), "param 個別除去（2 個目）");
+    }
+
+    #[test]
+    fn network_page_redirect_warns_when_sensitive() {
+        // redirect＋Cookie を運ぶ spec には後続 hop 再付与の明示警告（Major-1 開示）。
+        let u = urlmin::Url::parse("http://e.jp/start").unwrap();
+        let spec = hal_host::build_spec(&u, 80, 80, Some("sid=abc"), &[]);
+        let rec = hal_host::RequestRecord {
+            url: String::from("http://e.jp/start"),
+            final_url: String::from("http://other.jp/dest"),
+            disposition: hal_host::Disposition::Network,
+            redirected: true,
+            status: 200,
+            body_len: 3,
+            spec: Some(spec),
+        };
+        let page = network_page(&[rec]);
+        assert!(page.contains("cookie/param が再付与され得る"), "sensitive redirect は強い警告");
+    }
+
+    #[test]
+    fn network_page_redirect_plain_note_when_not_sensitive() {
+        // Cookie/QueryParam を運ばない redirect は弱注記のみ（強警告は出さない）。
+        let u = urlmin::Url::parse("http://e.jp/start").unwrap();
+        let spec = hal_host::build_spec(&u, 80, 80, None, &[]); // cookie/param 無し
+        let rec = hal_host::RequestRecord {
+            url: String::from("http://e.jp/start"),
+            final_url: String::from("http://e.jp/dest"),
+            disposition: hal_host::Disposition::Network,
+            redirected: true,
+            status: 200,
+            body_len: 3,
+            spec: Some(spec),
+        };
+        let page = network_page(&[rec]);
+        assert!(page.contains("表示 spec は元リクエスト"), "弱注記は出る");
+        assert!(!page.contains("再付与され得る"), "非 sensitive では強警告を出さない");
+    }
+
+    #[test]
+    fn parse_resend_forms() {
+        assert_eq!(parse_resend("resend/3"), Some((3, ResendKind::AsIs)));
+        assert_eq!(parse_resend("nocookie/0"), Some((0, ResendKind::NoCookie)));
+        assert_eq!(parse_resend("noparams/12"), Some((12, ResendKind::NoParams)));
+        assert_eq!(parse_resend("dropparam/2/5"), Some((2, ResendKind::DropParam(5))));
+        // 不正形は None（呼び手が安全 no-op で一覧へ）
+        assert_eq!(parse_resend("resend"), None, "idx 欠落");
+        assert_eq!(parse_resend("resend/x"), None, "非数値 idx");
+        assert_eq!(parse_resend("bogus/0"), None, "未知 action");
+        assert_eq!(parse_resend("dropparam/0"), None, "paramidx 欠落");
+        assert_eq!(parse_resend("dropparam/0/y"), None, "非数値 paramidx");
+        assert_eq!(parse_resend("resend/0/extra"), None, "余剰要素");
+        assert_eq!(parse_resend(""), None, "空");
     }
 
     /// ブックマークの永続化（worker 再構築＝再起動相当でも残る）

@@ -649,6 +649,7 @@ fn first_hop_headers_not_carried_to_redirect() {
             first_hop_headers: &[("If-None-Match", "\"etag1\"")],
             observer: None,
             egress: None,
+            initial_spec: None,
         },
     )
     .unwrap();
@@ -671,6 +672,7 @@ fn injected_header_with_crlf_is_rejected() {
             first_hop_headers: &[("If-None-Match", "x\r\nEvil: 1")],
             observer: None,
             egress: None,
+            initial_spec: None,
         },
     );
     assert_eq!(r, Err(FetchError::Io));
@@ -764,6 +766,87 @@ fn observer_sees_each_redirect_hop() {
     assert_eq!(obs.seen[1].url.path, "/next");
 }
 
+// ---- initial_spec（forward の再送・roadmap/23 §4.4）----
+
+#[test]
+fn initial_spec_sent_verbatim_on_hop0() {
+    // hop0 は呼び手指定の spec を to_wire そのままで送る（byte 一致）。
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    )]);
+    let url = Url::parse("http://example.com/p?x=1").unwrap();
+    let s = spec::build_spec(&url, 80, 80, Some("sid=abc"), &[]);
+    let wire = spec::to_wire(&s).unwrap();
+    let r = fetch_with(
+        &mut c,
+        "http://example.com/p?x=1",
+        FetchOptions {
+            initial_spec: Some(&s),
+            ..FetchOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(r.status, 200);
+    assert_eq!(
+        c.requests[0].borrow().as_slice(),
+        wire.as_slice(),
+        "hop0 は initial_spec を verbatim 送出"
+    );
+}
+
+#[test]
+fn initial_spec_ignores_jar_cookie() {
+    // strip 済み相当（Cookie ヘッダ無し）spec を送ると、jar に cookie があっても復活しない。
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    )]);
+    let url = Url::parse("http://example.com/").unwrap();
+    let s = spec::build_spec(&url, 80, 80, None, &[]);
+    let mut jar = MockJar::new(vec![("example.com", "sid=1")]);
+    fetch_with(
+        &mut c,
+        "http://example.com/",
+        FetchOptions {
+            jar: Some(&mut jar),
+            initial_spec: Some(&s),
+            ..FetchOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        !c.request_text(0).contains("Cookie:"),
+        "initial_spec に Cookie が無ければ jar cookie は復活しない（再送 privacy の芯）"
+    );
+}
+
+#[test]
+fn initial_spec_only_applies_to_hop0() {
+    // redirect 後続 hop は build_spec に戻る（jar cookie が再付与される＝Major-1 の開示対象）。
+    let mut c = MockConnector::new(vec![
+        resp("HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n"),
+        resp("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"),
+    ]);
+    let url = Url::parse("http://example.com/start").unwrap();
+    let s = spec::build_spec(&url, 80, 80, None, &[]);
+    let mut jar = MockJar::new(vec![("example.com", "sid=1")]);
+    let r = fetch_with(
+        &mut c,
+        "http://example.com/start",
+        FetchOptions {
+            jar: Some(&mut jar),
+            initial_spec: Some(&s),
+            ..FetchOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(r.status, 200);
+    assert!(!c.request_text(0).contains("Cookie:"), "hop0 は initial_spec（Cookie 無し）");
+    assert!(
+        c.request_text(1).contains("Cookie: sid=1"),
+        "hop1 は build_spec に戻り jar cookie が載る（redirect 後続の honest degradation）"
+    );
+}
+
 // ---- egress hook（roadmap/21 §5 egress-consent の httpmin 統合） ----
 
 /// 固定 verdict を返し on_gate の spec を控えるモック hook。
@@ -795,6 +878,7 @@ fn egress_opts(eg: &mut MockEgress) -> FetchOptions<'_> {
         first_hop_headers: &[],
         observer: None,
         egress: Some(eg),
+        initial_spec: None,
     }
 }
 

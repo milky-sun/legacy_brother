@@ -892,3 +892,77 @@ fn log_marks_real_redirect() {
     // first-hop spec は元リクエスト（/start）
     assert_eq!(log[0].spec.as_ref().unwrap().url.path, "/start");
 }
+
+// ---- fetch_spec（forward の再送・roadmap/23 §4.4）----
+
+#[test]
+fn fetch_spec_bypasses_cache_and_records_network() {
+    // fresh キャッシュがあっても fetch_spec はネットへ出る（再送は常に送出）。
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nCache-Control: max-age=60\r\nContent-Length: 2\r\n\r\nhi",
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nyo",
+    ]);
+    let mut log = Vec::new();
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal, Some(&mut log), None).unwrap();
+    let spec = log[0].spec.clone().unwrap();
+    // fresh（max-age=60）でも fetch_spec は cache を無視して 2 接続目を張る。
+    let mut log2 = Vec::new();
+    let r = fetch_spec(&mut store, &mut jar, &mut c, NOW + 5, &spec, Some(&mut log2)).unwrap();
+    assert_eq!(r.body, b"yo");
+    assert_eq!(c.hits(), 2, "fetch_spec は cache 迂回でネットへ出る");
+    assert_eq!(log2.len(), 1);
+    assert_eq!(log2[0].disposition, Disposition::Network);
+    assert!(log2[0].spec.is_some(), "再送も first-hop spec を残す");
+}
+
+#[test]
+fn fetch_spec_stripped_cookie_not_sent() {
+    // jar から cookie を載せた spec を strip して fetch_spec → wire に Cookie が載らない。
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nSet-Cookie: sid=1; Path=/\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal, None, None).unwrap(); // cookie 保存
+    let mut log = Vec::new();
+    fetch(&mut store, &mut jar, &mut c, NOW + 1, URL_A, Mode::Normal, Some(&mut log), None).unwrap();
+    let spec = log[0].spec.clone().unwrap();
+    assert!(
+        spec.headers.iter().any(|h| h.name.eq_ignore_ascii_case("cookie")),
+        "2 回目 fetch の spec に jar cookie が載る"
+    );
+    let stripped = httpmin::spec::strip(spec, true, false);
+    let idx = c.hits();
+    fetch_spec(&mut store, &mut jar, &mut c, NOW + 2, &stripped, None).unwrap();
+    assert!(!c.request_text(idx).contains("Cookie:"), "strip 済み cookie は送出されない");
+}
+
+#[test]
+fn fetch_spec_drops_conditional_headers() {
+    // cache 検証子（Conditional）を持つ spec を fetch_spec → wire に載らない（空 304 回避）。
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let s = httpmin::spec::build_spec(&url(URL_A), 80, 80, None, &[("If-None-Match", "\"v1\"")]);
+    assert!(s.headers.iter().any(|h| h.name == "If-None-Match"), "前提: Conditional が spec にある");
+    let mut c = MockConnector::new(vec!["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"]);
+    fetch_spec(&mut store, &mut jar, &mut c, NOW, &s, None).unwrap();
+    assert!(!c.request_text(0).contains("If-None-Match"), "再送は cache 検証子を落とす");
+}
+
+#[test]
+fn fetch_spec_error_records_and_propagates() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let s = httpmin::spec::build_spec(&url(URL_A), 80, 80, None, &[]);
+    let mut c = MockConnector::new(vec![]); // 応答なし＝Connect エラー
+    let mut log = Vec::new();
+    let e = fetch_spec(&mut store, &mut jar, &mut c, NOW, &s, Some(&mut log)).unwrap_err();
+    assert_eq!(e, FetchError::Connect);
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].disposition, Disposition::Network);
+    assert_eq!(log[0].status, 0);
+}

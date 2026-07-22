@@ -21,5 +21,8 @@ pub use fetchmin::{
     RequestRecord, Source,
 };
 pub use httpmin::spec::{build_spec, to_curl, RequestSpec};
+/// request-spec forward（roadmap/23 §4.4）: shell が spec を drop/strip 編集して再送するための
+/// 純関数群（shell は httpmin 非依存ゆえ hal-host 越しに必須の再エクスポート）。
+pub use httpmin::spec::{apply_edit, strip, Edit};
 /// egress の tracking 除去純関数（shell が strip 後 URL を組む・roadmap/21 §5）。
 pub use fetchmin::policy::strip_tracking;

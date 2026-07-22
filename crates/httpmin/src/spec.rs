@@ -241,9 +241,28 @@ pub fn to_curl(spec: &RequestSpec) -> String {
         out.push('\'');
     }
     out.push_str(" '");
-    out.push_str(&shell_single_quote(&url_string(spec)));
+    out.push_str(&shell_single_quote(&request_url(spec)));
     out.push('\'');
     out
+}
+
+/// spec から送出 URL 文字列を再構成（fragment は載せない・query は編集反映）。
+/// forward の再送で fetch 経路へ渡す url／ログ URL に使う（roadmap/23 §4.4）。
+pub fn request_url(spec: &RequestSpec) -> String {
+    let mut s = String::new();
+    s.push_str(&spec.url.scheme);
+    s.push_str("://");
+    s.push_str(&spec.url.host);
+    if let Some(p) = spec.url.port {
+        s.push(':');
+        s.push_str(&p.to_string());
+    }
+    s.push_str(&spec.url.path);
+    if let Some(q) = spec.query.wire_string() {
+        s.push('?');
+        s.push_str(&q);
+    }
+    s
 }
 
 /// egress の「データを外して行く」＝Cookie ヘッダ／親注入 query param を除去して spec を再構成。
@@ -349,24 +368,6 @@ fn serialize_params(params: &[Param]) -> String {
 /// query 文字列が wire（request 行）へ直書きして安全か（`wire_safe` の query 判定と同基準）。
 fn query_wire_safe(q: &str) -> bool {
     q.bytes().all(|b| b > 0x20 && b != 0x7f)
-}
-
-/// spec から送出 URL 文字列を再構成（fragment は載せない・query は編集反映）。
-fn url_string(spec: &RequestSpec) -> String {
-    let mut s = String::new();
-    s.push_str(&spec.url.scheme);
-    s.push_str("://");
-    s.push_str(&spec.url.host);
-    if let Some(p) = spec.url.port {
-        s.push(':');
-        s.push_str(&p.to_string());
-    }
-    s.push_str(&spec.url.path);
-    if let Some(q) = spec.query.wire_string() {
-        s.push('?');
-        s.push_str(&q);
-    }
-    s
 }
 
 /// POSIX シェルの single-quote エスケープ（`'` → `'\''`）。
