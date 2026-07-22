@@ -42,6 +42,8 @@ cookie 可否と自動取得は既存フックへの gate 追加で素直に済�
 | **egress** | `Prompt`（既定）／`AlwaysAllow`／`AlwaysStrip`／`Block` | httpmin redirect hop（§5） | fetchmin `StateStore` |
 | **auto-fetch** | `Placeholder`（既定）／`All` | engine `load_all_images`（呼び手 shell・§6） | shell `Storage` |
 
+> **auto-fetch 軸の拡張**: この二値（Placeholder/All）は [`roadmap/22`](22_resource_filter.md)（リソース・フィルタ）で **per-site の種別ごと取得ゲート（候補 manifest＋URL blacklist＋Android overlay パネル）へ具体化・拡張**する。本 §6 の `autofetch-policy`（実装済）はその前身。cookie/egress は本 doc が SoT のまま。
+
 **永続の置き場所を 2 つに分ける**（phasing の独立性のため）:
 
 - **cookie/egress ポリシー**＝fetch 時に fetchmin/httpmin 内で必要 → fetchmin `StateStore`（[`roadmap/06 §4`](06_http_state.md) の `get/put/remove` 最小 trait）にキー `policy` で行指向 blob（cookies.txt 同型・[`roadmap/06 §5`](06_http_state.md) の永続書式に倣う）。Net 実装が構築時に 1 回ロード（jar と同じ流儀・`net.rs:33`）。
