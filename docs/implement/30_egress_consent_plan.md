@@ -1,6 +1,6 @@
 # implement/30 — egress-consent（redirect の egress 同意・host 先行）
 
-> 状態: 実1 Plan済 · 最終更新: 2026-07-22 · SoT: 設計正典＝[`roadmap/21 §5`](../design/roadmap/21_site_policy.md)（egress ポリシー・分類・PSL デグレード）＋[`roadmap/23 §4.2/§7.3`](../design/roadmap/23_request_spec.md)（RequestSpec 一本化・`take_pending_request`）。本 doc は実装配線（コードアンカー付き）。
+> 状態: 実2b 実装済・検証要（host 完結・独立設計/コードレビュー APPROVE→回収済・`cargo test --workspace` 406 緑・実機 Android enforce 配線は roadmap/06 §8 後の別 closure） · 最終更新: 2026-07-22 · SoT: 設計正典＝[`roadmap/21 §5`](../design/roadmap/21_site_policy.md)（egress ポリシー・分類・PSL デグレード）＋[`roadmap/23 §4.2/§7.3`](../design/roadmap/23_request_spec.md)（RequestSpec 一本化・`take_pending_request`）。本 doc は実装配線（コードアンカー付き）。
 > closure: `egress-consent`（`site-policy` phasing ③・`request-spec` phasing ③）。前提 closure＝`request-spec-core`（完遂）・`net-inspector`（完遂＝本 closure の土台）。
 > **本 closure は host 先行**。Android の enforce 配線は [`roadmap/06 §8`](../design/roadmap/06_http_state.md)（hal-android fetchmin 配線）後の別 closure。本 closure で hal-android に触れるのは**共有 enum 消費側の網羅 match への腕追加のみ**（workspace green 維持のため機械的に必須・enforce ではない）。
 

@@ -456,8 +456,10 @@ impl EngineWorker {
     ) -> Option<UserEvent> {
         let top = self.pending_egress_top.take();
         let spec = self.pending_egress.take();
+        // 不変条件: gate 停止時は on_gate が必ず先行するゆえ EgressBlocked 検知時の
+        // take_pending_request は Some＝pending/top は対で揃う。揃わない（stale リンク・
+        // 二重クリック）場合は再ナビ起点が信頼できないため home へ安全に落とす（Nit-1）。
         let (Some(top), Some(spec)) = (top, spec) else {
-            // pending 無し（stale リンク・二重クリック）→ home へ安全に落とす
             return self.navigate("about:home", width, scale);
         };
         let to_host = spec.url.host.clone();
