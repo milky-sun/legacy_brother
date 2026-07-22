@@ -235,41 +235,11 @@ fn send_request(
     cookie: Option<&str>,
     extra: &[(&str, &str)],
 ) -> Result<(), FetchError> {
-    let mut target = String::from(url.path.as_str());
-    if let Some(q) = &url.query {
-        target.push('?');
-        target.push_str(q);
-    }
-    let host_header = if port == default_port {
-        String::from(url.host.as_str())
-    } else {
-        format!("{}:{}", url.host, port)
-    };
-    let mut req = format!(
-        "GET {target} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n\
-         Accept-Encoding: gzip\r\nUser-Agent: {USER_AGENT}\r\n"
-    );
-    // 注入ヘッダの wire ガード（値は jar/検証子由来＝原則安全だが、ヘッダ行を
-    // 壊す CR/LF・制御文字は機械的に拒否する——wire_safe と同じ流儀）
-    if let Some(c) = cookie {
-        if !header_value_safe(c) {
-            return Err(FetchError::Io);
-        }
-        req.push_str("Cookie: ");
-        req.push_str(c);
-        req.push_str("\r\n");
-    }
-    for (name, value) in extra {
-        if !header_name_safe(name) || !header_value_safe(value) {
-            return Err(FetchError::Io);
-        }
-        req.push_str(name);
-        req.push_str(": ");
-        req.push_str(value);
-        req.push_str("\r\n");
-    }
-    req.push_str("\r\n");
-    stream.write_all(req.as_bytes())?;
+    // データ先行の RequestSpec を組んで wire へ直列化する 2 段（roadmap/23）。
+    // 未編集 spec の to_wire は本関数の旧 inline 構築と byte 一致（回帰の芯）。
+    let spec = spec::build_spec(url, port, default_port, cookie, extra);
+    let wire = spec::to_wire(&spec)?;
+    stream.write_all(&wire)?;
     Ok(())
 }
 
@@ -556,6 +526,9 @@ fn gzip_deflate_slice(data: &[u8]) -> Option<&[u8]> {
     }
     data.get(pos..) // 末尾 8 byte（CRC32+ISIZE）は inflate が読まないので含めてよい
 }
+
+/// 編集可能リクエスト記述子（RequestSpec）とその純関数操作（roadmap/23）。
+pub mod spec;
 
 #[cfg(test)]
 mod tests;
