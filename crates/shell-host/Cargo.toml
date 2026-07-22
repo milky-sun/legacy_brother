@@ -8,6 +8,7 @@ license.workspace = true
 engine = { path = "../engine" }
 hal = { version = "0.1.0", path = "../hal" }
 hal-host = { path = "../hal-host" }
+urlmin = { path = "../urlmin" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
 softbuffer = "0.4.8"

@@ -75,6 +75,11 @@ enum Request {
     /// 未取得画像プレースホルダのクリック → 当該ノードだけ取得して再 render
     /// （遅延リソース読込——roadmap/20）。node は engine の arena index。
     LoadImage { node: usize, width: u32, scale: f32 },
+    /// 「今回だけ」全画像取得（現表示 Document・永続しない——roadmap/21 §6）
+    LoadAllImages { width: u32, scale: f32 },
+    /// 「この site を常に全取得」を per-site でトグル（host を記憶。ON 化で
+    /// 即全取得。以降 navigate 時に自動発火——roadmap/21 §6 autofetch-policy）
+    ToggleAutofetchSite { width: u32, scale: f32 },
     /// 現ページをブックマークへ（worker の display_doc identity を使う）
     AddBookmark,
 }
@@ -119,6 +124,35 @@ struct HistoryRecord {
 
 /// 閲覧履歴の保持上限（古い順に破棄）
 const HISTORY_CAP: usize = 500;
+
+// --- autofetch-policy（roadmap/21 §6）: site キーと集合遷移の純ロジック ---
+
+/// URL から autofetch の site キー（host）を得る。`about:`・host 空（file://）・
+/// parse 不能は None（記憶対象外）。auto-fetch は利便性の選択ゆえ host 近似で足りる
+/// （登録ドメイン厳密性は cookie/egress の課題——roadmap/21 §2）。
+fn site_key(url: &str) -> Option<String> {
+    let u = urlmin::Url::parse(url)?;
+    if u.host.is_empty() {
+        return None;
+    }
+    Some(u.host)
+}
+
+/// autofetch 集合に host が在るか。
+fn autofetch_enabled(set: &[String], host: &str) -> bool {
+    set.iter().any(|h| h == host)
+}
+
+/// host を集合にトグルし、遷移後に「ON か」を返す（純関数・ユニットテスト対象）。
+fn toggle_autofetch(set: &mut Vec<String>, host: &str) -> bool {
+    if let Some(i) = set.iter().position(|h| h == host) {
+        set.remove(i);
+        false
+    } else {
+        set.push(String::from(host));
+        true
+    }
+}
 
 /// 表示中ページ（履歴に積む本体）
 struct Entry {
@@ -183,6 +217,30 @@ impl EngineWorker {
             .get("history")
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default()
+    }
+
+    /// autofetch-policy（roadmap/21 §6）: 「常に全取得」site（host）集合。
+    fn load_autofetch_sites(&self) -> Vec<String> {
+        self.storage
+            .get("autofetch_sites")
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default() // 壊れた JSON は空扱い（寛容・bookmarks と同型）
+    }
+
+    fn save_autofetch_sites(&mut self, set: &[String]) {
+        if let Ok(json) = serde_json::to_vec(set) {
+            self.storage.put("autofetch_sites", &json);
+        }
+    }
+
+    /// 当該 URL の site が「常に全取得」指定なら doc に全画像を載せる
+    /// （navigate/reload の成功パスから呼ぶ。engine 既存 API・fetchmin 非依存）。
+    fn maybe_autofetch(&mut self, doc: &mut engine::Document) {
+        if let Some(host) = site_key(&doc.final_url) {
+            if autofetch_enabled(&self.load_autofetch_sites(), &host) {
+                self.engine.load_all_images(doc, &self.net);
+            }
+        }
     }
 
     /// 現在ページをブックマークに追加（URL 重複は title 更新）
@@ -256,8 +314,10 @@ impl EngineWorker {
     /// URL へ移動。成功は履歴に push・失敗はエラーページ（積まない）
     fn navigate(&mut self, url: &str, width: u32, scale: f32) -> Option<UserEvent> {
         match self.load_or_internal(url) {
-            Ok(doc) => {
+            Ok(mut doc) => {
                 self.record_history(&doc.final_url, &doc.title);
+                // 「常に全取得」site なら push 前に全画像を載せる（roadmap/21 §6）
+                self.maybe_autofetch(&mut doc);
                 self.overlay = None;
                 // forward 履歴を切り捨てて push
                 if !self.history.is_empty() {
@@ -304,8 +364,10 @@ impl EngineWorker {
         // 単位・解除は shell 責務——roadmap/06 §7）
         self.net.set_force_revalidate(true);
         let ev = match self.load_or_internal(&url) {
-            Ok(doc) => {
+            Ok(mut doc) => {
                 self.overlay = None;
+                // reload も fresh load ゆえ「常に全取得」site を尊重（roadmap/21 §6）
+                self.maybe_autofetch(&mut doc);
                 if from_overlay {
                     // navigate 扱い: forward を切り捨てて push（navigate() 成功
                     // パスと同型）。エラーからの初到達なので閲覧履歴にも記録し
@@ -380,6 +442,35 @@ impl EngineWorker {
         self.make_rendered(width, scale, false)
     }
 
+    /// 「今回だけ」全画像取得（roadmap/21 §6）。現表示 Document に load_all_images
+    /// し、現スクロールのまま再 render（永続しない）。
+    fn load_all_now(&mut self, width: u32, scale: f32) -> Option<UserEvent> {
+        let doc = self
+            .overlay
+            .as_mut()
+            .or_else(|| self.history.get_mut(self.pos).map(|e| &mut e.doc))?;
+        self.engine.load_all_images(doc, &self.net);
+        self.make_rendered(width, scale, false)
+    }
+
+    /// 「この site を常に全取得」をトグル（roadmap/21 §6）。現表示ページの host を
+    /// 記憶集合にトグルし永続。ON 化時は即 load_all_images。host 不能/`about:` は
+    /// no-op（None ゆえ UI 無反応）。
+    fn toggle_autofetch_site(&mut self, width: u32, scale: f32) -> Option<UserEvent> {
+        let host = self.display_doc().and_then(|d| site_key(&d.final_url))?;
+        let mut set = self.load_autofetch_sites();
+        let now_on = toggle_autofetch(&mut set, &host);
+        self.save_autofetch_sites(&set);
+        if now_on {
+            let doc = self
+                .overlay
+                .as_mut()
+                .or_else(|| self.history.get_mut(self.pos).map(|e| &mut e.doc))?;
+            self.engine.load_all_images(doc, &self.net);
+        }
+        self.make_rendered(width, scale, false)
+    }
+
     /// about: の内部ページ（自前エンジンで描画する dogfooding）
     fn internal_page_html(&self, url: &str) -> Option<String> {
         match url {
@@ -394,6 +485,8 @@ impl EngineWorker {
                  <li>ホイール・↑↓・PageUp/Down: スクロール</li>\
                  <li>Cmd+R: リロード / Cmd+[ ]: 戻る・進む</li>\
                  <li>Cmd+D: ブックマーク追加 / Cmd+B: 一覧 / Cmd+Y: 履歴</li>\
+                 <li>画像クリック: 個別取得 / Cmd+I: 全取得（今回だけ） / \
+                 Cmd+Shift+I: この site を常に全取得</li>\
                  </ul>\
                  <p><a href=\"https://example.com/\">example.com を開く</a></p>\
                  </body></html>",
@@ -425,6 +518,12 @@ fn run_worker(rx: Receiver<Request>, proxy: EventLoopProxy<UserEvent>) {
             Request::Rerender { width, scale } => w.rerender(width, scale),
             Request::LoadImage { node, width, scale } => {
                 w.load_image(node, width, scale)
+            }
+            Request::LoadAllImages { width, scale } => {
+                w.load_all_now(width, scale)
+            }
+            Request::ToggleAutofetchSite { width, scale } => {
+                w.toggle_autofetch_site(width, scale)
             }
             Request::AddBookmark => {
                 w.add_bookmark();
@@ -815,6 +914,22 @@ impl App {
                         "d" => self.dispatch(Request::AddBookmark),
                         "b" => self.nav_url(String::from("about:bookmarks")),
                         "y" => self.nav_url(String::from("about:history")),
+                        // 全画像取得（roadmap/21 §6）: Cmd+I=今回だけ /
+                        // Cmd+Shift+I=この site を常に。未表示は no-op（LoadImage
+                        // と同様 loading フラグは立てない＝素早い再 render）
+                        "i" | "I" if self.page_frame.is_some() => {
+                            if self.mods.shift_key() {
+                                self.dispatch(Request::ToggleAutofetchSite {
+                                    width,
+                                    scale,
+                                });
+                            } else {
+                                self.dispatch(Request::LoadAllImages {
+                                    width,
+                                    scale,
+                                });
+                            }
+                        }
                         _ => {}
                     }
                 } else {
@@ -1190,5 +1305,36 @@ mod tests {
             UserEvent::Rendered { reset_scroll, .. } => assert!(!reset_scroll),
             _ => panic!("expected Rendered"),
         }
+    }
+
+    // --- autofetch-policy（roadmap/21 §6） ---
+
+    /// site_key は http(s) の host を返し、host を持たない URL は None
+    #[test]
+    fn site_key_extracts_host_only() {
+        assert_eq!(site_key("https://example.com/a/b?x=1").as_deref(), Some("example.com"));
+        assert_eq!(site_key("http://Sub.Example.COM:8080/").as_deref(), Some("sub.example.com")); // urlmin が host を小文字化
+        assert_eq!(site_key("about:home"), None);
+        assert_eq!(site_key("file:///tmp/x.html"), None); // file:// は host 空
+        assert_eq!(site_key("not a url"), None);
+    }
+
+    /// トグルの集合遷移（純関数）: 追加→ON・再度→OFF、enabled 照会と整合
+    #[test]
+    fn toggle_autofetch_roundtrip() {
+        let mut set: Vec<String> = Vec::new();
+        assert!(!autofetch_enabled(&set, "example.com"));
+        assert!(toggle_autofetch(&mut set, "example.com")); // ON
+        assert!(autofetch_enabled(&set, "example.com"));
+        assert_eq!(set.len(), 1);
+        // 別 host は独立
+        assert!(!autofetch_enabled(&set, "other.jp"));
+        assert!(toggle_autofetch(&mut set, "other.jp"));
+        assert_eq!(set.len(), 2);
+        // 再トグルで OFF・集合から除去
+        assert!(!toggle_autofetch(&mut set, "example.com"));
+        assert!(!autofetch_enabled(&set, "example.com"));
+        assert!(autofetch_enabled(&set, "other.jp")); // 他は残る
+        assert_eq!(set.len(), 1);
     }
 }

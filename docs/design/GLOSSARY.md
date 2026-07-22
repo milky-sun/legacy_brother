@@ -31,6 +31,7 @@ closure＝「独立して収束させたい設計のまとまり」。名は意�
 | `lazy-resources` | [`roadmap/20`](roadmap/20_lazy_resources.md)・crates/{engine,shell-host,hal-android}・android/ | 遅延リソース読込（img を既定 placeholder＋caption・ユーザークリックで取得・DEVELOPMENT §1.2① fetch-minimal の実装）。Android 配線＝tap-to-load（[`implement/23`](../implement/23_lazy_image_android_plan.md)・2026-07-22・device 検証済） |
 | `threat-hardening` | [`roadmap/19`](roadmap/19_threat_hardening.md) | サイト側妨害への設計耐性（fuchrome カタログ対応・資源バジェット＝tokenizer のトークン数/タグ属性数上限〔生バイトは httpmin `MAX_BODY_BYTES`〕・spec カバレッジ方針・設計哲学） |
 | `site-policy` | [`roadmap/21`](roadmap/21_site_policy.md) | 細粒度ポリシー層（cookie/egress/自動取得の per-site ユーザー制御。egress 同意＝redirect gate-and-return。設計＋独立レビュー APPROVE 済＝2026-07-22。実装 phasing＝autofetch-policy／cookie-policy／egress-consent） |
+| `autofetch-policy` | [`roadmap/21 §6`](roadmap/21_site_policy.md)・[`implement/25`](../implement/25_autofetch_policy_plan.md)・crates/shell-host | site-policy phasing ①＝全画像取得の per-site 記憶（host キー・navigate 自動発火・Cmd+I/Cmd+Shift+I）。host 実装済（2026-07-22・engine 無改変）・Android UI は follow-up |
 | `doc-system` | [`DEVELOPMENT.md`](DEVELOPMENT.md) | 文書体系そのもの（kagemusha 移植）。本体 doc はタグ運用対象外のため設計日タグには現れない |
 | `index` | —（closure でない） | 複数 closure を束ねる親見出し・概説 |
 
