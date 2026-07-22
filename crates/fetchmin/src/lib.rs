@@ -23,13 +23,16 @@ use httpmin::{
 use urlmin::Url;
 
 pub use cache::{CacheEntry, CACHE_INDEX_KEY, MAX_CACHE_ENTRY_BYTES, MAX_CACHE_TOTAL_BYTES};
-pub use cookie::Jar;
-pub use policy::EgressPolicy;
+pub use cookie::{CookieView, Jar};
+pub use policy::{CookiePolicy, EgressPolicy};
 /// net-inspector の記録が参照する送出記述子（roadmap/23）を再エクスポート。
 pub use httpmin::spec::{Header, Param, Source};
 
 /// egress ポリシーの永続キー（cookie blob 同型の行指向・host\tpolicy）。
 pub const EGRESS_POLICY_KEY: &str = "egress_policy";
+
+/// cookie ポリシーの永続キー（host\ttoken 行・cookie 本体 blob とは別・roadmap/21 §4）。
+pub const COOKIE_POLICY_KEY: &str = "cookie_policy";
 
 /// Cookie jar blob の保存キー
 pub const COOKIES_KEY: &str = "cookies";
@@ -530,18 +533,32 @@ pub fn fetch(
     Ok(res)
 }
 
-/// 起動時の jar 復元（blob 破損は空 jar——roadmap/06 §5）
+/// 起動時の jar 復元（blob 破損は空 jar——roadmap/06 §5）。
+/// cookie 本体に続けて per-host ポリシー（roadmap/21 §4）も別キーから復元する。
 pub fn load_jar(store: &dyn StateStore, now_unix: u64) -> Jar {
-    match store.get(COOKIES_KEY) {
+    let mut jar = match store.get(COOKIES_KEY) {
         Some(blob) => Jar::deserialize(&blob, now_unix),
         None => Jar::new(),
+    };
+    if let Some(blob) = store.get(COOKIE_POLICY_KEY) {
+        jar.load_policies(&blob);
     }
+    jar
 }
 
 fn persist_jar(store: &mut dyn StateStore, jar: &mut Jar) {
     if jar.is_dirty() {
         store.put(COOKIES_KEY, &jar.serialize());
         jar.clear_dirty();
+    }
+}
+
+/// cookie ポリシーテーブルを永続化して policy_dirty を落とす（`persist_jar` と同型・
+/// cookie 本体 blob とは別キー）。呼び手は set_cookie_policy（hal 実装）。
+pub fn persist_cookie_policy(store: &mut dyn StateStore, jar: &mut Jar) {
+    if jar.is_policy_dirty() {
+        store.put(COOKIE_POLICY_KEY, &jar.serialize_policies());
+        jar.clear_policy_dirty();
     }
 }
 

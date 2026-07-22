@@ -15,7 +15,9 @@ use hal::{Net, NetError, Response};
 use crate::connector::{build_tls_config, HostConnector};
 use crate::storage::HostStorage;
 
-use fetchmin::{Disposition, EgressGuard, EgressPolicy, OnceDecision, RequestRecord};
+use fetchmin::{
+    CookiePolicy, CookieView, Disposition, EgressGuard, EgressPolicy, OnceDecision, RequestRecord,
+};
 use httpmin::spec::RequestSpec;
 
 /// fetch ログ保持上限（リングバッファ・超過は先頭 drain。メモリ上限の明示宣言＝DEVELOPMENT §4）。
@@ -85,6 +87,26 @@ impl HostNet {
     /// egress gate: consent 決定の 1-fetch オーバーライドを set（再ナビ前に呼ぶ）。
     pub fn set_egress_once(&self, once: OnceDecision) {
         self.egress.borrow_mut().set_once(once);
+    }
+
+    /// cookie-policy: per-host cookie ポリシーを設定して永続（Allow/Deny/SessionOnly——
+    /// roadmap/21 §4）。trait 面でなく inherent（`set_egress_policy` 前例と同型）。
+    /// state と jar は別 RefCell ゆえ同時 borrow_mut で panic しない。
+    pub fn set_cookie_policy(&self, host: &str, policy: CookiePolicy) {
+        self.jar.borrow_mut().set_policy(host, policy);
+        let mut state = self.state.borrow_mut();
+        let mut jar = self.jar.borrow_mut();
+        fetchmin::persist_cookie_policy(&mut *state, &mut jar);
+    }
+
+    /// cookie-policy: 非既定ポリシーの一覧（UI 用・host 昇順）。
+    pub fn cookie_policy_list(&self) -> Vec<(String, CookiePolicy)> {
+        self.jar.borrow().policy_list()
+    }
+
+    /// cookie-policy: 保管 cookie のサマリ（UI 用・値は含めない）。
+    pub fn cookie_views(&self) -> Vec<CookieView> {
+        self.jar.borrow().views()
     }
 
     /// net-inspector: 直近 fetch ログのスナップショット（新しい順でなく記録順・shell が並べ替え）。
@@ -599,5 +621,57 @@ mod tests {
         net.set_egress_once(OnceDecision::Allow);
         let res = net.fetch(&url).unwrap();
         assert_eq!(res.body, b"arrived", "once=Allow で gate hop を通す");
+    }
+
+    // ---- cookie-policy（roadmap/21 §4）E2E ----
+
+    #[test]
+    fn cookie_deny_suppresses_send() {
+        // 1) cookie を仕込む 2) その host を Deny 3) 再取得で Cookie ヘッダが載らない。
+        // /echo は受けた Cookie 行を body に映す（jar の送出を E2E で確認）。
+        let (base, _) = spawn_server(vec![
+            Box::new(|_| {
+                String::from(
+                    "HTTP/1.1 200 OK\r\nSet-Cookie: sid=1; Path=/\r\n\
+                     Cache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+                )
+            }),
+            Box::new(|req: &str| {
+                let cookie = req
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("cookie:"))
+                    .unwrap_or("(no cookie)")
+                    .to_string();
+                body_resp("Cache-Control: no-store\r\n", &cookie)
+            }),
+        ]);
+        // 前回実行の永続ポリシーを消す（残っていると /set が store 段階で拒否され
+        // 「送出抑止」でなく「未保存」で緑になり弁別力が落ちる＝コードレビュー Nit-1）。
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join("lb_net_state_cookie_deny"));
+        let net = test_net("cookie_deny");
+        // 送出先 host（127.0.0.1）で Deny（spawn_server は 127.0.0.1 bind）
+        net.fetch(&format!("{base}/set")).unwrap();
+        net.set_cookie_policy("127.0.0.1", CookiePolicy::Deny);
+        let res = net.fetch(&format!("{base}/echo")).unwrap();
+        let body = String::from_utf8_lossy(&res.body);
+        assert!(!body.contains("sid=1"), "Deny host へ cookie を送らない: {body}");
+    }
+
+    #[test]
+    fn cookie_policy_persists_across_new_net() {
+        // set_cookie_policy → 同じ state dir で新 HostNet を建てても Deny が復元される。
+        let dir = std::env::temp_dir().join("lb_net_state_cookie_persist");
+        let _ = std::fs::remove_dir_all(&dir); // 前回実行の残骸を消して決定的に（Nit-1 と同旨）
+        {
+            let net = HostNet::new(HostStorage::with_dir(dir.clone()).unwrap());
+            net.set_cookie_policy("e.com", CookiePolicy::Deny);
+            assert_eq!(net.cookie_policy_list(), vec![(String::from("e.com"), CookiePolicy::Deny)]);
+        }
+        let net2 = HostNet::new(HostStorage::with_dir(dir).unwrap());
+        assert_eq!(
+            net2.cookie_policy_list(),
+            vec![(String::from("e.com"), CookiePolicy::Deny)],
+            "policy が別プロセス相当で復元される"
+        );
     }
 }

@@ -3,11 +3,14 @@
 //! 契約の正準は docs/design/roadmap/06_http_state.md §5〜6。
 //! 意図的逸脱（PSL 不採用・SameSite は保存のみ）も同 §6 が正準。
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use urlmin::Url;
+
+use crate::policy::CookiePolicy;
 
 // ---- 稼働に効く値（roadmap/06 §9） ----
 
@@ -65,11 +68,30 @@ pub struct Cookie {
     pub last_access_unix: u64,
 }
 
+/// UI 表示用の cookie サマリ（roadmap/21 §4 の「現在の cookie 一覧」）。
+/// **値は含めない**——診断ページ（about:cookies）に保管中の秘密を晒さない（計画 §1-4）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CookieView {
+    pub domain: String,
+    pub name: String,
+    pub path: String,
+    pub secure: bool,
+    pub http_only: bool,
+    /// 永続でない（expiry 無し）＝プロセス終了で消える。
+    pub session: bool,
+}
+
 /// Cookie jar。時刻は set_now で注入（no_std で時計を持たない——roadmap/06 §4）。
 pub struct Jar {
     cookies: Vec<Cookie>,
     now_unix: u64,
     dirty: bool,
+    /// per-host cookie ポリシー（roadmap/21 §4）。Allow（既定）は載せない。
+    /// enforce は `header_for`/`store_from` の前段。永続は cookie blob とは別キー
+    /// （`crate::COOKIE_POLICY_KEY`・orchestration は lib.rs＝cookie.rs は StateStore 非依存）。
+    policies: BTreeMap<String, CookiePolicy>,
+    /// policy テーブルの永続 dirty（cookie 本体の `dirty` とは独立）。
+    policy_dirty: bool,
 }
 
 impl Default for Jar {
@@ -84,6 +106,8 @@ impl Jar {
             cookies: Vec::new(),
             now_unix: 0,
             dirty: false,
+            policies: BTreeMap::new(),
+            policy_dirty: false,
         }
     }
 
@@ -107,12 +131,114 @@ impl Jar {
         self.cookies.is_empty()
     }
 
+    // ---- per-host cookie ポリシー（roadmap/21 §4・EgressGuard と対称） ----
+
+    /// host のポリシー（未設定＝既定 Allow）。
+    pub fn policy_for(&self, host: &str) -> CookiePolicy {
+        self.policies.get(host).copied().unwrap_or_default()
+    }
+
+    /// host のポリシーを設定（Allow はエントリ削除＝既定へ戻す）。policy_dirty を立てる。
+    pub fn set_policy(&mut self, host: &str, policy: CookiePolicy) {
+        match policy {
+            CookiePolicy::Allow => {
+                self.policies.remove(host);
+            }
+            _ => {
+                self.policies.insert(host.to_string(), policy);
+            }
+        }
+        self.policy_dirty = true;
+    }
+
+    /// policy テーブルに永続すべき変更があるか（cookie 本体の dirty とは独立）。
+    pub fn is_policy_dirty(&self) -> bool {
+        self.policy_dirty
+    }
+    pub fn clear_policy_dirty(&mut self) {
+        self.policy_dirty = false;
+    }
+
+    /// policy テーブルを `host\ttoken` 行へ直列化（Allow=既定は書かない・egress blob 同型）。
+    /// host は tab/改行を含まない（urlmin が保証）ため escape 不要（egress と同基準）。
+    pub fn serialize_policies(&self) -> Vec<u8> {
+        let mut out = String::new();
+        for (host, p) in &self.policies {
+            if *p == CookiePolicy::Allow {
+                continue;
+            }
+            out.push_str(host);
+            out.push('\t');
+            out.push_str(p.token());
+            out.push('\n');
+        }
+        out.into_bytes()
+    }
+
+    /// `host\ttoken` blob から policy テーブルを復元（破損行・未知トークンは skip）。
+    pub fn load_policies(&mut self, blob: &[u8]) {
+        let Ok(text) = core::str::from_utf8(blob) else {
+            return;
+        };
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some((host, tok)) = line.split_once('\t') {
+                if let Some(p) = CookiePolicy::from_token(tok) {
+                    // Allow は既定ゆえ載せない（Deny/SessionOnly のみ保持）
+                    if p != CookiePolicy::Allow {
+                        self.policies.insert(host.to_string(), p);
+                    }
+                }
+            }
+        }
+        self.policy_dirty = false; // 復元は変更でない
+    }
+
+    /// UI 用の非既定ポリシー一覧（host, policy）を安定順（BTreeMap 順）で返す。
+    pub fn policy_list(&self) -> Vec<(String, CookiePolicy)> {
+        self.policies
+            .iter()
+            .map(|(h, p)| (h.clone(), *p))
+            .collect()
+    }
+
+    /// UI 用の保管 cookie サマリ（値は含めない——計画 §1-4）。
+    pub fn views(&self) -> Vec<CookieView> {
+        self.cookies
+            .iter()
+            .map(|c| CookieView {
+                domain: c.domain.clone(),
+                name: c.name.clone(),
+                path: c.path.clone(),
+                secure: c.secure,
+                http_only: c.http_only,
+                session: c.expiry_unix.is_none(),
+            })
+            .collect()
+    }
+
     /// Set-Cookie 1 本の受理（RFC 6265 §5.2〜5.3 サブセット）。
     /// 拒否は黙って無視（寛容——ブラウザは不正 Cookie で落ちない）。
     pub fn store_from(&mut self, url: &Url, set_cookie: &str) {
-        let Some(parsed) = parse_set_cookie(set_cookie, url, self.now_unix) else {
+        // per-host ポリシー gate（roadmap/21 §4）: Deny は受理しない（no-op）。
+        let policy = self.policy_for(&url.host);
+        if policy == CookiePolicy::Deny {
+            return;
+        }
+        let Some(mut parsed) = parse_set_cookie(set_cookie, url, self.now_unix) else {
             return;
         };
+        // SessionOnly: 永続 cookie を session へ降格（プロセス終了で消える）。
+        // **将来失効ぶんだけ** None 化する——削除指示（過去 expiry / Max-Age<=0）を
+        // 誤って生存させないため（`expired_now` 判定より前に降格させない）。
+        if policy == CookiePolicy::SessionOnly
+            && matches!(parsed.expiry_unix, Some(e) if e > self.now_unix)
+        {
+            parsed.expiry_unix = None;
+        }
         // Secure 属性付きは https 応答からのみ受理（平文からの注入・上書き防止）
         if parsed.secure && url.scheme != "https" {
             return;
@@ -148,6 +274,11 @@ impl Jar {
 
     /// この URL へ送る Cookie ヘッダ値（RFC 6265 §5.4）。送出分の last_access を更新。
     pub fn header_for(&mut self, url: &Url) -> Option<String> {
+        // per-host ポリシー gate（roadmap/21 §4）: Deny は送出しない。
+        // SessionOnly/Allow は送出制限なし（差は store 時の永続だけ）。
+        if self.policy_for(&url.host) == CookiePolicy::Deny {
+            return None;
+        }
         let now = self.now_unix;
         let secure_ok = url.scheme == "https";
         let mut matched: Vec<&mut Cookie> = self

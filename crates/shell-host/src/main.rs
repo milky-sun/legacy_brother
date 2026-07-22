@@ -140,6 +140,20 @@ fn site_key(url: &str) -> Option<String> {
     Some(u.host)
 }
 
+/// 訪問履歴 host ∪ 設定済み policy host を重複排除・安定順（sort）で束ねる純ロジック
+/// （cookie マネージャの操作対象＝request host・roadmap/21 §4・設計 Major-1）。worker から
+/// 切り出して env（TestProfile）非依存で純テストできるようにする（設計レビュー Minor）。
+fn merge_policy_hosts(history_hosts: &[String], policy_hosts: &[String]) -> Vec<String> {
+    let mut hosts: Vec<String> = Vec::new();
+    for h in history_hosts.iter().chain(policy_hosts.iter()) {
+        if !hosts.contains(h) {
+            hosts.push(h.clone());
+        }
+    }
+    hosts.sort();
+    hosts
+}
+
 /// 表示中ページ（履歴に積む本体）
 struct Entry {
     doc: engine::Document,
@@ -387,6 +401,11 @@ impl EngineWorker {
         if let Some(decision) = url.strip_prefix("about:egress/") {
             return self.handle_egress_decision(decision, width, scale);
         }
+        // cookie ポリシー決定の傍受（`about:cookie/<policy>/<host>`・roadmap/21 §4）。
+        // `about:cookies`（複数形＝一覧ページ）とは prefix が異なる（`about:cookie/`）。
+        if let Some(rest) = url.strip_prefix("about:cookie/") {
+            return self.handle_cookie_decision(rest, width, scale);
+        }
         match self.load_or_internal(url) {
             Ok(mut doc) => {
                 self.record_history(&doc.final_url, &doc.title);
@@ -484,6 +503,26 @@ impl EngineWorker {
         }
         // 元 top_url を再ナビ（chain 再実行・gate hop で once/policy が効く）
         self.navigate(&top, width, scale)
+    }
+
+    /// cookie ポリシー決定（`about:cookie/<policy>/<host>` リンク由来・roadmap/21 §4）。
+    /// `rest` = `<policy_token>/<host>`（policy token に '/' 無し・host に '/' 無し＝urlmin
+    /// 検証済ゆえ split_once('/') で健全に分解できる）。設定後 about:cookies を再描画する。
+    fn handle_cookie_decision(
+        &mut self,
+        rest: &str,
+        width: u32,
+        scale: f32,
+    ) -> Option<UserEvent> {
+        // 不正形（host 欠落・未知トークン・host 空）は設定せず一覧へ戻す（安全側）。
+        if let Some((tok, host)) = rest.split_once('/') {
+            if let Some(policy) = hal_host::CookiePolicy::from_token(tok) {
+                if !host.is_empty() {
+                    self.net.set_cookie_policy(host, policy);
+                }
+            }
+        }
+        self.navigate("about:cookies", width, scale)
     }
 
     fn reload(&mut self, width: u32, scale: f32) -> Option<UserEvent> {
@@ -626,7 +665,9 @@ impl EngineWorker {
                  <li>Cmd+D: ブックマーク追加 / Cmd+B: 一覧 / Cmd+Y: 履歴</li>\
                  <li>画像クリック: 個別取得 / Cmd+I: 全取得（今回だけ） / \
                  Cmd+Shift+I: この site を常に全取得</li>\
-                 <li><a href=\"about:network\">about:network</a>: 通信ログ（診断）</li>\
+                 <li>Cmd+K: Cookie 設定（サイト別 許可/拒否/セッション）</li>\
+                 <li><a href=\"about:network\">about:network</a>: 通信ログ（診断） / \
+                 <a href=\"about:cookies\">about:cookies</a>: Cookie 設定</li>\
                  </ul>\
                  <p><a href=\"https://example.com/\">example.com を開く</a></p>\
                  </body></html>",
@@ -637,8 +678,34 @@ impl EngineWorker {
             // dogfood レンダリング。about: は net を経由せず組む（load_or_internal）ゆえ
             // 自分自身をログ汚染しない。
             "about:network" => Some(network_page(&self.net.request_log())),
+            // cookie-policy（roadmap/21 §4）: per-host 可否設定＋保管 cookie 一覧を
+            // dogfood レンダリング。about: は net を経由しないゆえ自分自身に cookie は無い。
+            "about:cookies" => Some(cookies_page(
+                &self.cookie_policy_hosts(),
+                &self.net.cookie_views(),
+                &self.net.cookie_policy_list(),
+            )),
             _ => None,
         }
+    }
+
+    /// cookie マネージャの操作対象 host（＝enforce キー＝**request host**）。
+    /// 訪問履歴の host ∪ 設定済み policy host を重複排除・安定順で返す。cookie の
+    /// **Domain 属性ではなく request host** でキーする（policy 評価と一致・設計 Major-1）。
+    /// cookie 一覧の domain は情報表示のみで actionable にしない（別キー空間だから）。
+    fn cookie_policy_hosts(&self) -> Vec<String> {
+        let history_hosts: Vec<String> = self
+            .load_history_log()
+            .iter()
+            .filter_map(|r| site_key(&r.url))
+            .collect();
+        let policy_hosts: Vec<String> = self
+            .net
+            .cookie_policy_list()
+            .into_iter()
+            .map(|(h, _)| h)
+            .collect();
+        merge_policy_hosts(&history_hosts, &policy_hosts)
     }
 }
 
@@ -805,6 +872,94 @@ fn network_page(log: &[hal_host::RequestRecord]) -> String {
     format!(
         "<html><head><title>通信ログ</title></head><body>{body}</body></html>"
     )
+}
+
+/// cookie 管理ページ（roadmap/21 §4）。per-host の可否設定（Allow/Deny/SessionOnly）と
+/// 保管中の cookie 一覧（**値は出さない**——診断ページに秘密を晒さない）を dogfood 描画する。
+/// 決定リンクは `about:cookie/<policy>/<host>` で shell が傍受する（handle_cookie_decision）。
+///
+/// **操作対象の `hosts` は request host**（訪問履歴＋設定済み policy host）で、policy 評価の
+/// キーと一致する（設計 Major-1）。cookie 一覧の `domain`（Set-Cookie の Domain 属性）は
+/// **情報表示のみ**で actionable にしない——別キー空間ゆえ「domain を拒否」しても実 request
+/// host（サブドメイン等）へは効かず under-enforcement になるため。cross-subdomain や
+/// third-party（サブリソース host）は本 closure の範囲外（roadmap/21 §4）。
+fn cookies_page(
+    hosts: &[String],
+    views: &[hal_host::CookieView],
+    policies: &[(String, hal_host::CookiePolicy)],
+) -> String {
+    let mut body = String::from("<h1>Cookie 設定</h1>");
+    body.push_str(
+        "<p>ポリシーは<strong>訪問先サイト（host）ごと</strong>に効きます。</p>",
+    );
+    // 設定済みポリシー（非既定のみ・既定 Allow は載らない）を先に見せる。
+    body.push_str("<h2>サイト別ポリシー</h2>");
+    if policies.is_empty() {
+        body.push_str("<p>すべて既定（Allow）です。</p>");
+    } else {
+        body.push_str("<ul>");
+        for (host, p) in policies {
+            body.push_str(&format!(
+                "<li>{}: {}</li>",
+                engine::escape_html(host),
+                cookie_policy_label(*p)
+            ));
+        }
+        body.push_str("</ul>");
+    }
+    // ポリシー変更（訪問した request host に allow/deny/session リンク＝enforce キーと一致）。
+    if hosts.is_empty() {
+        body.push_str("<p>設定対象のサイトがありません（サイトを訪問すると現れます）。</p>");
+    } else {
+        body.push_str("<h2>ポリシー変更</h2><ul>");
+        for host in hosts {
+            let esc = engine::escape_html(host);
+            body.push_str(&format!(
+                "<li>{esc}: \
+                 <a href=\"about:cookie/allow/{esc}\">許可</a> / \
+                 <a href=\"about:cookie/deny/{esc}\">拒否</a> / \
+                 <a href=\"about:cookie/session/{esc}\">セッションのみ</a></li>"
+            ));
+        }
+        body.push_str("</ul>");
+    }
+    // 保管中の cookie 一覧（値は伏せる・domain/name/path/フラグのみ・**情報表示**）。
+    body.push_str("<h2>保管中の Cookie（情報表示）</h2>");
+    if views.is_empty() {
+        body.push_str("<p>まだありません。</p>");
+    } else {
+        body.push_str("<ul>");
+        for v in views {
+            let mut flags = String::new();
+            if v.secure {
+                flags.push_str(" Secure");
+            }
+            if v.http_only {
+                flags.push_str(" HttpOnly");
+            }
+            flags.push_str(if v.session { " session" } else { " 永続" });
+            body.push_str(&format!(
+                "<li>{} = {}（path {}）{}</li>",
+                engine::escape_html(&v.domain),
+                engine::escape_html(&v.name),
+                engine::escape_html(&v.path),
+                engine::escape_html(flags.trim())
+            ));
+        }
+        body.push_str("</ul>");
+    }
+    format!(
+        "<html><head><title>Cookie 設定</title></head><body>{body}</body></html>"
+    )
+}
+
+/// cookie ポリシーの表示名（roadmap/21 §4）。
+fn cookie_policy_label(p: hal_host::CookiePolicy) -> &'static str {
+    match p {
+        hal_host::CookiePolicy::Allow => "許可",
+        hal_host::CookiePolicy::Deny => "拒否",
+        hal_host::CookiePolicy::SessionOnly => "セッションのみ",
+    }
 }
 
 /// egress 同意ページ（roadmap/21 §5・roadmap/23 §5）。gate で停止した送出リクエストの
@@ -1213,6 +1368,7 @@ impl App {
                         "d" => self.dispatch(Request::AddBookmark),
                         "b" => self.nav_url(String::from("about:bookmarks")),
                         "y" => self.nav_url(String::from("about:history")),
+                        "k" => self.nav_url(String::from("about:cookies")),
                         // 全画像取得（roadmap/21 §6）: Cmd+I=今回だけ /
                         // Cmd+Shift+I=この site を常に。未表示は no-op（LoadImage
                         // と同様 loading フラグは立てない＝素早い再 render）
@@ -1827,5 +1983,104 @@ mod tests {
         assert!(w.overlay.is_none(), "cancel で overlay を畳む");
         assert!(w.pending_egress.is_none(), "pending を消費");
         assert!(w.pending_egress_top.is_none());
+    }
+
+    // --- cookie-policy（roadmap/21 §4） ---
+
+    #[test]
+    fn cookies_page_renders_policies_cookies_and_links() {
+        // 操作 host（request host）は cookie domain と別に渡す（Major-1）
+        let hosts = vec![String::from("www.shop.example"), String::from("ads.example")];
+        let views = vec![hal_host::CookieView {
+            domain: String::from("shop.example"), // Domain 属性＝情報表示のみ
+            name: String::from("cart"),
+            path: String::from("/"),
+            secure: true,
+            http_only: false,
+            session: false,
+        }];
+        let policies = vec![(String::from("ads.example"), hal_host::CookiePolicy::Deny)];
+        let page = cookies_page(&hosts, &views, &policies);
+        // 設定済みポリシー
+        assert!(page.contains("ads.example"), "ポリシー済み host を表示");
+        assert!(page.contains("拒否"));
+        // 保管 cookie（値は出さない・domain は情報表示）
+        assert!(page.contains("shop.example"));
+        assert!(page.contains("cart"));
+        assert!(page.contains("Secure"));
+        // 変更リンクは request host に付く（cookie domain には付かない）
+        assert!(page.contains("about:cookie/deny/www.shop.example"));
+        assert!(page.contains("about:cookie/allow/ads.example"));
+        assert!(page.contains("about:cookie/session/www.shop.example"));
+        // cookie の Domain 属性（shop.example）を actionable キーにしない（Major-1）
+        assert!(!page.contains("about:cookie/deny/shop.example"));
+    }
+
+    #[test]
+    fn cookies_page_empty_hint() {
+        let page = cookies_page(&[], &[], &[]);
+        assert!(page.contains("すべて既定"), "ポリシー無しの hint");
+        assert!(page.contains("設定対象のサイトがありません"), "操作 host 無しの hint");
+        assert!(page.contains("まだありません"), "cookie 無しの hint");
+    }
+
+    #[test]
+    fn cookies_page_escapes_html() {
+        // domain/name は urlmin で衛生化されるが、描画側の escape を防御的に検証
+        let views = vec![hal_host::CookieView {
+            domain: String::from("e.com"),
+            name: String::from("<script>"),
+            path: String::from("/"),
+            secure: false,
+            http_only: false,
+            session: true,
+        }];
+        let page = cookies_page(&[], &views, &[]);
+        assert!(!page.contains("<script>"), "cookie 名を escape");
+        assert!(page.contains("&lt;script&gt;"));
+    }
+
+    #[test]
+    fn merge_policy_hosts_dedups_and_sorts() {
+        // 操作 host は request host（履歴）∪ 設定済み policy host（Major-1）。純ロジックゆえ
+        // env（TestProfile）非依存でテストする（並列フレーク回避＝設計レビュー Minor）。
+        let history = vec![
+            String::from("www.a.com"),
+            String::from("b.com"),
+            String::from("www.a.com"), // 重複
+        ];
+        let policy = vec![String::from("c.com"), String::from("b.com")]; // b.com は履歴と重複
+        assert_eq!(
+            merge_policy_hosts(&history, &policy),
+            vec![String::from("b.com"), String::from("c.com"), String::from("www.a.com")],
+            "履歴 host ∪ policy host を重複排除・安定順"
+        );
+    }
+
+    #[test]
+    fn worker_cookie_decision_sets_policy_and_shows_list() {
+        let _p = TestProfile::new("lb_shell_cookie_decision");
+        let mut w = EngineWorker::new().expect("worker");
+        let ev = w.handle_cookie_decision("deny/e.com", 800, 1.0).expect("rendered");
+        match ev {
+            UserEvent::Rendered { page_url, .. } => assert_eq!(page_url, "about:cookies"),
+            _ => panic!("expected Rendered"),
+        }
+        assert_eq!(
+            w.net.cookie_policy_list(),
+            vec![(String::from("e.com"), hal_host::CookiePolicy::Deny)],
+            "policy が設定される"
+        );
+    }
+
+    #[test]
+    fn worker_cookie_decision_malformed_is_noop() {
+        let _p = TestProfile::new("lb_shell_cookie_malformed");
+        let mut w = EngineWorker::new().expect("worker");
+        // host 欠落・未知トークン・空 host は設定せず一覧へ戻す（クラッシュしない）
+        w.handle_cookie_decision("deny", 800, 1.0);
+        w.handle_cookie_decision("bogus/e.com", 800, 1.0);
+        w.handle_cookie_decision("deny/", 800, 1.0);
+        assert!(w.net.cookie_policy_list().is_empty(), "不正形は無視");
     }
 }

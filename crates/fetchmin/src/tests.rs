@@ -140,6 +140,110 @@ fn cookie_session_vs_persistent_serialization() {
     assert!(!h.contains("sess"));
 }
 
+// ==== cookie: per-host ポリシー gate（roadmap/21 §4・cookie-policy） ====
+
+#[test]
+fn cookie_policy_deny_blocks_send_and_receive() {
+    use crate::policy::CookiePolicy;
+    let mut j = jar_at(NOW);
+    // 先に cookie を仕込んでから Deny を掛ける（既存分の送出も止まる）
+    j.store_from(&url("https://e.com/"), "sid=1; Max-Age=1000");
+    assert_eq!(j.len(), 1);
+    j.set_policy("e.com", CookiePolicy::Deny);
+    // 送出しない
+    assert!(j.header_for(&url("https://e.com/")).is_none(), "Deny は送出しない");
+    // 受理しない（no-op・保管数不変）
+    j.store_from(&url("https://e.com/"), "new=2; Max-Age=1000");
+    assert_eq!(j.len(), 1, "Deny は Set-Cookie を受理しない");
+    // 別 host は影響を受けない（host 完全一致キー）
+    j.store_from(&url("https://other.com/"), "ok=1; Max-Age=1000");
+    assert!(j.header_for(&url("https://other.com/")).is_some());
+}
+
+#[test]
+fn cookie_policy_session_only_downgrades_persistence() {
+    use crate::policy::CookiePolicy;
+    let mut j = jar_at(NOW);
+    j.set_policy("e.com", CookiePolicy::SessionOnly);
+    // 永続指定でも受理・送出はされる（in-session で使える）
+    j.store_from(&url("https://e.com/"), "p=1; Max-Age=1000");
+    assert_eq!(j.header_for(&url("https://e.com/")).as_deref(), Some("p=1"));
+    // だが serialize には載らない（session へ降格＝永続しない）
+    let blob = j.serialize();
+    let j2 = Jar::deserialize(&blob, NOW);
+    assert!(j2.is_empty(), "SessionOnly は永続化されない");
+}
+
+#[test]
+fn cookie_policy_session_only_still_deletes() {
+    use crate::policy::CookiePolicy;
+    let mut j = jar_at(NOW);
+    j.store_from(&url("https://e.com/"), "x=1; Max-Age=1000");
+    assert_eq!(j.len(), 1);
+    j.set_policy("e.com", CookiePolicy::SessionOnly);
+    // 削除指示（Max-Age=0）は SessionOnly でも生存させず削除する（将来失効のみ降格）
+    j.store_from(&url("https://e.com/"), "x=1; Max-Age=0");
+    assert!(j.is_empty(), "削除指示は SessionOnly でも削除される");
+}
+
+#[test]
+fn cookie_policy_allow_is_default_and_non_regressive() {
+    use crate::policy::CookiePolicy;
+    let mut j = jar_at(NOW);
+    // 未設定＝既定 Allow＝現挙動
+    assert_eq!(j.policy_for("e.com"), CookiePolicy::Allow);
+    j.store_from(&url("https://e.com/"), "a=1; Max-Age=1000");
+    assert_eq!(j.header_for(&url("https://e.com/")).as_deref(), Some("a=1"));
+    // 明示 Allow はエントリを持たない（policy_list に載らない）
+    j.set_policy("e.com", CookiePolicy::Allow);
+    assert!(j.policy_list().is_empty());
+}
+
+#[test]
+fn cookie_policy_serialize_roundtrip_and_corruption() {
+    use crate::policy::CookiePolicy;
+    let mut j = jar_at(NOW);
+    j.set_policy("deny.com", CookiePolicy::Deny);
+    j.set_policy("sess.com", CookiePolicy::SessionOnly);
+    j.set_policy("allow.com", CookiePolicy::Allow); // 既定＝書かれない
+    let blob = j.serialize_policies();
+    let mut j2 = Jar::new();
+    j2.load_policies(&blob);
+    assert_eq!(j2.policy_for("deny.com"), CookiePolicy::Deny);
+    assert_eq!(j2.policy_for("sess.com"), CookiePolicy::SessionOnly);
+    assert_eq!(j2.policy_for("allow.com"), CookiePolicy::Allow); // 既定へ
+    // 非既定 2 件のみ・安定順
+    assert_eq!(
+        j2.policy_list(),
+        vec![
+            (String::from("deny.com"), CookiePolicy::Deny),
+            (String::from("sess.com"), CookiePolicy::SessionOnly),
+        ]
+    );
+    assert!(!j2.is_policy_dirty(), "復元は変更でない");
+    // 破損行・未知トークンは skip
+    let mut j3 = Jar::new();
+    j3.load_policies(b"deny.com\tdeny\nbroken\nx.com\tbogus\n");
+    assert_eq!(j3.policy_for("deny.com"), CookiePolicy::Deny);
+    assert_eq!(j3.policy_for("x.com"), CookiePolicy::Allow, "未知トークンは skip");
+}
+
+#[test]
+fn cookie_views_hide_values() {
+    let mut j = jar_at(NOW);
+    j.store_from(&url("https://e.com/a"), "sid=secret; Path=/a; Max-Age=1000; Secure; HttpOnly");
+    j.store_from(&url("https://e.com/"), "sess=x");
+    let views = j.views();
+    assert_eq!(views.len(), 2);
+    let persistent = views.iter().find(|v| v.name == "sid").unwrap();
+    assert_eq!(persistent.domain, "e.com");
+    assert_eq!(persistent.path, "/a");
+    assert!(persistent.secure && persistent.http_only && !persistent.session);
+    let session = views.iter().find(|v| v.name == "sess").unwrap();
+    assert!(session.session, "expiry 無しは session");
+    // 値は CookieView に含まれない（型に value フィールドが無い＝コンパイル時保証）
+}
+
 #[test]
 fn cookie_deserialize_tolerates_corruption() {
     let good = {
@@ -577,6 +681,21 @@ fn cookies_persist_via_store_and_resend() {
     let mut jar2 = load_jar(&store, NOW + 2);
     let h = jar2.header_for(&url(URL_A)).unwrap();
     assert_eq!(h, "sid=42");
+}
+
+#[test]
+fn cookie_policy_persists_via_store_and_load_jar() {
+    use crate::policy::CookiePolicy;
+    let mut store = MockStore::default();
+    let mut jar = load_jar(&store, NOW);
+    jar.set_policy("deny.com", CookiePolicy::Deny);
+    persist_cookie_policy(&mut store, &mut jar);
+    assert!(store.get(COOKIE_POLICY_KEY).is_some(), "policy blob が書かれる");
+    assert!(!jar.is_policy_dirty(), "永続後は dirty が落ちる");
+    // 別プロセス相当: load_jar が cookie blob と policy blob の両方を復元する
+    let jar2 = load_jar(&store, NOW + 1);
+    assert_eq!(jar2.policy_for("deny.com"), CookiePolicy::Deny);
+    assert_eq!(jar2.policy_for("other.com"), CookiePolicy::Allow);
 }
 
 #[test]

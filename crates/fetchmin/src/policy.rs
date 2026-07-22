@@ -65,6 +65,39 @@ impl EgressPolicy {
     }
 }
 
+/// per-origin の cookie ポリシー（既定 `Allow`＝現挙動・roadmap/21 §4）。
+/// enforce は `Jar::header_for`/`store_from` の前段（httpmin の CookieJar hook）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CookiePolicy {
+    /// 送出・受理とも制限なし（既定・現挙動維持）。
+    #[default]
+    Allow,
+    /// この host へは送出も受理もしない（`cookie_header`=None・`store`=no-op）。
+    Deny,
+    /// 送出/受理はするが永続 cookie を作らせない（プロセス終了で消える session へ降格）。
+    SessionOnly,
+}
+
+impl CookiePolicy {
+    /// 永続トークン。未知トークンは deserialize 側で skip（forward-compat）。
+    pub fn token(&self) -> &'static str {
+        match self {
+            CookiePolicy::Allow => "allow",
+            CookiePolicy::Deny => "deny",
+            CookiePolicy::SessionOnly => "session",
+        }
+    }
+
+    pub fn from_token(s: &str) -> Option<CookiePolicy> {
+        match s {
+            "allow" => Some(CookiePolicy::Allow),
+            "deny" => Some(CookiePolicy::Deny),
+            "session" => Some(CookiePolicy::SessionOnly),
+            _ => None, // 未知は無視＝Allow 扱い（既定）へ安全に落ちる
+        }
+    }
+}
+
 /// redirect 遷移 `from -> to` の egress 判定。
 ///
 /// `cookie`＝jar が `to` へ算出した Cookie ヘッダ値（呼び手が渡す）・`interactive`＝この
@@ -349,5 +382,14 @@ mod tests {
             assert_eq!(EgressPolicy::from_token(p.token()), Some(p));
         }
         assert_eq!(EgressPolicy::from_token("block"), None); // 未知は None（forward-compat）
+    }
+
+    #[test]
+    fn cookie_policy_token_roundtrip() {
+        for p in [CookiePolicy::Allow, CookiePolicy::Deny, CookiePolicy::SessionOnly] {
+            assert_eq!(CookiePolicy::from_token(p.token()), Some(p));
+        }
+        assert_eq!(CookiePolicy::from_token("bogus"), None); // 未知は None（forward-compat）
+        assert_eq!(CookiePolicy::default(), CookiePolicy::Allow); // 既定＝現挙動
     }
 }
