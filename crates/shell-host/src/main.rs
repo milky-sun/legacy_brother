@@ -543,12 +543,17 @@ impl EngineWorker {
                  <li>Cmd+D: ブックマーク追加 / Cmd+B: 一覧 / Cmd+Y: 履歴</li>\
                  <li>画像クリック: 個別取得 / Cmd+I: 全取得（今回だけ） / \
                  Cmd+Shift+I: この site を常に全取得</li>\
+                 <li><a href=\"about:network\">about:network</a>: 通信ログ（診断）</li>\
                  </ul>\
                  <p><a href=\"https://example.com/\">example.com を開く</a></p>\
                  </body></html>",
             )),
             "about:bookmarks" => Some(bookmarks_page(&self.load_bookmarks())),
             "about:history" => Some(history_page(&self.load_history_log())),
+            // net-inspector（roadmap/22 §7.3・roadmap/23 §4.3）: Net 実装内の fetch ログを
+            // dogfood レンダリング。about: は net を経由せず組む（load_or_internal）ゆえ
+            // 自分自身をログ汚染しない。
+            "about:network" => Some(network_page(&self.net.request_log())),
             _ => None,
         }
     }
@@ -639,6 +644,95 @@ fn history_page(log: &[HistoryRecord]) -> String {
     format!(
         "<html><head><title>履歴</title></head><body>{body}</body></html>"
     )
+}
+
+/// net-inspector（roadmap/22 §7.3・roadmap/23 §4.3）: fetch ログを自作エンジンで描画。
+/// 各レコードの帰結（Network/キャッシュ/再検証）・status・サイズ・URL と、送出リクエストの
+/// 「親注入の前提条件」（送った Cookie・query param）を由来タグ付きで見せる。読み取り専用
+/// （編集・再送・エクスポート実行は後続 closure＝egress-consent／forward）。
+fn network_page(log: &[hal_host::RequestRecord]) -> String {
+    let mut body = String::from("<h1>通信ログ</h1>");
+    if log.is_empty() {
+        body.push_str("<p>まだ取得がありません。</p>");
+        return format!(
+            "<html><head><title>通信ログ</title></head><body>{body}</body></html>"
+        );
+    }
+    // 新しい順（記録は古い順ゆえ逆順表示）
+    for rec in log.iter().rev() {
+        body.push_str("<ul>");
+        let label = match rec.disposition {
+            hal_host::Disposition::Network => "Network",
+            hal_host::Disposition::CacheHit => "キャッシュ",
+            hal_host::Disposition::NotModified => "再検証(304)",
+        };
+        body.push_str(&format!(
+            "<li>[{}] {} {}</li>",
+            label,
+            rec.status,
+            engine::escape_html(&rec.url)
+        ));
+        // 真に redirect を辿った時のみ最終 URL を出す（判定は fetchmin が正規化して確定
+        // ＝rec.redirected。生比較は末尾スラッシュ差で偽陽性になる——コードレビュー Minor）。
+        if rec.redirected && !rec.final_url.is_empty() {
+            body.push_str(&format!(
+                "<li>→ {}（リダイレクト・表示 spec は元リクエスト）</li>",
+                engine::escape_html(&rec.final_url)
+            ));
+        }
+        body.push_str(&format!("<li>サイズ: {} バイト</li>", rec.body_len));
+        if let Some(spec) = &rec.spec {
+            // 送出ヘッダ: クライアント既定（Intrinsic）は畳み、親注入/機微なもの
+            // （Cookie/QueryParam/Conditional/UserEdited）を強調表示。
+            let mut intrinsic = 0usize;
+            for h in &spec.headers {
+                match h.source {
+                    hal_host::Source::Intrinsic => intrinsic += 1,
+                    _ => body.push_str(&format!(
+                        "<li>{}: {}: {}</li>",
+                        source_label(h.source),
+                        engine::escape_html(&h.name),
+                        engine::escape_html(&h.value)
+                    )),
+                }
+            }
+            if intrinsic > 0 {
+                body.push_str(&format!(
+                    "<li>クライアント既定ヘッダ {intrinsic} 種</li>"
+                ));
+            }
+            for p in spec.query.params() {
+                let v = p.value.as_deref().unwrap_or("");
+                body.push_str(&format!(
+                    "<li>param: {}={}</li>",
+                    engine::escape_html(&p.key),
+                    engine::escape_html(v)
+                ));
+            }
+            body.push_str(&format!(
+                "<li>curl: {}</li>",
+                engine::escape_html(&hal_host::to_curl(spec))
+            ));
+        } else {
+            body.push_str("<li>（wire リクエスト無し）</li>");
+        }
+        body.push_str("</ul>");
+    }
+    format!(
+        "<html><head><title>通信ログ</title></head><body>{body}</body></html>"
+    )
+}
+
+/// 由来タグの表示名（roadmap/23 §2 の Source）。
+fn source_label(s: hal_host::Source) -> &'static str {
+    match s {
+        hal_host::Source::Intrinsic => "既定",
+        hal_host::Source::Cookie => "Cookie",
+        hal_host::Source::QueryParam => "param",
+        hal_host::Source::Conditional => "条件付き",
+        hal_host::Source::Referer => "Referer",
+        hal_host::Source::UserEdited => "編集",
+    }
 }
 
 /// UNIX ms → "YYYY-MM-DD hh:mm"（UTC）
@@ -1253,6 +1347,62 @@ mod tests {
     fn empty_pages_render_hint() {
         assert!(bookmarks_page(&[]).contains("まだありません"));
         assert!(history_page(&[]).contains("まだありません"));
+    }
+
+    // --- net-inspector: about:network（roadmap/22 §7.3・roadmap/23 §4.3） ---
+
+    #[test]
+    fn network_page_empty_hint() {
+        assert!(network_page(&[]).contains("まだ取得がありません"));
+    }
+
+    #[test]
+    fn network_page_renders_record_with_spec() {
+        // Cookie と query param を持つ RequestSpec を build_spec 経由で組み、
+        // Network レコードを 1 件描く。
+        let u = urlmin::Url::parse("http://e.jp/p?utm=x&b=1").unwrap();
+        // build_spec(url, port, default_port, cookie, extra)——http 既定ポート
+        let spec = hal_host::build_spec(&u, 80, 80, Some("sid=abc"), &[]);
+        let rec = hal_host::RequestRecord {
+            url: String::from("http://e.jp/p?utm=x&b=1"),
+            final_url: String::from("http://e.jp/p?utm=x&b=1"),
+            disposition: hal_host::Disposition::Network,
+            redirected: false,
+            status: 200,
+            body_len: 42,
+            spec: Some(spec),
+        };
+        let page = network_page(&[rec]);
+        assert!(page.contains("[Network] 200"));
+        assert!(page.contains("e.jp/p"));
+        assert!(page.contains("42 バイト"));
+        // 送った Cookie が強調表示される
+        assert!(page.contains("Cookie: Cookie: sid=abc"));
+        // query param が列挙される
+        assert!(page.contains("param: utm=x"));
+        assert!(page.contains("param: b=1"));
+        // curl エクスポート文字列（読み取り）
+        assert!(page.contains("curl:"));
+        assert!(page.contains("curl -H"));
+    }
+
+    #[test]
+    fn network_page_cache_hit_and_escaping() {
+        // キャッシュヒット（spec=None）＋ URL に & を含む→エスケープ確認
+        let rec = hal_host::RequestRecord {
+            url: String::from("http://e.jp/?a=1&b=2"),
+            final_url: String::from("http://e.jp/?a=1&b=2"),
+            disposition: hal_host::Disposition::CacheHit,
+            redirected: false,
+            status: 200,
+            body_len: 0,
+            spec: None,
+        };
+        let page = network_page(&[rec]);
+        assert!(page.contains("[キャッシュ]"));
+        assert!(page.contains("wire リクエスト無し"));
+        assert!(page.contains("?a=1&amp;b=2"), "URL の & がエスケープされる");
+        assert!(!page.contains("?a=1&b=2"));
     }
 
     /// ブックマークの永続化（worker 再構築＝再起動相当でも残る）
