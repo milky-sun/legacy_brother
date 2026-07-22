@@ -60,6 +60,11 @@ final class EngineThread {
          * scrollBy／navigate（0）／rerender（保持値）で emit。scrollY の所有は engine thread。
          */
         void onScroll(int scrollY);
+        /**
+         * 現在 doc の画像候補 manifest（roadmap/22 §3・loading-panel）。{@link #requestImageManifest}
+         * の応答で emit。パネル（Loading タブ）がこの一覧を表示し、取得を opt-in させる。
+         */
+        void onImageManifest(List<ImageCandidate> candidates);
     }
 
     private final HandlerThread thread;
@@ -245,6 +250,46 @@ final class EngineThread {
         });
     }
 
+    /**
+     * 複数の未取得画像 node を **一括取得**し 1 回だけ再 render（roadmap/22 §3.2・loading-panel の
+     * 「全取得」／許可分バッチ）。{@link #loadImage} 単数の複数回でなくバッチで n 回 reflow を避ける。
+     * 完了後は scrollY を保持したまま再 blit＋動画オーバーレイを**非破壊**更新（再生状態を保つ）。
+     * null/空配列は fetch 無しで再 render のみ（冪等）。
+     */
+    void loadImages(final int[] nodes, final int cssWidth, final float scale) {
+        engineHandler.post(() -> {
+            if (handle == 0) {
+                notifyEngineUnavailable();
+                return;
+            }
+            int code = NativeEngine.loadImages(handle, nodes, cssWidth, scale);
+            if (code < 0) {
+                Log.e(TAG, "loadImages code=" + code + " n=" + (nodes == null ? 0 : nodes.length));
+            }
+            refreshBitmap();
+            clampScroll();
+            blit();
+            notifyScroll();
+            notifyVideoRects();
+        });
+    }
+
+    /**
+     * 現在 doc の画像候補 manifest を pull して UI へ通知する（roadmap/22・loading-panel）。
+     * パネル（Loading タブ）を開く時に要求する。engine thread 上で count→index を引くため
+     * index 空間は安定（単一スレッド契約・pullVideos と同型）。handle 未確保なら空を返す。
+     */
+    void requestImageManifest() {
+        engineHandler.post(() -> {
+            final Listener l = listener;
+            if (l == null) {
+                return;
+            }
+            final List<ImageCandidate> immutable = pullImageManifest();
+            mainHandler.post(() -> l.onImageManifest(immutable));
+        });
+    }
+
     /** プロセス終了時（通常はプロセス回収に任せるが、明示解放したい時用）。 */
     void shutdown() {
         engineHandler.post(() -> {
@@ -387,6 +432,29 @@ final class EngineThread {
                     new String(src, StandardCharsets.UTF_8), posterStr));
         }
         return Collections.unmodifiableList(videos);
+    }
+
+    /**
+     * 現在 doc の画像候補 manifest を pull し immutable な {@link ImageCandidate} List を返す
+     * （engine thread 上で count→各 index を引くため index 空間は安定・pullVideos と同型）。
+     * URL が null（範囲外/無効）の要素は載せない（count と index の間で doc が変わらない単一
+     * スレッド契約下では起きないが防御的に skip）。
+     */
+    private List<ImageCandidate> pullImageManifest() {
+        if (handle == 0) {
+            return Collections.emptyList();
+        }
+        int n = NativeEngine.imageManifestCount(handle);
+        final List<ImageCandidate> out = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            int node = NativeEngine.imageManifestNode(handle, i);
+            byte[] url = NativeEngine.imageManifestUrl(handle, i);
+            if (node < 0 || url == null) {
+                continue; // 範囲外/無効は載せない
+            }
+            out.add(new ImageCandidate(node, new String(url, StandardCharsets.UTF_8)));
+        }
+        return Collections.unmodifiableList(out);
     }
 
     /** 現在の scrollY（物理 px）を UI へ通知（動画オーバーレイ追従用・値のコピーのみ渡す）。 */

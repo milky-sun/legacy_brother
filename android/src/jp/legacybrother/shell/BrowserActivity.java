@@ -23,7 +23,7 @@ import android.widget.LinearLayout;
  * engine thread と Session は {@link BrowserApp}（Application）が保持し、回転で破棄されない。
  */
 public final class BrowserActivity extends Activity
-        implements SurfaceHolder.Callback, EngineThread.Listener {
+        implements SurfaceHolder.Callback, EngineThread.Listener, LoadingPanel.Host {
     private static final String TAG = "legacy_brother";
     private static final String INITIAL_URL = "http://example.com/";
 
@@ -33,6 +33,7 @@ public final class BrowserActivity extends Activity
     private SurfaceView surfaceView;
     private FrameLayout contentFrame;
     private VideoOverlayManager videoOverlays;
+    private LoadingPanel loadingPanel;
     private GestureDetector gestures;
 
     private float scale = 1f;
@@ -86,6 +87,12 @@ public final class BrowserActivity extends Activity
         bar.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        // app_icon（左端）＝この site の読み込み制御パネルを開閉する（roadmap/22 §2）。
+        // Go ボタンは撤去し navigate はアドレスバーの IME action へ一本化（機能欠落なし・§2 Nit）。
+        Button appIcon = new Button(this);
+        appIcon.setText("≡");
+        appIcon.setOnClickListener(v -> togglePanel());
+
         addressBar = new EditText(this);
         addressBar.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
         addressBar.setSingleLine(true);
@@ -102,12 +109,8 @@ public final class BrowserActivity extends Activity
             return false;
         });
 
-        Button goButton = new Button(this);
-        goButton.setText("Go");
-        goButton.setOnClickListener(v -> go());
-
+        bar.addView(appIcon);
         bar.addView(addressBar);
-        bar.addView(goButton);
 
         // content 領域は FrameLayout（第1子＝描画 SurfaceView・以降に動画オーバーレイを重ねる）。
         contentFrame = new FrameLayout(this);
@@ -122,6 +125,8 @@ public final class BrowserActivity extends Activity
         contentFrame.addView(surfaceView);
 
         videoOverlays = new VideoOverlayManager(contentFrame);
+        // 読み込みパネル（overlay ボトムシート）は SurfaceView/動画 overlay の上に重ねる（roadmap/22 §2）。
+        loadingPanel = new LoadingPanel(contentFrame, this);
 
         root.addView(bar);
         root.addView(contentFrame);
@@ -136,11 +141,22 @@ public final class BrowserActivity extends Activity
         }
     }
 
+    /** app_icon タップ＝読み込みパネルの開閉。開く時に現ページの画像 manifest を要求する。 */
+    private void togglePanel() {
+        if (loadingPanel.isVisible()) {
+            loadingPanel.hide();
+        } else {
+            loadingPanel.show();
+            engine.requestImageManifest(); // 応答は onImageManifest（メインスレッド）
+        }
+    }
+
     /** 新規ナビゲーションは pushHistory=true、BACK からの復帰は false（push しない）。 */
     private void loadUrl(String url, boolean pushHistory) {
         if (navInFlight) {
             return; // ロード中の二重発行は無視（重複 push・二重初回ロード防止）
         }
+        loadingPanel.hide(); // 新ナビゲーション開始でパネルを閉じる（古い候補の表示を残さない）
         if (pushHistory) {
             app.pushForNavigation();
         }
@@ -276,5 +292,32 @@ public final class BrowserActivity extends Activity
         }
         // 画像取得の reflow に伴う動画矩形の非破壊更新（再生/音声/pause 状態を保つ・roadmap/20）。
         videoOverlays.updateRects(videos, lastScrollY);
+    }
+
+    @Override
+    public void onImageManifest(java.util.List<ImageCandidate> candidates) {
+        if (destroyed) {
+            return; // 破棄後に届いた post は無視（他 callback と対称）
+        }
+        // パネルが閉じられていても差し替えは無害（次回開いた時に見える）。
+        loadingPanel.setCandidates(candidates);
+    }
+
+    // ---- LoadingPanel.Host（メインスレッド・roadmap/22 §3 loading-panel）----
+
+    @Override
+    public void onLoadImage(int node) {
+        if (destroyed) {
+            return;
+        }
+        engine.loadImage(node, cssWidth, scale); // 既存 placeholder タップと同経路
+    }
+
+    @Override
+    public void onLoadAllImages(int[] nodes) {
+        if (destroyed) {
+            return;
+        }
+        engine.loadImages(nodes, cssWidth, scale); // バッチ取得（1 render）
     }
 }

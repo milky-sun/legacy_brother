@@ -1,0 +1,198 @@
+package jp.legacybrother.shell;
+
+import android.graphics.Color;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.util.List;
+
+/**
+ * 読み込みパネル（overlay ボトムシート・roadmap/22 §2・loading-panel = policy-panel 第1増分）。
+ *
+ * <p>app_icon タップで {@code contentFrame} の子として下からせり上がる（背後のページは描画継続＝
+ * ユーザー確定の overlay 形式）。動画オーバーレイ（{@link VideoOverlayManager}）と同じく通常 View
+ * として SurfaceView コンテンツの上に合成される。本増分は **Loading タブ（画像）のみ**——
+ * 現ページの画像候補 manifest を列挙し、per-item「取得」＋「全取得」で opt-in ローダーとして
+ * 取得させる（roadmap/22 §3・§6 no-JS では自動取得しない＝止まっているので「Pause して選ぶ」が自明）。
+ *
+ * <p><b>繰り延べ（follow-up policy-store-android）</b>: 「常に全取得」の再訪保持・blacklist・
+ * wildcard 昇格は Android 永続層（未実装）が要るため本増分では出さない。Cookies/Network タブ
+ * （§7.3）も別 closure。ここではタブ切替 UI を持たず単一ペイン（将来タブ化の余地を残す）。
+ *
+ * <p><b>スレッド</b>: すべて UI（メイン）スレッドからのみ触る。永続/ネイティブ資源を持たないため
+ * {@link VideoOverlayManager} のような release は不要（Activity 破棄で View 階層ごと GC）。
+ */
+final class LoadingPanel {
+    /** ボタン押下を Activity へ返すホスト（Activity が destroyed/navInFlight を見て engine へ委譲）。 */
+    interface Host {
+        /** 単一候補の取得（既存 placeholder タップと同じ engine.loadImage 経路）。 */
+        void onLoadImage(int node);
+        /** 候補の一括取得（バッチ engine.loadImages）。 */
+        void onLoadAllImages(int[] nodes);
+    }
+
+    private final FrameLayout container;
+    private final Host host;
+    private final LinearLayout root;      // ボトムシート本体（初期 GONE）
+    private final LinearLayout listBox;   // 候補行のコンテナ
+    private final TextView emptyLabel;    // 候補ゼロ時の表示
+    private final Button loadAllButton;
+
+    /** 直近に表示した候補（「全取得」で使う node 配列の出所）。 */
+    private List<ImageCandidate> candidates;
+
+    LoadingPanel(FrameLayout container, Host host) {
+        this.container = container;
+        this.host = host;
+
+        root = new LinearLayout(container.getContext());
+        root.setOrientation(LinearLayout.VERTICAL);
+        // 不透明に近い白背景（背後ページと視覚分離しつつ overlay と分かる程度）。
+        root.setBackgroundColor(0xF2FFFFFF);
+        root.setVisibility(View.GONE);
+        // シート面の余白タッチを消費し、背後ページ（SurfaceView）へ透過してスクロールさせない。
+        root.setClickable(true);
+        // 画面下部の一定割合を占めるボトムシート（残り上部で背後ページが見える）。
+        int screenH = container.getResources().getDisplayMetrics().heightPixels;
+        int panelH = Math.max(1, (int) (screenH * 0.55f));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, panelH, Gravity.BOTTOM);
+        root.setLayoutParams(lp);
+        int pad = dp(8);
+        root.setPadding(pad, pad, pad, pad);
+
+        // ヘッダ: タイトル ＋ 全取得 ＋ 閉じる。
+        LinearLayout header = new LinearLayout(container.getContext());
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView title = new TextView(container.getContext());
+        title.setText("読み込み — 画像");
+        title.setTextColor(Color.BLACK);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        title.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        title.setGravity(Gravity.CENTER_VERTICAL);
+
+        loadAllButton = new Button(container.getContext());
+        loadAllButton.setText("全取得");
+        loadAllButton.setOnClickListener(v -> onLoadAll());
+
+        Button closeButton = new Button(container.getContext());
+        closeButton.setText("閉じる");
+        closeButton.setOnClickListener(v -> hide());
+
+        header.addView(title);
+        header.addView(loadAllButton);
+        header.addView(closeButton);
+
+        // 候補リスト（スクロール可）。
+        ScrollView scroll = new ScrollView(container.getContext());
+        scroll.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        listBox = new LinearLayout(container.getContext());
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        listBox.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        scroll.addView(listBox);
+
+        emptyLabel = new TextView(container.getContext());
+        emptyLabel.setText("画像候補はありません");
+        emptyLabel.setTextColor(Color.DKGRAY);
+        emptyLabel.setPadding(pad, pad, pad, pad);
+        emptyLabel.setVisibility(View.GONE);
+
+        root.addView(header);
+        root.addView(emptyLabel);
+        root.addView(scroll);
+
+        container.addView(root); // SurfaceView/動画 overlay の上（最後に addView）
+    }
+
+    boolean isVisible() {
+        return root.getVisibility() == View.VISIBLE;
+    }
+
+    /** 表示（内容は空のまま——Activity が直後に manifest を要求し {@link #setCandidates} で埋める）。 */
+    void show() {
+        root.setVisibility(View.VISIBLE);
+    }
+
+    void hide() {
+        root.setVisibility(View.GONE);
+    }
+
+    /** 候補一覧を差し替えて行を再構築する（manifest 応答＝onImageManifest から呼ぶ）。 */
+    void setCandidates(List<ImageCandidate> list) {
+        this.candidates = list;
+        listBox.removeAllViews();
+        boolean empty = (list == null || list.isEmpty());
+        emptyLabel.setVisibility(empty ? View.VISIBLE : View.GONE);
+        loadAllButton.setEnabled(!empty);
+        if (empty) {
+            return;
+        }
+        for (ImageCandidate c : list) {
+            listBox.addView(buildRow(c));
+        }
+    }
+
+    /** 1 行 = [取得] ＋ URL（省略表示）。取得押下で当該 node を取得し行を「取得済」表示に。 */
+    private View buildRow(ImageCandidate c) {
+        LinearLayout row = new LinearLayout(container.getContext());
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        int p = dp(4);
+        row.setPadding(0, p, 0, p);
+
+        Button get = new Button(container.getContext());
+        get.setText("取得");
+
+        TextView url = new TextView(container.getContext());
+        url.setText(c.url);
+        url.setTextColor(Color.BLACK);
+        url.setSingleLine(true);
+        url.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        url.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        url.setGravity(Gravity.CENTER_VERTICAL);
+
+        get.setOnClickListener(v -> {
+            host.onLoadImage(c.node);
+            // 楽観的フィードバック（実状の再取得は次回パネル開閉で）。
+            get.setEnabled(false);
+            get.setText("取得済");
+            url.setTextColor(Color.GRAY);
+        });
+
+        row.addView(get);
+        row.addView(url);
+        return row;
+    }
+
+    private void onLoadAll() {
+        if (candidates == null || candidates.isEmpty()) {
+            return;
+        }
+        int[] nodes = new int[candidates.size()];
+        for (int i = 0; i < nodes.length; i++) {
+            nodes[i] = candidates.get(i).node;
+        }
+        host.onLoadAllImages(nodes);
+        hide();
+    }
+
+    private int dp(int v) {
+        float d = container.getResources().getDisplayMetrics().density;
+        return Math.round(v * d);
+    }
+}
