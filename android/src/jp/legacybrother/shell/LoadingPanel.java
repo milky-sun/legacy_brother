@@ -128,6 +128,12 @@ final class LoadingPanel {
 
     void hide() {
         root.setVisibility(View.GONE);
+        // 古い候補を残さない（再オープンは manifest 応答が来るまで空表示・Minor-1 回収）。
+        // emptyLabel は出さない——「候補なし」は本当に空の応答が来た時（setCandidates）だけにする。
+        listBox.removeAllViews();
+        candidates = null;
+        emptyLabel.setVisibility(View.GONE);
+        loadAllButton.setEnabled(false);
     }
 
     /** 候補一覧を差し替えて行を再構築する（manifest 応答＝onImageManifest から呼ぶ）。 */

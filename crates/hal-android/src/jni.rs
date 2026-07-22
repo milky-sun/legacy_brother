@@ -99,8 +99,8 @@ unsafe fn read_int_array(env: *mut JNIEnv, arr: jintArray) -> Vec<jint> {
         return Vec::new();
     }
     let len = ((**env).v1_1.GetArrayLength)(env, arr);
-    if len <= 0 {
-        return Vec::new();
+    if len < 0 {
+        return Vec::new(); // read_byte_array と同じ境界条件（len==0 は空 Vec を返す）
     }
     let mut buf = alloc::vec![0 as jint; len as usize];
     // SAFETY: buf は len 個の有効領域。GetIntArrayRegion は [0,len) を buf へコピーする。
