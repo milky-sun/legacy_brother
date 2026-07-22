@@ -1,6 +1,6 @@
 # handoff 2026-07-22（夜間・続き2）— A3 設計＋autofetch-policy host 実装＋リソース・フィルタ/Android UI 設計（次は resource-policy 実装 or C）
 
-> **これは何か**: fresh セッション再開用 pointer 集＝**現在の入口**。前入口 [`2026-07-22_handoff_night_device_done.md`](2026-07-22_handoff_night_device_done.md)（実機 2 closure 完遂→次は A3 or C）の続きとして、本セッションで **①A3 細粒度ポリシー層を「設計＋独立設計レビュー APPROVE」まで**（commit `235c47d`）、**②phasing 初手 `autofetch-policy` を host 実装＋独立コードレビュー APPROVE**（commit `8d3c48d`）、**③user との UI 討議から `roadmap/22` リソース・フィルタ＋Android ポリシー/診断 UI を設計起票＋独立設計レビュー APPROVE**（commit `d676e13`）まで完遂。tree クリーン・`cargo test --workspace` **323 緑**。
+> **これは何か**: fresh セッション再開用 pointer 集＝**現在の入口**。前入口 [`2026-07-22_handoff_night_device_done.md`](2026-07-22_handoff_night_device_done.md)（実機 2 closure 完遂→次は A3 or C）の続きとして、本セッションで **①A3 細粒度ポリシー層を「設計＋独立設計レビュー APPROVE」まで**（commit `235c47d`）、**②phasing 初手 `autofetch-policy` を host 実装＋独立コードレビュー APPROVE**（commit `8d3c48d`）、**③user との UI 討議から `roadmap/22` リソース・フィルタ＋Android ポリシー/診断 UI を設計起票＋独立設計レビュー APPROVE**（commit `d676e13`）、**④user 要望から `roadmap/23` 編集可能リクエスト記述子 RequestSpec を設計起票＋独立設計レビュー APPROVE**（commit `988ce65`）まで完遂。tree クリーン・`cargo test --workspace` **323 緑**（未追跡＝`docs/reference/uBlock-master`＝user 参照素材・commit 対象外）。
 >
 > **必読順**: ルート `CLAUDE.md` → [`design/DEVELOPMENT.md`](../design/DEVELOPMENT.md)（**§1.2 設計原則＝法律**・§5.1 デモ特例・§5.4 レビュー規約・§5.5 commit） → [`architecture/00`](../design/architecture/00_overview.md)・[`01`](../design/architecture/01_engine_pipeline.md)・[`02`](../design/architecture/02_hal_contract.md) → 着手する closure の doc → 本 doc §3（環境・作業の型）。
 
@@ -27,7 +27,13 @@
   - **honest scope**: JS/iframe は未実装＝前向き枠・iframe 新タブは tabs 依存・iframe inline レンダリングは範囲外・CSS プロパティ・ティアは別軸（別 roadmap）。**phasing＝P1 `resource-policy`（host・データモデル＋画像候補 manifest getter＋既存 `autofetch_sites`→`resource_policy` 移行）／P2 `policy-panel`（Android overlay パネル＋画像タブ）／P3 forward（iframe/CSS ゲート/Network=net-inspector/DOM→要素 getter/JS ステッパー）**。
   - 独立設計レビュー **APPROVE with minor→回収済**（Minor 2＝移行データ損失回避・manifest 源を DOM ノード限定/静的確定性精緻化。Nit 3＝既定表の現行/forward 標記・Go→IME・未対応 CSS getter は CSS ティア roadmap）。現状事実（画像遅延/CSS eager/JS 不活性/iframe・tab 未実装）は reviewer が実コードで CONFIRMED。
 
-- 検証: `cargo test --workspace` **323 緑・警告ゼロ**（③は doc-only）。tree クリーン。
+- **④ `roadmap/23` 編集可能リクエスト記述子 RequestSpec を設計起票** — commit `988ce65`（doc-only・closure `request-spec`）。user 要望「親注入の前提条件を明示・**編集**」から。
+  - **核心**: 送出 HTTP リクエストを httpmin の wire inline 構築（`send_request:248`）から**データ先行 `RequestSpec`**（method・URL・生 query＋分解 view・**由来タグ付きヘッダ**〔Intrinsic/Cookie/QueryParam/Conditional/Referer〔将来〕/UserEdited〕）へ据え直す。「親が焼き込んだ param・third-party cookie・将来 Referer」を**明示→編集→再送→エクスポート（`to_curl` で third-party DL へ委譲＝レガシー機がメモリに抱えない）**。**主要ブラウザに無いユーザー主権機能**。
+  - **統合**: egress（[`roadmap/21 §5`](../design/roadmap/21_site_policy.md) strip/gate）と net-inspector（[`roadmap/22 §7`](../design/roadmap/22_resource_filter.md)）を RequestSpec に一本化。ロジック（build_spec/to_wire/to_curl/strip/apply_edit）は no_std 純関数（httpmin）・UI/export/再送は shell・**crates/engine 無改変**・`hal::Net` trait 面不変（inherent `fetch_spec`/`take_pending_request`＝`set_force_revalidate` 前例と同型）。
+  - **拡張性**: 由来タグ付きモデルで POST body・Referer・export 形式・JS 発リクエストが call site を変えず載る。honest scope＝Referer/POST/JS/共有インテントは forward。phasing＝`request-spec-core`→`net-inspector`→egress spec 化（resource-policy は非依存）。
+  - 独立設計レビュー **REQUEST_CHANGES→回収→APPROVE**：M1＝生 query verbatim 温存で未編集 to_wire を現 send_request と同一コードパス化（byte 一致を構成的に担保・分解 param は編集 view）。M2＝UserEdited へ wire 注入ガードを to_wire 単一チョークポイントで再適用（CRLF/request-splitting 防止）。m3＝21 §7 egress-consent を RequestSpec/`take_pending_request` に一本化（二重モデル回避）。
+
+- 検証: `cargo test --workspace` **323 緑・警告ゼロ**（③④は doc-only）。tree クリーン。
 
 ## 2. 次の一手（おすすめ順）
 
@@ -35,11 +41,13 @@
 
 0. **`resource-policy`（roadmap/22 P1・初手・host・最も連続的）**（[`roadmap/22 §7`](../design/roadmap/22_resource_filter.md)）: `autofetch-policy`（実装済）を「常に全部」から**「候補から選ぶ＋URL blacklist（wildcard 昇格提案）」**へ発展。ポリシー・データモデル（§4）＋画像候補 manifest の engine 列挙 getter（既存 `collect_image_nodes:571` が下地）＋**既存 `autofetch_sites`→`resource_policy` 移行（包含読み・データ損失回避・レビュー Minor 回収）**＋host 配線・ユニットテスト。engine ほぼ無改変・host で決定的検証可＝**夜間 1 セッション向き**。
 1. **`policy-panel`（roadmap/22 P2・Android・可視の payoff）**（[`roadmap/22 §2`](../design/roadmap/22_resource_filter.md)）: overlay パネル（`contentFrame` に動画 overlay と同機構）＋topbar `[app_icon][URL][menu_icon]`（Go は IME action へ）＋Loading（画像）タブ。JNI に画像 manifest getter＋許可/blacklist 呼び手（engine 無改変・getter パターン）。P0 の後。実機 KYV43。
-2. **C ビューポート単位描画＋状態/リソース分離**（**大物・設計から**・[`roadmap/04 backlog`](../design/roadmap/04_backlog.md)・[`roadmap/19 §7`](../design/roadmap/19_threat_hardening.md)）: 全ページ RGBA から脱却しスクロール時に必要域だけ再描画。A2 で分離した `image_refs`/`images`/`loaded_by_url` を drop→再取得可能にする土台は済。昇格先＝architecture/01 §描画。**夜間は設計＋設計レビューまでが現実的**。
-3. **A3 続き `cookie-policy`（中・host 先行）**（[`roadmap/21 §4・§7`](../design/roadmap/21_site_policy.md)）: per-origin cookie 可否。`fetchmin::policy`＋jar hook gate＋shell UI（roadmap/22 の Cookies タブが器）。**Android は doc-debt/roadmap/06 §8 配線が前提**。既定 allow＝非回帰。
-4. **doc-debt 回収（小・任意・cookie-policy の前提整備）**: [`architecture/02 §ホスト実装`](../design/architecture/02_hal_contract.md) が旧 `ureq` 記述のまま＝[`roadmap/06 §昇格予約`](../design/roadmap/06_http_state.md) 未回収。cookie-policy 着手前に回収すると enforce 点契約を正確な architecture 上に足せる。
-5. **`egress-consent`（大・最難・A3 最終段）**（[`roadmap/21 §5`](../design/roadmap/21_site_policy.md)）: redirect gate-and-return。httpmin 戻り契約 2 値化＋`NetError::EgressBlocked`＋`hal-android/session.rs:191-202` の網羅 match に 1 腕追加必須。**roadmap/22 の iframe-follow もこの経路に合流**。cookie-policy の後が自然。
-6. **他 backlog**（device 非依存・host-only 安全）: テーブル `<caption>`/`<colgroup>`・cross-page `path#foo` 遷移後スクロール・フォーム部品オーバーレイ等。**API19 実機スモーク＝別機体待ち**（KYV43=API25）。B 分離禁則＝降格済。
+2. **`request-spec-core`（roadmap/23 P1・基盤・host）**（[`roadmap/23 §7`](../design/roadmap/23_request_spec.md)）: httpmin の `send_request` を `build_spec`→`to_wire` へリファクタ（**未編集 byte 一致を関数単位 diff で立証**）＋`to_curl`/`strip`/`apply_edit` 純関数＋wire 注入ガード再適用＋ユニットテスト。engine/hal trait 無改変・host 完結。net-inspector/egress の土台。
+3. **`net-inspector`（roadmap/22 §7＋23・host 先行）**: fetch ログ（Net 実装内・spec＋応答サマリ）＋パネル Network タブ（検査・エクスポート）。`request-spec-core` の後。
+4. **C ビューポート単位描画＋状態/リソース分離**（**大物・設計から**・[`roadmap/04 backlog`](../design/roadmap/04_backlog.md)・[`roadmap/19 §7`](../design/roadmap/19_threat_hardening.md)）: 全ページ RGBA から脱却しスクロール時に必要域だけ再描画。A2 で分離した `image_refs`/`images`/`loaded_by_url` を drop→再取得可能にする土台は済。**夜間は設計＋設計レビューまでが現実的**。
+5. **A3 続き `cookie-policy`（中・host 先行）**（[`roadmap/21 §4・§7`](../design/roadmap/21_site_policy.md)）: per-origin cookie 可否。`fetchmin::policy`＋jar hook gate＋shell UI（roadmap/22 の Cookies タブが器）。**Android は下記 doc-debt/roadmap/06 §8 配線が前提**。既定 allow＝非回帰。
+6. **doc-debt 回収（小・任意・cookie-policy の前提整備）**: [`architecture/02 §ホスト実装`](../design/architecture/02_hal_contract.md) が旧 `ureq` 記述のまま＝[`roadmap/06 §昇格予約`](../design/roadmap/06_http_state.md) 未回収。cookie-policy 着手前に回収すると enforce 点契約を正確な architecture 上に足せる。
+7. **`egress-consent`（大・最難・A3 最終段）**（[`roadmap/21 §5・§7`](../design/roadmap/21_site_policy.md)）: redirect gate-and-return。**`request-spec-core` 完了後に着手し `RequestSpec`/`take_pending_request` を回収**（roadmap/23 一本化）。httpmin 戻り契約 2 値化＋`NetError::EgressBlocked`＋`hal-android/session.rs:191-202` の網羅 match に 1 腕追加必須。**roadmap/22 の iframe-follow もこの経路に合流**。
+8. **他 backlog**（device 非依存・host-only 安全）: テーブル `<caption>`/`<colgroup>`・cross-page `path#foo` 遷移後スクロール・フォーム部品オーバーレイ等。**API19 実機スモーク＝別機体待ち**（KYV43=API25）。B 分離禁則＝降格済。
 
 ## 3. 環境・検証・作業の型
 
@@ -50,7 +58,7 @@
 
 ## 4. 現在の到達点（要点）
 
-- **候補 A（脅威耐性・資源姿勢）**: A1 資源バジェット済・A2 遅延読込（engine＋Android 配線）済・**A3 細粒度ポリシー層＝設計＋独立レビュー APPROVE 済＋phasing ①`autofetch-policy` host 実装済（本セッション）**。**リソース・フィルタ＋Android UI（`roadmap/22`）＝設計＋独立レビュー APPROVE 済（本セッション）・実装 phasing 未着手（P1 `resource-policy`→P2 `policy-panel`→forward）**。残＝`cookie-policy`／`egress-consent`（21）／roadmap/22 実装。
+- **候補 A（脅威耐性・資源姿勢）**: A1 資源バジェット済・A2 遅延読込（engine＋Android 配線）済・**A3 細粒度ポリシー層＝設計＋独立レビュー APPROVE 済＋phasing ①`autofetch-policy` host 実装済（本セッション）**。**リソース・フィルタ＋Android UI（`roadmap/22`）・編集可能リクエスト記述子 RequestSpec（`roadmap/23`）＝いずれも設計＋独立レビュー APPROVE 済（本セッション）・実装 phasing 未着手**。実装ロードマップ順＝`resource-policy`（22 P1）→`policy-panel`（22 P2）→`request-spec-core`（23 P1）→`net-inspector`→C→`cookie-policy`→`egress-consent`（21+23）。
 - **候補 b レンダリング**: 文字コード/インラインスタイル/テーブル/罫線/rowspan/UTF-16 等＝実装・architecture 昇格済。分離禁則は主眼充足済（降格）。
 - **候補 c Android 移植**: hal-android 増分 1〜5＝APK 到達・実機スモーク済・動画（全段）device 検証済・A2 Android 配線・#anchor Android UI 完遂。API19 スモーク＝別機体待ち。
 - **C ビューポート描画＝未着手（次の大物・設計から）**。
