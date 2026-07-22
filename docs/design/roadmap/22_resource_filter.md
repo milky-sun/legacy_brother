@@ -80,7 +80,7 @@ per-site ポリシー ＝ **`{ 種別ごと既定 } + { blacklist: Vec<Pattern> 
 3. **forward（各々別 closure・依存明記）**:
    - **iframe placeholder+navigate**（`IframeArea`・engine に iframe 列挙/placeholder 追加＝engine 改変小・新タブは tabs 依存）。
    - **CSS 遅延ゲート**（`collect_sheets` の遅延化・engine 改変中）。
-   - **Network タブ＝`net-inspector`**（fetch ログを Net 実装に持たせ shell が getter で読む＝cookie/cache と同じ Net 実装内・[`roadmap/06`](06_http_state.md) 同型・egress と相乗り）。
+   - **Network タブ＝`net-inspector`**（fetch ログを Net 実装に持たせ shell が getter で読む＝cookie/cache と同じ Net 実装内・[`roadmap/06`](06_http_state.md) 同型・egress と相乗り）。**リクエストの明示・編集・再送・エクスポートは [`roadmap/23`](23_request_spec.md)（RequestSpec）が SoT**——net-inspector はその UI/ログ面。
    - **DOM→要素 getter**（`rect_of_node`・inspect element・§2）。
    - **JS ステッパー**（§6・JS 実行モデル依存・[`roadmap/19 §7`](19_threat_hardening.md)）。
    - **CSS プロパティ・ティア**（別軸・別 roadmap＝「CSS 拡張」）。**§5 の「未対応 CSS を N 件検出」表示は engine 側に未対応プロパティ数の getter が要る（現 CSS パーサは未対応数を追跡しない）＝この getter は CSS ティア roadmap 側で起票**（本 doc のパネルは表示接点のみ・Nit 回収）。
