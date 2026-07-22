@@ -90,6 +90,24 @@ unsafe fn new_int_array(env: *mut JNIEnv, data: &[jint]) -> jintArray {
     arr
 }
 
+/// `int[]` を `Vec<jint>` へコピーする（null/負長は空 Vec）。`read_byte_array` の int 版。
+///
+/// # Safety
+/// `env` は有効な JNIEnv、`arr` は有効な jintArray か null。
+unsafe fn read_int_array(env: *mut JNIEnv, arr: jintArray) -> Vec<jint> {
+    if arr.is_null() {
+        return Vec::new();
+    }
+    let len = ((**env).v1_1.GetArrayLength)(env, arr);
+    if len <= 0 {
+        return Vec::new();
+    }
+    let mut buf = alloc::vec![0 as jint; len as usize];
+    // SAFETY: buf は len 個の有効領域。GetIntArrayRegion は [0,len) を buf へコピーする。
+    ((**env).v1_1.GetIntArrayRegion)(env, arr, 0, len, buf.as_mut_ptr());
+    buf
+}
+
 /// ハンドル(`long`)を `&mut Session` へ。null は None。navigate/rerender（状態変更）用。
 ///
 /// # Safety
@@ -434,6 +452,80 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_frameVideoPoster(
         Some(p) => unsafe { new_byte_array(env, p.as_bytes()) },
         None => core::ptr::null_mut(),
     }
+}
+
+/// `int imageManifestCount(long h)` — 現在 doc の画像候補 manifest の件数（roadmap/22 §3・
+/// loading-panel）。navigate 前・無効ハンドルは 0。`frameVideoCount` と同型。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_imageManifestCount(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+) -> jint {
+    // SAFETY: 単一スレッド契約。読み取りのみ＝session_ref。
+    unsafe { session_ref(h) }
+        .map(|s| s.image_manifest_len() as jint)
+        .unwrap_or(0)
+}
+
+/// `int imageManifestNode(long h, int index)` — index の候補ノード（`loadImages`/`loadImage` に
+/// 渡す dom arena index）。範囲外/無効は -1。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_imageManifestNode(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+    index: jint,
+) -> jint {
+    // SAFETY: 単一スレッド契約。読み取りのみ＝session_ref。
+    unsafe { session_ref(h) }
+        .and_then(|s| usize::try_from(index).ok().and_then(|i| s.image_manifest_node(i)))
+        .and_then(|node| jint::try_from(node).ok())
+        .unwrap_or(-1)
+}
+
+/// `byte[] imageManifestUrl(long h, int index)` — index の候補 URL（絶対・UTF-8・表示用）。
+/// 範囲外/無効は null。`frameVideoSrc` と同型。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_imageManifestUrl(
+    env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+    index: jint,
+) -> jbyteArray {
+    // SAFETY: 単一スレッド契約。読み取りのみ＝session_ref。
+    let Some(session) = (unsafe { session_ref(h) }) else {
+        return core::ptr::null_mut();
+    };
+    match usize::try_from(index).ok().and_then(|i| session.image_manifest_url(i)) {
+        // SAFETY: env は有効・url は生存中の借用。
+        Some(url) => unsafe { new_byte_array(env, url.as_bytes()) },
+        None => core::ptr::null_mut(),
+    }
+}
+
+/// `int loadImages(long h, int[] nodes, int cssWidth, float scale)` — 複数の未取得画像 node を
+/// 一括取得して 1 回だけ再 render（roadmap/22 §3.2・loading-panel の「全取得」／許可分バッチ）。
+/// 戻り＝エラーコード（0=成功）。null/空配列は fetch 無しで再 render のみ。負値 node は
+/// usize 変換不能ゆえ除外（他は engine 側が末尾 None→false で無害）。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_loadImages(
+    env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+    nodes: jintArray,
+    css_width: jint,
+    scale: jfloat,
+) -> jint {
+    // SAFETY: 単一スレッド契約。
+    let Some(session) = (unsafe { session_mut(h) }) else {
+        return CODE_INTERNAL;
+    };
+    // SAFETY: env/nodes は JVM が渡す有効値か null。
+    let raw = unsafe { read_int_array(env, nodes) };
+    // 負値は無効ノード＝除外（usize 変換不能）。範囲外の大きな値は engine 側で無害。
+    let indices: Vec<usize> = raw.into_iter().filter_map(|n| usize::try_from(n).ok()).collect();
+    session.load_images(&indices, css_width_u32(css_width), scale)
 }
 
 /// `byte[] currentTitleUtf8(long h)` — 現在ページのタイトル（UTF-8）。

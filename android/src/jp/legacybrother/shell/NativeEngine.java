@@ -63,6 +63,18 @@ final class NativeEngine {
     /** index の poster（絶対 URL・UTF-8）。poster 無し/範囲外/無効は null。 */
     static native byte[] frameVideoPoster(long h, int index);
 
+    /** 現在 doc の画像候補 manifest の件数（roadmap/22・loading-panel）。navigate 前/無効=0。 */
+    static native int imageManifestCount(long h);
+
+    /** index の候補ノード（loadImages/loadImage に渡す dom index）。範囲外/無効は -1。 */
+    static native int imageManifestNode(long h, int index);
+
+    /** index の候補 URL（絶対・UTF-8・表示用）。範囲外/無効は null。 */
+    static native byte[] imageManifestUrl(long h, int index);
+
+    /** nodes を一括取得して 1 回だけ再 render。戻り＝エラーコード（0=成功）。null/空は再 render のみ。 */
+    static native int loadImages(long h, int[] nodes, int cssWidth, float scale);
+
     static native byte[] currentTitleUtf8(long h);
 
     static native byte[] currentUrlUtf8(long h);

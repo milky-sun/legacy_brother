@@ -10,8 +10,9 @@
 
 use alloc::boxed::Box;
 use alloc::string::String;
+use alloc::vec::Vec;
 
-use engine::{Document, Engine, Frame, LoadError, VideoArea};
+use engine::{Document, Engine, Frame, LoadError, ResourceCandidate, VideoArea};
 use hal::{FontProvider, Net, NetError};
 
 /// navigate/rerender のエラーコード表（roadmap/02:164-167）。0=成功・負=失敗種別。
@@ -40,6 +41,11 @@ pub struct Session {
     net: Box<dyn Net>,
     doc: Option<Document>,
     frame: Option<Frame>,
+    /// 現在 doc の画像候補 manifest（roadmap/22 §3・`loading-panel`）。doc を差し替える
+    /// 全経路で `refresh_manifest` により再計算し、`frame` と同じ render epoch に揃える。
+    /// `image_manifest` は doc の純関数ゆえ再計算は決定的で、count→index の 2 コールに
+    /// 安定したスナップショットを与える（video の `frame.videos` と同型）。navigate 前は空。
+    manifest: Vec<ResourceCandidate>,
 }
 
 impl Session {
@@ -54,7 +60,17 @@ impl Session {
             net,
             doc: None,
             frame: None,
+            manifest: Vec::new(),
         })
+    }
+
+    /// 保持中 doc から画像候補 manifest を再計算する（engine 無改変の read-only getter を呼ぶだけ）。
+    /// doc を差し替えた直後に呼ぶ（`frame` 更新と対に）。doc 未保持なら空。
+    fn refresh_manifest(&mut self) {
+        self.manifest = match &self.doc {
+            Some(doc) => self.engine.image_manifest(doc),
+            None => Vec::new(),
+        };
     }
 
     /// load＋render。失敗でもエラーページを描画して Frame を有効に保つ。戻り＝エラーコード。
@@ -63,6 +79,7 @@ impl Session {
             Ok(doc) => {
                 self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
                 self.doc = Some(doc);
+                self.refresh_manifest();
                 CODE_OK
             }
             Err(e) => {
@@ -71,6 +88,7 @@ impl Session {
                 let doc = self.engine.parse_html(html.as_bytes(), url);
                 self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
                 self.doc = Some(doc);
+                self.refresh_manifest();
                 code
             }
         }
@@ -82,6 +100,7 @@ impl Session {
             Some(doc) => {
                 self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
                 self.doc = Some(doc);
+                self.refresh_manifest(); // doc 内容は不変だが frame と対に更新（冪等）
                 CODE_OK
             }
             None => CODE_INTERNAL,
@@ -150,10 +169,47 @@ impl Session {
                 self.engine.load_image(&mut doc, node_index, &*self.net);
                 self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
                 self.doc = Some(doc);
+                self.refresh_manifest();
                 CODE_OK
             }
             None => CODE_INTERNAL,
         }
+    }
+
+    /// 複数の未取得画像 node を **一括取得**し、最後に 1 回だけ再 render する
+    /// （roadmap/22 §3.2・`loading-panel` の「全取得」／許可分バッチ取得）。per-item に
+    /// `load_image` を呼ぶと n 回 reflow するため、engine の `load_image`（fetch のみ・
+    /// render しない）をループしてから単一 render に畳む。空配列は fetch 無しで再 render のみ
+    /// （冪等）。範囲外 node は engine 側が末尾 None→false で無害（既存契約）。スクロールは
+    /// Java 側が保持（`load_image` と同型）。Document 未保持は内部状態エラー。
+    pub fn load_images(&mut self, nodes: &[usize], css_width: u32, scale: f32) -> i32 {
+        match self.doc.take() {
+            Some(mut doc) => {
+                for &node in nodes {
+                    self.engine.load_image(&mut doc, node, &*self.net);
+                }
+                self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
+                self.doc = Some(doc);
+                self.refresh_manifest();
+                CODE_OK
+            }
+            None => CODE_INTERNAL,
+        }
+    }
+
+    /// 現在 doc の画像候補 manifest の件数（navigate 前・Frame 無しは 0）。JNI 側が index で引く。
+    pub fn image_manifest_len(&self) -> usize {
+        self.manifest.len()
+    }
+
+    /// index の候補ノード（`load_image`/`load_images` に渡す dom arena index）。範囲外は None。
+    pub fn image_manifest_node(&self, index: usize) -> Option<usize> {
+        self.manifest.get(index).map(|c| c.node)
+    }
+
+    /// index の候補 URL（絶対・表示/blacklist 用）。範囲外は None。
+    pub fn image_manifest_url(&self, index: usize) -> Option<&str> {
+        self.manifest.get(index).map(|c| c.url.as_str())
     }
 
     pub fn current_title(&self) -> &str {
@@ -598,5 +654,91 @@ mod tests {
         // 範囲外 node は engine 側が末尾 None→false で無害（panic せず CODE_OK・placeholder 継続）。
         assert_eq!(s.load_image(999_999, 320, 1.0), CODE_OK);
         assert_eq!(s.frame().unwrap().image_areas.len(), 1, "placeholder のまま");
+    }
+
+    #[test]
+    fn image_manifest_lists_all_candidates_and_empty_before_navigate() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        // 3 枚の <img>（相対 URL）＋ src 無し（除外される）＋ data: （除外）。
+        let net = html_net(
+            "<body><img src=\"/a.png\"><img src=\"b.png\"><img src=\"/c.png\">\
+             <img><img src=\"data:image/png;base64,AAAA\"></body>",
+            "http://e/dir/",
+        );
+        let mut s = Session::new(&font, net).unwrap();
+        // navigate 前は空。
+        assert_eq!(s.image_manifest_len(), 0, "navigate 前は空");
+        assert_eq!(s.image_manifest_url(0), None);
+        assert_eq!(s.image_manifest_node(0), None);
+        assert_eq!(s.navigate("http://e/dir/", 320, 1.0), CODE_OK);
+        // 解決可能な 3 枚のみ（src 無し・data: は engine の image_manifest が除外）。
+        assert_eq!(s.image_manifest_len(), 3, "解決可能な img のみ");
+        // 相対 URL が doc.final_url を基底に絶対化されている。
+        assert_eq!(s.image_manifest_url(0), Some("http://e/a.png"));
+        assert_eq!(s.image_manifest_url(1), Some("http://e/dir/b.png"));
+        assert_eq!(s.image_manifest_url(2), Some("http://e/c.png"));
+        // node は image_areas の placeholder node と対応（負でない・引ける）。
+        assert!(s.image_manifest_node(0).is_some());
+        // 範囲外は None。
+        assert_eq!(s.image_manifest_url(3), None);
+        assert_eq!(s.image_manifest_node(3), None);
+    }
+
+    #[test]
+    fn load_images_batch_fetches_multiple_and_removes_placeholders() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let net: Box<dyn Net> = Box::new(PagesNet {
+            pages: vec![
+                (
+                    "http://e/",
+                    b"<body><img src=\"/a.png\"><img src=\"/b.png\"></body>".to_vec(),
+                    "text/html",
+                ),
+                ("http://e/a.png", PNG_2X2.to_vec(), "image/png"),
+                ("http://e/b.png", PNG_2X2.to_vec(), "image/png"),
+            ],
+        });
+        let mut s = Session::new(&font, net).unwrap();
+        assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
+        assert_eq!(s.frame().unwrap().image_areas.len(), 2, "load 時は両方 placeholder");
+        // manifest の全 node をバッチ取得。
+        let nodes: alloc::vec::Vec<usize> =
+            (0..s.image_manifest_len()).filter_map(|i| s.image_manifest_node(i)).collect();
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(s.load_images(&nodes, 320, 1.0), CODE_OK);
+        // 両方取得済み＝placeholder が消える。manifest は候補（取得後も列挙）ゆえ 2 のまま。
+        assert_eq!(s.frame().unwrap().image_areas.len(), 0, "両方 placeholder から外れる");
+        assert_eq!(s.image_manifest_len(), 2, "manifest は取得後も候補を列挙");
+    }
+
+    #[test]
+    fn load_images_empty_and_out_of_range_are_harmless() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let net = html_net("<body><img src=\"/a.png\"></body>", "http://e/");
+        let mut s = Session::new(&font, net).unwrap();
+        assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
+        // 空配列は fetch 無しで再 render のみ（冪等・placeholder 継続）。
+        assert_eq!(s.load_images(&[], 320, 1.0), CODE_OK);
+        assert_eq!(s.frame().unwrap().image_areas.len(), 1, "空バッチは no-op");
+        // 範囲外 node は engine 側で無害。
+        assert_eq!(s.load_images(&[999_999], 320, 1.0), CODE_OK);
+        assert_eq!(s.frame().unwrap().image_areas.len(), 1, "placeholder のまま");
+    }
+
+    #[test]
+    fn load_images_without_navigate_is_internal_error() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let net = html_net("<p>x</p>", "http://e/");
+        let mut s = Session::new(&font, net).unwrap();
+        // navigate 前は Document 未保持。
+        assert_eq!(s.load_images(&[0], 320, 1.0), CODE_INTERNAL);
     }
 }
