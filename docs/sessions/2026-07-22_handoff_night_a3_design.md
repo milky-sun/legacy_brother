@@ -1,6 +1,6 @@
-# handoff 2026-07-22（夜間・続き2）— A3 細粒度ポリシー層を設計起票＋独立設計レビュー APPROVE（次は実装 phasing or C）
+# handoff 2026-07-22（夜間・続き2）— A3 細粒度ポリシー層 設計起票＋独立レビュー APPROVE＋phasing 初手 autofetch-policy を host 実装（次は cookie-policy or C）
 
-> **これは何か**: fresh セッション再開用 pointer 集＝**現在の入口**。前入口 [`2026-07-22_handoff_night_device_done.md`](2026-07-22_handoff_night_device_done.md)（実機 2 closure 完遂→次は A3 or C）の続きとして、本セッションで **A3 細粒度ポリシー層を「設計＋独立設計レビュー APPROVE」まで**完遂（実装は次段の phasing）。tree クリーン・commit 済（`235c47d`）。
+> **これは何か**: fresh セッション再開用 pointer 集＝**現在の入口**。前入口 [`2026-07-22_handoff_night_device_done.md`](2026-07-22_handoff_night_device_done.md)（実機 2 closure 完遂→次は A3 or C）の続きとして、本セッションで **①A3 細粒度ポリシー層を「設計＋独立設計レビュー APPROVE」まで**完遂（commit `235c47d`）、続けて **②phasing 初手 `autofetch-policy` を host 実装＋独立コードレビュー APPROVE** まで完遂（commit `8d3c48d`）。tree クリーン・`cargo test --workspace` **323 緑**。
 >
 > **必読順**: ルート `CLAUDE.md` → [`design/DEVELOPMENT.md`](../design/DEVELOPMENT.md)（**§1.2 設計原則＝法律**・§5.1 デモ特例・§5.4 レビュー規約・§5.5 commit） → [`architecture/00`](../design/architecture/00_overview.md)・[`01`](../design/architecture/01_engine_pipeline.md)・[`02`](../design/architecture/02_hal_contract.md) → 着手する closure の doc → 本 doc §3（環境・作業の型）。
 
@@ -14,17 +14,24 @@
   - **実装 phasing（§7・独立性/リスク順の 3 closure・各フルサイクル）**: ①**`autofetch-policy`（小・初手推奨）**＝A2 全取得の per-site 記憶。shell+`hal::Storage` のみ・engine/trait/fetchmin 無改変・**host/Android 両方で即動く（roadmap/06 の Android 配線に非依存）**。⚠️**トグル UI は未実装ゆえ新規作成**（`load_all_images` は engine API 既存だが shell から未呼び出し＝`main.rs:67` の Request enum に無し・非 test 呼び出しは `render_fixture.rs:41` のみ）。②**`cookie-policy`（中）**＝per-origin cookie 可否。`fetchmin::policy`＋jar gate＋shell UI。host 先行・Android は [`roadmap/06 §8`](../design/roadmap/06_http_state.md) の hal-android fetchmin 配線が前提（現状 bare httpmin＝jar 無し）。③**`egress-consent`（大・最難）**＝redirect gate。httpmin 戻り契約 2 値化（`FetchError`/`NetError` は Copy ゆえエラー enum にデータ載せられない→`Outcome::{Response,EgressGate}` or out-param）＋`NetError::EgressBlocked`＋Net 実装 inherent＋shell ダイアログ。**注＝`NetError` variant 追加で `hal-android/src/session.rs:191-202`（`load_error_code`・wildcard 無し 8 腕）がコンパイル不能→1 腕追加が workspace green のため必須（enforce 配線とは別件）**。
   - 独立設計レビュー: REQUEST_CHANGES（Major 2・Minor 3・Nit 1）→SendMessage で同一 reviewer 回収→**APPROVE with minor→minor 回収済**（デモ特例 §5.1＝独立 APPROVE＋ログで人間 ratify 相当）。核心の 7 主張は reviewer が実コードで CONFIRMED。Major-1（全取得トグル実装済みは誤り）・Major-2（egress arm を fail-open な位置 one-shot から **URL アンカー方式**へ）は私も grep/実コードで裏取りして訂正。
 
-- 検証: doc-only ゆえ `cargo test --workspace` は前回の **321 緑**を維持（コード無改変）。tree クリーン。
+- **② phasing 初手 `autofetch-policy` を host 実装** — commit `8d3c48d`（closure `autofetch-policy`・[`implement/25`](../implement/25_autofetch_policy_plan.md)）。「この site は常に全画像取得」を per-site 記憶し navigate/reload 時に自動発火＋トグル UI。
+  - **engine 無改変**（鉄律・git diff で確認）＝既存 API `Engine::load_all_images`（`engine/src/lib.rs:326`）を呼ぶのみ・fetchmin 非依存・hal trait 無改変で変更は `shell-host` に内包。`shell-host` に `autofetch_sites`（host 集合）を `hal::Storage` へ永続（bookmarks/history と同型・キー衝突なし）。自由関数 `site_key`/`autofetch_enabled`/`toggle_autofetch` を切り出しユニットテスト。`navigate()`/`reload()` 成功パスに `maybe_autofetch`（`Ok(mut doc)`・push 前に load）。back/forward は再フェッチしない契約ゆえ非対象。`Request::LoadAllImages`（今回だけ・`Cmd+I`）/`ToggleAutofetchSite`（この site を常に・`Cmd+Shift+I`）。
+  - **site キー＝host 近似**（`urlmin::Url::parse().host`・`about:`/`file://`/不正は除外）。auto-fetch は利便性の選択ゆえ host 近似で足りる（登録ドメイン厳密性は cookie/egress の課題）。
+  - 検証: `cargo test --workspace` **323 緑（+2）・警告ゼロ**。`render_fixture`（file://）で placeholder（`image_areas=6`）→`all` で全取得（`=0`）＋broken→alt を PNG 視認。独立コードレビュー **APPROVE**（engine 無改変を git diff で確認・非回帰〔空集合で load しない〕・borrow 健全・キー非衝突を実測・Nit 3 は任意）。
+  - **Android UI は follow-up**（JNI `loadAllImages`＋per-site 記憶・A2 と同順）。
+
+- 検証: `cargo test --workspace` **323 緑・警告ゼロ**。tree クリーン。
 
 ## 2. 次の一手（おすすめ順）
 
 > **進め方（無人）**: closure は必ずフルサイクル（設計→独立設計レビュー→回収→実装→検証→独立コードレビュー→回収→commit・[`DEVELOPMENT §5.4`](../design/DEVELOPMENT.md)）。**デモ特例 §5.1** で独立 APPROVE＋ログ＝人間 ratify 相当。REQUEST_CHANGES は `SendMessage` で同一 reviewer を context 保持のまま再開して回収（本セッションで有効）。commit は日本語・`git add -A` 禁止。
 
-0. **A3 実装 phasing の初手＝`autofetch-policy`**（[`roadmap/21 §6・§7`](../design/roadmap/21_site_policy.md)・**小・engine 無改変・host/Android 即対応**）: A2 全取得の per-site 記憶。**トグル UI 新規作成**（host＝`Request::LoadAllImages` 追加・Android＝JNI `loadAllImages` getter/呼び手）＋per-site 永続（`hal::Storage` キー例 `autofetch_sites`）。cookie/egress 機構を一切必要とせず、実装 closure として最も低リスク＝**夜間 1 セッションで設計→実装→検証まで到達可能**。engine API `load_all_images`（`engine/src/lib.rs:326`）は既存。
+0. **A3 続き `cookie-policy`（中・host 先行）**（[`roadmap/21 §4・§7`](../design/roadmap/21_site_policy.md)）: per-origin cookie 可否（allow/deny/session）。`fetchmin::policy`（純ロジック）＋jar hook gate（`cookie_header`/`store` の per-origin 判定・URL 引数が文脈＝trait 面不変）＋ポリシー永続（`StateStore` キー `policy`）＋shell UI（cookie 可否設定＋現 cookie 一覧）。**host で完結可・Android は下記 doc-debt/roadmap/06 §8 配線が前提**（現状 hal-android は bare httpmin＝jar 無し）。既定 allow＝現挙動維持（非回帰）。
 1. **C ビューポート単位描画＋状態/リソース分離**（**大物・設計から**・[`roadmap/04 backlog`](../design/roadmap/04_backlog.md)「ビューポート単位描画」・[`roadmap/19 §7`](../design/roadmap/19_threat_hardening.md)）: 全ページ RGBA から脱却しスクロール時に必要域だけ再描画（2D カリング＋パン UI＋viewport 詐称〔JS 時〕＋Status のみ永続・Resource 再取得）。A2 で分離した `image_refs`/`images`/`loaded_by_url` を drop→再取得可能にする土台は済。昇格先＝architecture/01 §描画。**夜間は設計＋設計レビューまでが現実的**。
-2. **A3 の続き closure `cookie-policy`/`egress-consent`**（[`roadmap/21 §7`](../design/roadmap/21_site_policy.md)）: いずれも host 先行可・Android は roadmap/06 §8 配線が前提。egress-consent は最難（httpmin 戻り契約変更を伴う）。
-3. **doc-debt 回収（小・任意）**: [`architecture/02 §ホスト実装`](../design/architecture/02_hal_contract.md) が旧 `ureq` 記述のまま＝[`roadmap/06 §昇格予約`](../design/roadmap/06_http_state.md) 未回収（Net 行の httpmin 化・「HTTP 状態層」節新設・`Storage::remove` 追記・`fetchmin` を architecture/00 crate 一覧へ）。A3 実装着手前に回収すると enforce 点契約を正確な architecture 上に足せる（roadmap/21 §9 に明記）。
-4. **他 backlog**（device 非依存・host-only 安全）: テーブル `<caption>`/`<colgroup>`・cross-page `path#foo` 遷移後スクロール・フォーム部品オーバーレイ等。**API19 実機スモーク＝別機体待ち**（KYV43=API25）。B 分離禁則＝降格済（前 handoff §3）。
+2. **doc-debt 回収（小・任意・cookie-policy の前提整備）**: [`architecture/02 §ホスト実装`](../design/architecture/02_hal_contract.md) が旧 `ureq` 記述のまま＝[`roadmap/06 §昇格予約`](../design/roadmap/06_http_state.md) 未回収（Net 行の httpmin 化・「HTTP 状態層」節新設・`Storage::remove` 追記・`fetchmin` を architecture/00 crate 一覧へ）。cookie-policy 着手前に回収すると enforce 点契約を正確な architecture 上に足せる（roadmap/21 §9 に明記）。
+3. **`autofetch-policy` の Android follow-up**（小・実機タスク）: JNI `loadAllImages` getter/呼び手＋per-site 記憶（Java or `hal::Storage`）。host は本セッションで完了・engine 無改変で getter パターン。実機 KYV43 が使えるとき。
+4. **`egress-consent`（大・最難・A3 最終段）**（[`roadmap/21 §5・§7`](../design/roadmap/21_site_policy.md)）: redirect gate-and-return。httpmin 戻り契約 2 値化＋`NetError::EgressBlocked`＋`hal-android/session.rs:191-202` の網羅 match に 1 腕追加必須。cookie-policy の後が自然。
+5. **他 backlog**（device 非依存・host-only 安全）: テーブル `<caption>`/`<colgroup>`・cross-page `path#foo` 遷移後スクロール・フォーム部品オーバーレイ等。**API19 実機スモーク＝別機体待ち**（KYV43=API25）。B 分離禁則＝降格済（前 handoff §3）。
 
 ## 3. 環境・検証・作業の型
 
@@ -35,7 +42,7 @@
 
 ## 4. 現在の到達点（要点）
 
-- **候補 A（脅威耐性・資源姿勢）**: A1 資源バジェット済・A2 遅延読込（engine＋Android 配線）済・**A3 細粒度ポリシー層＝設計＋独立レビュー APPROVE（本セッション）・実装は phasing §7 で未着手**。
+- **候補 A（脅威耐性・資源姿勢）**: A1 資源バジェット済・A2 遅延読込（engine＋Android 配線）済・**A3 細粒度ポリシー層＝設計＋独立レビュー APPROVE 済＋phasing ①`autofetch-policy` host 実装済（本セッション）。残 phasing＝②`cookie-policy`③`egress-consent`＋autofetch-policy の Android UI**。
 - **候補 b レンダリング**: 文字コード/インラインスタイル/テーブル/罫線/rowspan/UTF-16 等＝実装・architecture 昇格済。分離禁則は主眼充足済（降格）。
 - **候補 c Android 移植**: hal-android 増分 1〜5＝APK 到達・実機スモーク済・動画（全段）device 検証済・A2 Android 配線・#anchor Android UI 完遂。API19 スモーク＝別機体待ち。
 - **C ビューポート描画＝未着手（次の大物・設計から）**。
