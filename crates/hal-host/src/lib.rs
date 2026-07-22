@@ -13,3 +13,8 @@ pub use clock::HostClock;
 pub use font::HostFontProvider;
 pub use net::HostNet;
 pub use storage::HostStorage;
+
+/// net-inspector（roadmap/22 §7.3・roadmap/23 §4.3）の記録型。shell（about:network）が
+/// fetch ログを読むために hal-host 越しに再エクスポート（shell は fetchmin/httpmin 非依存）。
+pub use fetchmin::{Disposition, Header, Param, RequestRecord, Source};
+pub use httpmin::spec::{build_spec, to_curl, RequestSpec};

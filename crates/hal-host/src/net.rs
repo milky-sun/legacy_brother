@@ -15,6 +15,11 @@ use hal::{Net, NetError, Response};
 use crate::connector::{build_tls_config, HostConnector};
 use crate::storage::HostStorage;
 
+use fetchmin::{Disposition, RequestRecord};
+
+/// fetch ログ保持上限（リングバッファ・超過は先頭 drain。メモリ上限の明示宣言＝DEVELOPMENT §4）。
+pub const MAX_REQUEST_LOG: usize = 256;
+
 /// Net 実装。HTTP 状態層（Cookie jar・キャッシュ）を内包する（roadmap/06 §2）。
 /// `Net::fetch(&self)` の trait 面を保つため内部可変性（RefCell/Cell）を使う——
 /// shell-host は単一イベントループで並行アクセスは構造的に無い（roadmap/06 §8）。
@@ -24,6 +29,9 @@ pub struct HostNet {
     jar: RefCell<fetchmin::Jar>,
     /// リロード時に shell が立てる（寿命＝ナビゲーション単位・解除も shell 責務）
     force_revalidate: Cell<bool>,
+    /// net-inspector の fetch ログ（Net 実装内・cookie/cache と同じ流儀＝roadmap/06 同型）。
+    /// 単一イベントループで並行アクセスは構造的に無い（他フィールドと同じ内部可変性）。
+    log: RefCell<Vec<RequestRecord>>,
 }
 
 impl HostNet {
@@ -36,6 +44,7 @@ impl HostNet {
             state: RefCell::new(state),
             jar: RefCell::new(jar),
             force_revalidate: Cell::new(false),
+            log: RefCell::new(Vec::new()),
         }
     }
 
@@ -43,12 +52,49 @@ impl HostNet {
     pub fn set_force_revalidate(&self, on: bool) {
         self.force_revalidate.set(on);
     }
+
+    /// net-inspector: 直近 fetch ログのスナップショット（新しい順でなく記録順・shell が並べ替え）。
+    /// trait 面でなく inherent（`set_force_revalidate` 前例と同型）＝hal::Net は無改変。
+    pub fn request_log(&self) -> Vec<RequestRecord> {
+        self.log.borrow().clone()
+    }
+
+    /// net-inspector: ログを空にする（呼び手は後続——本 closure では UI 導線を出さない）。
+    pub fn clear_request_log(&self) {
+        self.log.borrow_mut().clear();
+    }
+
+    /// ログを上限まで詰める（超過ぶんを先頭から drain＝古いものを捨てる）。
+    fn cap_log(&self) {
+        let mut log = self.log.borrow_mut();
+        if log.len() > MAX_REQUEST_LOG {
+            let drop = log.len() - MAX_REQUEST_LOG;
+            log.drain(..drop);
+        }
+    }
 }
 
 impl Net for HostNet {
     fn fetch(&self, url: &str) -> Result<Response, NetError> {
         if let Some(path) = url.strip_prefix("file://") {
-            return fetch_file(path);
+            // file:// は wire request が無い（spec=None）。inspector が全リソース取得を
+            // honest に見せるため、成否ともに Network 記録として残す。
+            let r = fetch_file(path);
+            let (status, body_len) = match &r {
+                Ok(resp) => (200, resp.body.len()),
+                Err(_) => (0, 0),
+            };
+            self.log.borrow_mut().push(RequestRecord {
+                url: url.to_string(),
+                final_url: r.as_ref().map(|x| x.final_url.clone()).unwrap_or_default(),
+                disposition: Disposition::Network,
+                redirected: false, // file:// は redirect を辿らない
+                status,
+                body_len,
+                spec: None,
+            });
+            self.cap_log();
+            return r;
         }
         let mut connector = HostConnector::new(self.tls_config.clone());
         let mode = if self.force_revalidate.get() {
@@ -63,8 +109,11 @@ impl Net for HostNet {
             now_unix(),
             url,
             mode,
+            Some(&mut self.log.borrow_mut()),
         )
-        .map_err(map_err)?;
+        .map_err(map_err);
+        self.cap_log();
+        let res = res?;
         let content_type = res.header("content-type").map(String::from);
         Ok(Response {
             body: res.body,
@@ -286,5 +335,85 @@ mod tests {
         // http → https へのリダイレクトが最終 URL に反映される
         let res = net.fetch("http://example.com/").unwrap();
         assert!(!res.body.is_empty());
+    }
+
+    // ---- net-inspector: request_log の充填（roadmap/22 §7.3・roadmap/23 §4.3） ----
+
+    #[test]
+    fn request_log_records_http_fetches() {
+        let (base, _) = spawn_server(vec![
+            Box::new(|_| body_resp("Cache-Control: no-store\r\n", "one")),
+            Box::new(|_| body_resp("Cache-Control: no-store\r\n", "two")),
+        ]);
+        let net = test_net("log_http");
+        net.fetch(&format!("{base}/a")).unwrap();
+        net.fetch(&format!("{base}/b")).unwrap();
+        let log = net.request_log();
+        assert_eq!(log.len(), 2);
+        assert!(log[0].url.ends_with("/a"));
+        assert_eq!(log[0].disposition, Disposition::Network);
+        assert_eq!(log[0].status, 200);
+        assert_eq!(log[0].body_len, 3);
+        assert!(log[0].spec.is_some(), "HTTP fetch は first-hop spec を持つ");
+        assert!(log[1].url.ends_with("/b"));
+    }
+
+    #[test]
+    fn request_log_records_cache_hit() {
+        let (base, count) = spawn_server(vec![Box::new(|_| {
+            body_resp("Cache-Control: max-age=60\r\n", "cached")
+        })]);
+        let net = test_net("log_cache");
+        let url = format!("{base}/p");
+        net.fetch(&url).unwrap();
+        net.fetch(&url).unwrap(); // 2 回目は fresh ヒット（ネット不発）
+        let log = net.request_log();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].disposition, Disposition::Network);
+        assert_eq!(log[1].disposition, Disposition::CacheHit);
+        assert!(log[1].spec.is_none());
+        assert_eq!(count.load(Ordering::SeqCst), 1, "cache hit はネット不発");
+    }
+
+    #[test]
+    fn request_log_records_file_scheme() {
+        let dir = std::env::temp_dir();
+        let p = dir.join("lb_net_log_file.html");
+        std::fs::write(&p, "<p>x</p>").unwrap();
+        let net = test_net("log_file");
+        net.fetch(&format!("file://{}", p.display())).unwrap();
+        // 存在しない file も記録（status 0）
+        let _ = net.fetch("file:///no/such/lb_xyz.html");
+        let log = net.request_log();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].disposition, Disposition::Network);
+        assert_eq!(log[0].status, 200);
+        assert!(log[0].spec.is_none(), "file:// は wire request が無い");
+        assert_eq!(log[1].status, 0, "存在しない file は status 0");
+    }
+
+    #[test]
+    fn clear_request_log_empties() {
+        let dir = std::env::temp_dir();
+        let p = dir.join("lb_net_log_clear.html");
+        std::fs::write(&p, "<p>x</p>").unwrap();
+        let net = test_net("log_clear");
+        net.fetch(&format!("file://{}", p.display())).unwrap();
+        assert_eq!(net.request_log().len(), 1);
+        net.clear_request_log();
+        assert!(net.request_log().is_empty());
+    }
+
+    #[test]
+    fn request_log_capped_at_max() {
+        let dir = std::env::temp_dir();
+        let p = dir.join("lb_net_log_cap.html");
+        std::fs::write(&p, "<p>x</p>").unwrap();
+        let net = test_net("log_cap");
+        let url = format!("file://{}", p.display());
+        for _ in 0..(MAX_REQUEST_LOG + 5) {
+            net.fetch(&url).unwrap();
+        }
+        assert_eq!(net.request_log().len(), MAX_REQUEST_LOG, "上限で頭から drain");
     }
 }
