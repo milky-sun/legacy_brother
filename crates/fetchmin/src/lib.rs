@@ -14,13 +14,100 @@ pub mod cookie;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use httpmin::{Connector, FetchError, FetchOptions, FetchResponse};
+use httpmin::spec::RequestSpec;
+use httpmin::{Connector, FetchError, FetchOptions, FetchResponse, SpecObserver};
 
 pub use cache::{CacheEntry, CACHE_INDEX_KEY, MAX_CACHE_ENTRY_BYTES, MAX_CACHE_TOTAL_BYTES};
 pub use cookie::Jar;
+/// net-inspector の記録が参照する送出記述子（roadmap/23）を再エクスポート。
+pub use httpmin::spec::{Header, Param, Source};
 
 /// Cookie jar blob の保存キー
 pub const COOKIES_KEY: &str = "cookies";
+
+// ---- net-inspector（roadmap/22 §7.3・roadmap/23 §4.3）: fetch ログの記録型 ----
+
+/// 1 回の合成 fetch の帰結（診断の中核＝roadmap/22 §7.3 の「cache 列」）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Disposition {
+    /// ネットへ出た（wire request 送出。redirect 込み——final_url で判別）。
+    Network,
+    /// fresh キャッシュヒット（ネット不発）。
+    CacheHit,
+    /// 条件付き GET→304 で保存 body を再利用（保存エントリありのマージ経路）。
+    NotModified,
+}
+
+/// net-inspector ログの 1 行。各 fetch の送出記述子と応答サマリを持つ。
+///
+/// `spec` は **first-hop の送出 [`RequestSpec`]**（redirect の元リクエスト）。
+/// CacheHit は wire request が無いため None。後続 hop の spec は v1 では残さない。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestRecord {
+    /// 要求 URL（呼び手が渡した元 URL）。
+    pub url: String,
+    /// 最終 URL（redirect 後・キャッシュは正規化 URL）。
+    pub final_url: String,
+    pub disposition: Disposition,
+    /// 実際に redirect を辿ったか（正規化 URL 比較の権威は fetchmin＝表示側の生比較は
+    /// 末尾スラッシュ等で偽陽性になるため記録側で確定・設計/コードレビュー Minor）。
+    pub redirected: bool,
+    /// 最終応答（キャッシュヒットは 200・接続エラーは 0）。
+    pub status: u16,
+    /// 応答 body 長。
+    pub body_len: usize,
+    /// first-hop の送出記述子（CacheHit は None）。
+    pub spec: Option<RequestSpec>,
+}
+
+/// 元 URL と最終 URL が **正規化後に** 異なるか＝真に redirect を辿ったか。
+/// 生文字列比較は `https://e.com` vs 再直列化 `https://e.com/` で偽陽性になるため、
+/// キャッシュ判定と同じ `normalize_url` で両側を揃えて比較する（http(s) 以外や
+/// parse 不能は生比較にフォールバック）。
+fn is_redirect(url: &str, final_url: &str) -> bool {
+    match (cache::normalize_url(url), cache::normalize_url(final_url)) {
+        (Some(a), Some(b)) => a != b,
+        _ => url != final_url,
+    }
+}
+
+/// httpmin の per-hop spec を **最初の hop だけ** 控える観測者（redirect の元リクエスト）。
+struct FirstSpecCapture {
+    spec: Option<RequestSpec>,
+}
+
+impl SpecObserver for FirstSpecCapture {
+    fn on_request(&mut self, spec: &RequestSpec) {
+        if self.spec.is_none() {
+            self.spec = Some(spec.clone());
+        }
+    }
+}
+
+/// ログが有効なら 1 レコードを push する小ヘルパ（借用を跨がず都度リボロー）。
+#[allow(clippy::too_many_arguments)]
+fn log_push(
+    log: &mut Option<&mut Vec<RequestRecord>>,
+    url: &str,
+    final_url: &str,
+    disposition: Disposition,
+    redirected: bool,
+    status: u16,
+    body_len: usize,
+    spec: Option<RequestSpec>,
+) {
+    if let Some(l) = log.as_deref_mut() {
+        l.push(RequestRecord {
+            url: url.to_string(),
+            final_url: final_url.to_string(),
+            disposition,
+            redirected,
+            status,
+            body_len,
+            spec,
+        });
+    }
+}
 
 /// 永続化の注入面（hal 実装が hal::Storage を adapter する——roadmap/06 §4）
 pub trait StateStore {
@@ -49,6 +136,7 @@ pub fn fetch(
     now_unix: u64,
     url: &str,
     mode: Mode,
+    mut log: Option<&mut Vec<RequestRecord>>,
 ) -> Result<FetchResponse, FetchError> {
     jar.set_now(now_unix);
     let keyed = cache::cache_key(url);
@@ -70,7 +158,20 @@ pub fn fetch(
             if e.is_fresh(now_unix) {
                 touch_index(&mut index, key, e.body.len() as u64, now_unix);
                 store.put(CACHE_INDEX_KEY, &cache::encode_index(&index));
-                return Ok(entry_to_response(e));
+                let res = entry_to_response(e);
+                // ネット不発の fresh ヒット＝wire request 無し（spec=None）・redirect 応答は
+                // そもそもキャッシュされないゆえ redirected=false
+                log_push(
+                    &mut log,
+                    url,
+                    &res.final_url,
+                    Disposition::CacheHit,
+                    false,
+                    res.status,
+                    res.body.len(),
+                    None,
+                );
+                return Ok(res);
             }
         }
     }
@@ -89,15 +190,34 @@ pub fn fetch(
         .map(|(n, v)| (n.as_str(), v.as_str()))
         .collect();
 
-    let res = httpmin::fetch_with(
+    // first-hop の送出 spec を observer で控える（net-inspector・roadmap/23 §4.3）
+    let mut capture = FirstSpecCapture { spec: None };
+    let res = match httpmin::fetch_with(
         connector,
         url,
         FetchOptions {
             jar: Some(jar),
             first_hop_headers: &cond_refs,
+            observer: Some(&mut capture),
         },
-    )?;
-    // ネットエラーは上で Err のまま返る（stale-if-error はしない）
+    ) {
+        Ok(r) => r,
+        // ネットエラーは Err のまま返す（stale-if-error はしない）。ここでは log push
+        // だけ足し、persist_jar は通さない（現行挙動を保存＝設計レビュー Nit-1）。
+        Err(e) => {
+            log_push(
+                &mut log,
+                url,
+                url,
+                Disposition::Network,
+                false,
+                0,
+                0,
+                capture.spec.take(),
+            );
+            return Err(e);
+        }
+    };
 
     // 304 → 保存 body を使い、メタを 304 の値で更新（roadmap/06 §7）
     if res.status == 304 {
@@ -130,10 +250,35 @@ pub fn fetch(
             touch_index(&mut index, key, e.body.len() as u64, now_unix);
             store.put(CACHE_INDEX_KEY, &cache::encode_index(&index));
             persist_jar(store, jar);
-            return Ok(entry_to_response(&e));
+            let out = entry_to_response(&e);
+            // 保存エントリありの 304 マージ＝ユーザーには status:200・保存 body が返る
+            let (status, body_len, final_url) = (out.status, out.body.len(), out.final_url.clone());
+            log_push(
+                &mut log,
+                url,
+                &final_url,
+                Disposition::NotModified,
+                false, // 保存エントリの URL＝元 URL（redirect 応答は非キャッシュ）
+                status,
+                body_len,
+                capture.spec.take(),
+            );
+            return Ok(out);
         }
-        // エントリ無しの 304（条件を送っていない＝サーバ不正）→ そのまま返す
+        // エントリ無しの 304（条件を送っていない＝サーバ不正）→ そのまま返す。
+        // 保存 body は返らない（304 の空 body）ゆえ NotModified と偽らず、生の
+        // 304 素通しを実態どおり Network/status=304/body=0 で記録（設計レビュー Minor-2）。
         persist_jar(store, jar);
+        log_push(
+            &mut log,
+            url,
+            &res.final_url,
+            Disposition::Network,
+            is_redirect(url, &res.final_url),
+            res.status,
+            res.body.len(),
+            capture.spec.take(),
+        );
         return Ok(res);
     }
 
@@ -197,6 +342,17 @@ pub fn fetch(
         store.put(CACHE_INDEX_KEY, &cache::encode_index(&index));
     }
     persist_jar(store, jar);
+    // 通常応答（redirect は正規化 URL 比較で判別＝末尾スラッシュ偽陽性を排除）。
+    log_push(
+        &mut log,
+        url,
+        &res.final_url,
+        Disposition::Network,
+        is_redirect(url, &res.final_url),
+        res.status,
+        res.body.len(),
+        capture.spec.take(),
+    );
     Ok(res)
 }
 

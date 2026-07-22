@@ -442,11 +442,11 @@ fn fresh_hit_skips_network() {
     let mut c = MockConnector::new(vec![
         "HTTP/1.1 200 OK\r\nCache-Control: max-age=60\r\nContent-Type: text/html\r\nContent-Length: 2\r\n\r\nhi",
     ]);
-    let r1 = fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal).unwrap();
+    let r1 = fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal, None).unwrap();
     assert_eq!(r1.body, b"hi");
     assert_eq!(c.hits(), 1);
     // 2 回目（30 秒後・fresh）: 応答を仕込まない＝ネットに出たら Connect エラーになる
-    let r2 = fetch(&mut store, &mut jar, &mut c, NOW + 30, URL_A, Mode::Normal).unwrap();
+    let r2 = fetch(&mut store, &mut jar, &mut c, NOW + 30, URL_A, Mode::Normal, None).unwrap();
     assert_eq!(r2.body, b"hi");
     assert_eq!(r2.header("content-type"), Some("text/html"));
     assert_eq!(r2.final_url, URL_A);
@@ -461,14 +461,14 @@ fn stale_with_etag_revalidates_304() {
         "HTTP/1.1 200 OK\r\nCache-Control: max-age=60\r\nETag: \"v1\"\r\nContent-Length: 2\r\n\r\nhi",
         "HTTP/1.1 304 Not Modified\r\nCache-Control: max-age=120\r\n\r\n",
     ]);
-    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal).unwrap();
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal, None).unwrap();
     // 100 秒後は stale → 条件付き GET → 304 で body は保存分
-    let r = fetch(&mut store, &mut jar, &mut c, NOW + 100, URL_A, Mode::Normal).unwrap();
+    let r = fetch(&mut store, &mut jar, &mut c, NOW + 100, URL_A, Mode::Normal, None).unwrap();
     assert_eq!(r.body, b"hi");
     assert_eq!(c.hits(), 2);
     assert!(c.request_text(1).contains("If-None-Match: \"v1\"\r\n"));
     // 304 の max-age=120 でメタ更新→ さらに 60 秒後は fresh ヒット
-    let r3 = fetch(&mut store, &mut jar, &mut c, NOW + 160, URL_A, Mode::Normal).unwrap();
+    let r3 = fetch(&mut store, &mut jar, &mut c, NOW + 160, URL_A, Mode::Normal, None).unwrap();
     assert_eq!(r3.body, b"hi");
     assert_eq!(c.hits(), 2, "304 マージ後の fresh はネット不発");
 }
@@ -481,12 +481,12 @@ fn stale_replaced_by_200() {
         "HTTP/1.1 200 OK\r\nCache-Control: max-age=10\r\nLast-Modified: Sun, 06 Nov 1994 08:49:37 GMT\r\nContent-Length: 3\r\n\r\nold",
         "HTTP/1.1 200 OK\r\nCache-Control: max-age=60\r\nContent-Length: 3\r\n\r\nnew",
     ]);
-    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal).unwrap();
-    let r = fetch(&mut store, &mut jar, &mut c, NOW + 100, URL_A, Mode::Normal).unwrap();
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal, None).unwrap();
+    let r = fetch(&mut store, &mut jar, &mut c, NOW + 100, URL_A, Mode::Normal, None).unwrap();
     assert_eq!(r.body, b"new");
     assert!(c.request_text(1).contains("If-Modified-Since:"));
     // 差し替え後は new が fresh ヒット
-    let r3 = fetch(&mut store, &mut jar, &mut c, NOW + 130, URL_A, Mode::Normal).unwrap();
+    let r3 = fetch(&mut store, &mut jar, &mut c, NOW + 130, URL_A, Mode::Normal, None).unwrap();
     assert_eq!(r3.body, b"new");
     assert_eq!(c.hits(), 2);
 }
@@ -499,8 +499,8 @@ fn force_revalidate_hits_network_even_when_fresh() {
         "HTTP/1.1 200 OK\r\nCache-Control: max-age=600\r\nETag: \"v1\"\r\nContent-Length: 2\r\n\r\nhi",
         "HTTP/1.1 304 Not Modified\r\n\r\n",
     ]);
-    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal).unwrap();
-    let r = fetch(&mut store, &mut jar, &mut c, NOW + 10, URL_A, Mode::ForceRevalidate).unwrap();
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal, None).unwrap();
+    let r = fetch(&mut store, &mut jar, &mut c, NOW + 10, URL_A, Mode::ForceRevalidate, None).unwrap();
     assert_eq!(r.body, b"hi");
     assert_eq!(c.hits(), 2, "fresh でも ForceRevalidate は検証に出る");
     assert!(c.request_text(1).contains("If-None-Match"));
@@ -517,9 +517,9 @@ fn redirect_response_not_cached_and_invalidates() {
         "HTTP/1.1 302 Found\r\nLocation: http://other.com/\r\nContent-Length: 0\r\n\r\n",
         "HTTP/1.1 200 OK\r\nCache-Control: max-age=600\r\nContent-Length: 5\r\n\r\nmoved",
     ]);
-    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal).unwrap();
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal, None).unwrap();
     assert_eq!(store.cache_entry_count(), 1);
-    let r = fetch(&mut store, &mut jar, &mut c, NOW + 100, URL_A, Mode::Normal).unwrap();
+    let r = fetch(&mut store, &mut jar, &mut c, NOW + 100, URL_A, Mode::Normal, None).unwrap();
     assert_eq!(r.body, b"moved");
     assert_eq!(r.final_url, "http://other.com/");
     assert_eq!(store.cache_entry_count(), 0, "redirect 応答は保存せず旧エントリ削除");
@@ -532,7 +532,7 @@ fn no_store_not_cached() {
     let mut c = MockConnector::new(vec![
         "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nhi",
     ]);
-    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal).unwrap();
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal, None).unwrap();
     assert_eq!(store.cache_entry_count(), 0);
 }
 
@@ -544,7 +544,7 @@ fn worthless_response_not_cached() {
     let mut c = MockConnector::new(vec![
         "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi",
     ]);
-    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal).unwrap();
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal, None).unwrap();
     assert_eq!(store.cache_entry_count(), 0);
 }
 
@@ -555,7 +555,7 @@ fn vary_cookie_not_cached() {
     let mut c = MockConnector::new(vec![
         "HTTP/1.1 200 OK\r\nCache-Control: max-age=60\r\nVary: Cookie\r\nContent-Length: 2\r\n\r\nhi",
     ]);
-    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal).unwrap();
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal, None).unwrap();
     assert_eq!(store.cache_entry_count(), 0);
 }
 
@@ -567,11 +567,11 @@ fn cookies_persist_via_store_and_resend() {
         "HTTP/1.1 200 OK\r\nSet-Cookie: sid=42; Max-Age=1000\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nhi",
         "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nhi",
     ]);
-    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal).unwrap();
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal, None).unwrap();
     // Set-Cookie 受理 → cookies blob が書かれている
     assert!(store.get(COOKIES_KEY).is_some());
     // 2 回目のリクエストに Cookie が載る
-    fetch(&mut store, &mut jar, &mut c, NOW + 1, URL_A, Mode::Normal).unwrap();
+    fetch(&mut store, &mut jar, &mut c, NOW + 1, URL_A, Mode::Normal, None).unwrap();
     assert!(c.request_text(1).contains("Cookie: sid=42\r\n"));
     // 別プロセス相当: store から復元しても送れる
     let mut jar2 = load_jar(&store, NOW + 2);
@@ -597,7 +597,7 @@ fn eviction_removes_lru_entries_from_store() {
     let mut c = MockConnector::new(responses.iter().map(|s| s.as_str()).collect());
     for i in 0..6u64 {
         let u = format!("http://e.com/f{i}");
-        fetch(&mut store, &mut jar, &mut c, NOW + i, &u, Mode::Normal).unwrap();
+        fetch(&mut store, &mut jar, &mut c, NOW + i, &u, Mode::Normal, None).unwrap();
     }
     assert_eq!(store.cache_entry_count(), 5, "16MiB 上限で LRU 1 本退避");
     // index と entry の整合（index の全キーが実在する）
@@ -615,14 +615,160 @@ fn corrupted_cache_blob_self_heals() {
     let mut c = MockConnector::new(vec![
         "HTTP/1.1 200 OK\r\nCache-Control: max-age=600\r\nContent-Length: 2\r\n\r\nhi",
     ]);
-    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal).unwrap();
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal, None).unwrap();
     // entry blob を破壊 → fresh 扱いにならずネットへ（自己修復）
     let (key, _) = cache::cache_key(URL_A).unwrap();
     store.put(&key, b"garbage");
     let mut c2 = MockConnector::new(vec![
         "HTTP/1.1 200 OK\r\nCache-Control: max-age=600\r\nContent-Length: 3\r\n\r\nnew",
     ]);
-    let r = fetch(&mut store, &mut jar, &mut c2, NOW + 1, URL_A, Mode::Normal).unwrap();
+    let r = fetch(&mut store, &mut jar, &mut c2, NOW + 1, URL_A, Mode::Normal, None).unwrap();
     assert_eq!(r.body, b"new");
     assert_eq!(c2.hits(), 1);
+}
+
+// ==== net-inspector: RequestRecord ログ（roadmap/22 §7.3・roadmap/23 §4.3） ====
+
+#[test]
+fn log_records_network_fetch_with_spec() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nhi",
+    ]);
+    let mut log: Vec<RequestRecord> = Vec::new();
+    let r = fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal, Some(&mut log)).unwrap();
+    assert_eq!(r.body, b"hi");
+    assert_eq!(log.len(), 1);
+    let rec = &log[0];
+    assert_eq!(rec.disposition, Disposition::Network);
+    assert_eq!(rec.status, 200);
+    assert_eq!(rec.body_len, 2);
+    assert_eq!(rec.url, URL_A);
+    // first-hop spec が載る（Host は Intrinsic）
+    let spec = rec.spec.as_ref().expect("network fetch は spec を持つ");
+    assert!(spec
+        .headers
+        .iter()
+        .any(|h| h.name == "Host" && h.source == Source::Intrinsic));
+    // Cookie 未設定＝Cookie ヘッダ無し
+    assert!(!spec.headers.iter().any(|h| h.source == Source::Cookie));
+}
+
+#[test]
+fn log_records_cache_hit_without_spec() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nCache-Control: max-age=60\r\nContent-Length: 2\r\n\r\nhi",
+    ]);
+    let mut log: Vec<RequestRecord> = Vec::new();
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal, Some(&mut log)).unwrap();
+    // 2 回目は fresh ヒット（ネット不発）
+    fetch(&mut store, &mut jar, &mut c, NOW + 5, URL_A, Mode::Normal, Some(&mut log)).unwrap();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0].disposition, Disposition::Network);
+    assert_eq!(log[1].disposition, Disposition::CacheHit);
+    assert!(log[1].spec.is_none(), "cache hit は wire request が無い");
+    assert_eq!(log[1].status, 200);
+}
+
+#[test]
+fn log_records_304_as_not_modified_with_conditional() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nCache-Control: max-age=600\r\nETag: \"e1\"\r\nContent-Length: 2\r\n\r\nv1",
+        "HTTP/1.1 304 Not Modified\r\n\r\n",
+    ]);
+    let mut log: Vec<RequestRecord> = Vec::new();
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal, Some(&mut log)).unwrap();
+    // ForceRevalidate で条件付き GET → 304
+    let r = fetch(
+        &mut store,
+        &mut jar,
+        &mut c,
+        NOW + 1,
+        URL_A,
+        Mode::ForceRevalidate,
+        Some(&mut log),
+    )
+    .unwrap();
+    assert_eq!(r.body, b"v1", "304 で保存 body を再利用");
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[1].disposition, Disposition::NotModified);
+    assert_eq!(log[1].status, 200, "ユーザーには 200＋保存 body が返る");
+    // 条件付き GET の検証子が first-hop spec に Conditional で載る
+    let spec = log[1].spec.as_ref().expect("304 も wire request を送る");
+    assert!(spec
+        .headers
+        .iter()
+        .any(|h| h.name.eq_ignore_ascii_case("If-None-Match")
+            && h.source == Source::Conditional));
+}
+
+#[test]
+fn log_records_connect_error() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    // 応答を仕込まない MockConnector → connect が Connect エラー
+    let mut c = MockConnector::new(vec![]);
+    let mut log: Vec<RequestRecord> = Vec::new();
+    let r = fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal, Some(&mut log));
+    assert!(r.is_err());
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].disposition, Disposition::Network);
+    assert_eq!(log[0].status, 0, "接続エラーは status 0");
+}
+
+#[test]
+fn log_records_cookie_source_when_sent() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    jar.set_now(NOW);
+    jar.store_from(&url(URL_A), "sid=abc; Max-Age=1000; Path=/");
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    let mut log: Vec<RequestRecord> = Vec::new();
+    fetch(&mut store, &mut jar, &mut c, NOW, URL_A, Mode::Normal, Some(&mut log)).unwrap();
+    let spec = log[0].spec.as_ref().unwrap();
+    assert!(
+        spec.headers.iter().any(|h| h.source == Source::Cookie && h.value.contains("sid=abc")),
+        "送出 Cookie が Source::Cookie で spec に載る"
+    );
+}
+
+#[test]
+fn log_no_false_redirect_on_trailing_slash() {
+    // url は path 無し "http://e.com"、httpmin の final_url は正規化 "http://e.com/"。
+    // 生比較なら redirect と誤判定するが、is_redirect が正規化で吸収する（Minor 回収）。
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nhi",
+    ]);
+    let mut log: Vec<RequestRecord> = Vec::new();
+    fetch(&mut store, &mut jar, &mut c, NOW, "http://e.com", Mode::Normal, Some(&mut log)).unwrap();
+    assert_eq!(log.len(), 1);
+    assert_ne!(log[0].url, log[0].final_url, "生文字列は末尾スラッシュで異なる");
+    assert!(!log[0].redirected, "正規化で redirect でないと判定");
+}
+
+#[test]
+fn log_marks_real_redirect() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 302 Found\r\nLocation: /moved\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    let mut log: Vec<RequestRecord> = Vec::new();
+    let r = fetch(&mut store, &mut jar, &mut c, NOW, "http://e.com/start", Mode::Normal, Some(&mut log)).unwrap();
+    assert_eq!(r.body, b"ok");
+    assert_eq!(log.len(), 1);
+    assert!(log[0].redirected, "実 redirect は redirected=true");
+    assert!(log[0].final_url.ends_with("/moved"));
+    // first-hop spec は元リクエスト（/start）
+    assert_eq!(log[0].spec.as_ref().unwrap().url.path, "/start");
 }
