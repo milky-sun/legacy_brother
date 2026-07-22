@@ -71,6 +71,13 @@ pub trait CookieJar {
     fn store(&mut self, url: &Url, set_cookie_value: &str);
 }
 
+/// 送出直前の [`spec::RequestSpec`] を観測する注入面（roadmap/23 §4.1 の hook 位置）。
+/// hop ごとに `build_spec` 直後・`to_wire` 前に呼ばれる。既定（`FetchOptions.observer` が
+/// None）なら一切呼ばれず挙動不変——net-inspector（Net 実装内 fetch ログ）の土台。
+pub trait SpecObserver {
+    fn on_request(&mut self, spec: &spec::RequestSpec);
+}
+
 /// fetch_with の注入オプション。
 #[derive(Default)]
 pub struct FetchOptions<'a> {
@@ -79,6 +86,8 @@ pub struct FetchOptions<'a> {
     /// 最初の hop のみに付与する追加ヘッダ（条件付き GET の If-None-Match 等。
     /// redirect 先は別リソースであり、検証子を持ち回ると誤 304 を招くため）
     pub first_hop_headers: &'a [(&'a str, &'a str)],
+    /// 送出 spec の観測者（None＝観測しない＝既定挙動不変）。roadmap/23 §4.3 net-inspector。
+    pub observer: Option<&'a mut dyn SpecObserver>,
 }
 
 // ---- 結果型 ----
@@ -161,14 +170,15 @@ pub fn fetch_with(
             None => None,
         };
         let extra: &[(&str, &str)] = if hop == 0 { opts.first_hop_headers } else { &[] };
-        send_request(
-            stream.as_mut(),
-            &current,
-            port,
-            default_port,
-            cookie.as_deref(),
-            extra,
-        )?;
+        // データ先行の RequestSpec を組み、observer に見せてから wire へ直列化する 2 段
+        // （roadmap/23）。observer は build_spec と to_wire の「間」に挟むだけで to_wire は
+        // 無改変ゆえ、未編集 spec の byte 一致（request-spec-core）は保たれる。
+        let spec = spec::build_spec(&current, port, default_port, cookie.as_deref(), extra);
+        if let Some(obs) = opts.observer.as_mut() {
+            obs.on_request(&spec);
+        }
+        let wire = spec::to_wire(&spec)?;
+        stream.write_all(&wire)?;
         let (head, mut leftover) = read_head(stream.as_mut())?;
         let head = skip_interim(stream.as_mut(), head, &mut leftover)?;
 
@@ -225,22 +235,6 @@ impl Head {
             .find(|(n, _)| n.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
-}
-
-fn send_request(
-    stream: &mut dyn Stream,
-    url: &Url,
-    port: u16,
-    default_port: u16,
-    cookie: Option<&str>,
-    extra: &[(&str, &str)],
-) -> Result<(), FetchError> {
-    // データ先行の RequestSpec を組んで wire へ直列化する 2 段（roadmap/23）。
-    // 未編集 spec の to_wire は本関数の旧 inline 構築と byte 一致（回帰の芯）。
-    let spec = spec::build_spec(url, port, default_port, cookie, extra);
-    let wire = spec::to_wire(&spec)?;
-    stream.write_all(&wire)?;
-    Ok(())
 }
 
 /// ヘッダ値として行を壊さないか（空白は可・CR/LF/制御バイトは拒否）

@@ -647,6 +647,7 @@ fn first_hop_headers_not_carried_to_redirect() {
         FetchOptions {
             jar: None,
             first_hop_headers: &[("If-None-Match", "\"etag1\"")],
+            observer: None,
         },
     )
     .unwrap();
@@ -667,6 +668,7 @@ fn injected_header_with_crlf_is_rejected() {
         FetchOptions {
             jar: None,
             first_hop_headers: &[("If-None-Match", "x\r\nEvil: 1")],
+            observer: None,
         },
     );
     assert_eq!(r, Err(FetchError::Io));
@@ -691,4 +693,71 @@ fn injected_header_with_crlf_is_rejected() {
         },
     );
     assert_eq!(r2, Err(FetchError::Io));
+}
+
+// ---- SpecObserver（net-inspector 土台・roadmap/23 §4.3）----
+
+/// hop ごとに RequestSpec を控える観測者（テスト用）。
+struct RecordingObserver {
+    seen: Vec<spec::RequestSpec>,
+}
+impl SpecObserver for RecordingObserver {
+    fn on_request(&mut self, s: &spec::RequestSpec) {
+        self.seen.push(s.clone());
+    }
+}
+
+#[test]
+fn observer_sees_single_hop_spec() {
+    let mut c = MockConnector::new(vec![resp(
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi",
+    )]);
+    let mut obs = RecordingObserver { seen: Vec::new() };
+    let r = fetch_with(
+        &mut c,
+        "http://example.com/p?x=1",
+        FetchOptions {
+            observer: Some(&mut obs),
+            ..FetchOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(r.status, 200);
+    assert_eq!(obs.seen.len(), 1, "1 hop で 1 回観測");
+    let s = &obs.seen[0];
+    // URL・Host ヘッダ・query が spec に載る
+    assert_eq!(s.url.path, "/p");
+    assert!(
+        s.headers.iter().any(|h| h.name == "Host" && h.value == "example.com"),
+        "Host ヘッダが Intrinsic で載る"
+    );
+    assert!(
+        s.query.params().iter().any(|p| p.key == "x"),
+        "query param が編集 view に分解される"
+    );
+    // Cookie 未注入なので Cookie ヘッダは無い
+    assert!(!s.headers.iter().any(|h| h.name.eq_ignore_ascii_case("cookie")));
+}
+
+#[test]
+fn observer_sees_each_redirect_hop() {
+    // 1 hop 目 302 → 2 hop 目 200。observer は 2 回・URL が変わる。
+    let mut c = MockConnector::new(vec![
+        resp("HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n"),
+        resp("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"),
+    ]);
+    let mut obs = RecordingObserver { seen: Vec::new() };
+    let r = fetch_with(
+        &mut c,
+        "http://example.com/start",
+        FetchOptions {
+            observer: Some(&mut obs),
+            ..FetchOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(r.status, 200);
+    assert_eq!(obs.seen.len(), 2, "redirect で 2 hop 観測");
+    assert_eq!(obs.seen[0].url.path, "/start");
+    assert_eq!(obs.seen[1].url.path, "/next");
 }
