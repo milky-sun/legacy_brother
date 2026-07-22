@@ -28,10 +28,10 @@ roadmap/23 §7.3 は httpmin の戻り契約を「**2 値化（`Outcome::{Respon
 
 **なぜ逸脱が正当か（レビューで裏取り対象）**:
 1. roadmap/23 が「2 値化 or out-param」を挙げた**唯一の理由**は「Copy enum に payload を載せられない」。side-channel hook はこの制約を**別解**で満たす（enum は純シグナルのまま・payload は hook 状態へ）。目的は同一。
-2. side-channel は本 codebase が既に採る型（`SpecObserver`＝net-inspector・`set_force_revalidate`＝Net 実装内状態を inherent で駆動・`take_pending_request`＝roadmap/23 §4.2 が名指す inherent getter）と**完全に同流儀**。二重モデルを作らない。
+2. side-channel は本 codebase が既に採る型（`SpecObserver`＝net-inspector・`set_force_revalidate`＝Net 実装内状態を inherent で駆動・`take_pending_request`＝roadmap/23 §4.2 が名指す inherent getter）と**注入機構（`FetchOptions`・None 既定）が同形**。二重モデルを作らない。**ただし `EgressHook` は受動的 observe（`SpecObserver`）と違い chain 停止・query/cookie 改変の control 権限を持つ**（質的差・Nit-5）——observe と control の別を trait doc コメントに明記する。
 3. **リップル最小**: 戻り契約を変えると `fetch`/`fetch_with` の全呼び手（hal-android 含む）＋既存全テストが破綻する。side-channel なら enum に 1 variant 足すだけ（`FetchError`／`NetError` の網羅 match 消費側に腕追加＝roadmap/21 §7 closure-3 が既に予告した hal-android `load_error_code` の 1 腕と同カテゴリの機械的追加）。
 
-> **⚠️レビュー必須確認**: この逸脱を APPROVE するか、roadmap の明記どおり 2 値化を求めるか。デモ特例 §5.1（独立 APPROVE＋ログ機構）で ratify 相当とする。逸脱を採るなら roadmap/23 §7.3 と §9 の「2 値化/out-param」記述へ doc-debt note（side-channel hook 採用）を追記する。
+> **レビュー結果（2026-07-22・独立設計レビュー）**: この逸脱は **APPROVE**（doc-debt note 追記が条件）。デモ特例 §5.1（独立 APPROVE＋ログ機構）で ratify 相当。→ roadmap/23 §7.3・§9 に side-channel hook 採用の doc-debt note を追記済（本 closure）。ゲートは Major-1（strip の cookie 抑止未達）のみで、**元 top_url 再ナビ＋once オーバーライドの統一方式**（§2.3・§2.7）で in-loop Strip と対称化して解決。Minor-1（検知は NetError variant で駆動・arm で pending clear）・Minor-2（cross-site E2E は 127.0.0.1 vs localhost・§4.4）・Minor-3（same_site はドット境界ガード・§2.2）・Nit-2/3/4/5 も本改訂で回収。
 
 ## 2. レイヤ別配線
 
@@ -62,9 +62,9 @@ roadmap/23 §7.3 は httpmin の戻り契約を「**2 値化（`Outcome::{Respon
 no_std・httpmin/urlmin のみ依存・**hal 非依存**。全て純関数＋データで host std テスト可。
 
 - **`same_site(a: &Url, b: &Url) -> bool`**（登録ドメイン近似・PSL 不採用デグレード）:
-  - host 完全一致（大小無視）→ true。
-  - dotted-suffix 一致（`a.example.com` ⊃ `example.com`・逆も）→ true。ただし **TLD 直指定ガード**（末尾ラベルのみ一致＝`foo.com` vs `bar.com` の `com` 一致で true にしない・cookie.rs の Domain 拒否と同じ最小ガード＝`crates/fetchmin/src/cookie.rs:483` の label 分割を参考）。
-  - **誤分類は必ず安全側**: 判定不能・曖昧（マルチラベル suffix `co.jp` 等）は false（＝cross-site 扱い＝Gate 側）に倒す。cross-site を same-site と誤って黙って通すことは**しない**（roadmap/21 §5）。
+  - host 完全一致（大小無視・urlmin が小文字保証）→ true。
+  - dotted-suffix 一致（短い側が長い側の suffix で、かつ**境界がドット**）→ true。**素の `ends_with` は危険**（`notevil.com`.ends_with(`evil.com`) が真）ゆえ、`crates/fetchmin/src/cookie.rs:451-461` の `domain_match`（`host.len() > domain.len() && host.ends_with(domain) && host.as_bytes()[host.len()-domain.len()-1] == b'.'`）と**同じドット境界ガード**を双方向に適用する。IP は等価のみ（`cookie.rs:482` `is_ip`）。
+  - **誤分類は必ず安全側（Minor-3）**: 公開サフィックスを共有する別登録ドメイン（`a.example.com` vs `b.example.com`・`a.co.jp` vs `b.co.jp`）は「互いに suffix でない」→ false（＝cross-site＝Gate 側）に安全に倒れる（over-ask のみ）。cross-site を same-site と誤って黙って通すことは**しない**（roadmap/21 §5）。**adversarial truth-table 必須**: `notevil.com` vs `evil.com`＝cross-site／`sub.example.com` vs `example.com`＝same_site／`a.example.com` vs `b.example.com`＝cross-site（over-ask）。
 - **tracking denylist**（`const TRACKING_PARAMS: &[&str]`）: `utm_source/utm_medium/utm_campaign/utm_term/utm_content/gclid/fbclid/msclkid/mc_eid/igshid/_hsenc/_hsmi`（roadmap/21 §5 の代表集合）。
   - `has_tracking_params(query: Option<&str>) -> bool`
   - `strip_tracking(query: Option<&str>) -> Option<String>`（denylist の param を除去して再直列化・全除去なら None・key 大小無視）。spec.rs の `parse_params`/`serialize_params` と同基準の分解・再合成（fetchmin 内に最小複製 or spec 純関数を pub 化して借用——**実装時に spec 側 pub 化で重複回避を優先**）。
@@ -85,10 +85,11 @@ no_std・httpmin/urlmin のみ依存・**hal 非依存**。全て純関数＋デ
 
 - **`pub mod policy;`** を追加。`pub use policy::EgressPolicy;` 再エクスポート。
 - **`EgressGuard`**（`httpmin::EgressHook` を実装・HostNet が所有＝jar と同じ流儀）:
-  - フィールド: `policies: BTreeMap<String, EgressPolicy>`（destination host → policy・StateStore blob から復元）／`interactive: bool`（fetch ごとに Net 実装が設定）／`pending: Option<RequestSpec>`（gate 捕捉・take で回収）／`dirty: bool`（policy 変更の永続フラグ）。
-  - `impl EgressHook`: `classify` は `to.host` の policy を引き（無ければ Prompt）`policy::classify(...)` へ委譲。`on_gate(spec)` は `self.pending = Some(spec)`。
-  - `EGRESS_POLICY_KEY: &str = "egress_policy"`／`serialize`/`deserialize`（cookie blob 同型の行指向・`host\tpolicy` タブ区切り・破損は空）。
-  - `set_policy(&mut self, host, policy)`（dirty 立て）・`take_pending() -> Option<RequestSpec>`・`load`/`persist`（StateStore・cookie の `load_jar`/`persist_jar` と同型）。
+  - フィールド: `policies: BTreeMap<String, EgressPolicy>`（destination host → policy・StateStore blob から復元）／`interactive: bool`（fetch ごとに Net 実装が設定）／`pending: Option<RequestSpec>`（gate 捕捉・take で回収）／`once: Option<OnceDecision>`（**Major-1 回収**＝consent 決定の 1-fetch 限定オーバーライド。`enum OnceDecision { Allow, Strip }`）／`dirty: bool`（policy 変更の永続フラグ）。
+  - `impl EgressHook`: `classify` は base verdict を `policy::classify(to.host の policy〔無ければ Prompt〕, ...)` で得る。**base が `Stop` の時だけ** `once` を消費して `Allow→Auto` / `Strip→Strip{strip_tracking, drop_cookie:!same_site}` に振り替える（base≠Stop の hop では once を消費しない＝実 gate hop まで温存）。`on_gate(spec)` は `self.pending = Some(spec)`。
+  - `EGRESS_POLICY_KEY: &str = "egress_policy"`／`serialize`/`deserialize`（cookie blob 同型の行指向・`host\tpolicy` タブ区切り・**破損行・未知トークンは skip＝空に倒す**＝将来の `Block` トークン等を forward-compat に吸収・Nit-3）。
+  - `set_policy(&mut self, host, policy)`（dirty 立て）・`take_pending() -> Option<RequestSpec>`・`set_once(&mut self, OnceDecision)`／`clear_pending(&mut self)`（arm 時に stale 窓を閉じる・Minor-1）・`load`/`persist`（StateStore・cookie の `load_jar`/`persist_jar` と同型）。
+  - **once の寿命**: HostNet.fetch は呼び出し末尾で必ず `once=None`（消費有無に関わらず 1-fetch 限定にリセット）。単一イベントループゆえ set→fetch→clear は同スレッド逐次で race なし。
 - **`Disposition::EgressBlocked`** を追加（net-inspector ログに blocked 遷移を honest に残す・about:network で「egress 停止」表示）。
 - **`fetch` に `egress: Option<&mut EgressGuard>` を末尾追加**（`log` の次・呼び手は hal-host のみ）。`FetchOptions.egress` へ `egress.map(|g| g as &mut dyn EgressHook)` で渡す。
   - `httpmin::fetch_with` が `Err(FetchError::EgressBlocked)` を返したら: log へ `Disposition::EgressBlocked`・status=0・`capture.spec`（元 hop の spec）を push し（既存 Err 経路 `:207-219` を EgressBlocked 分岐で拡張）、`Err(FetchError::EgressBlocked)` をそのまま返す（pending は guard 内に既に載っている）。persist_jar は現行 Err 同様通さない。
@@ -102,12 +103,14 @@ no_std・httpmin/urlmin のみ依存・**hal 非依存**。全て純関数＋デ
 
 - HostNet に追加: `egress: RefCell<fetchmin::EgressGuard>`（`new` で `EgressGuard::load(&state)`）／`armed: RefCell<Option<String>>`（arm 済み top-level URL）。
 - inherent（`set_force_revalidate` 前例と同型・trait 無改変）:
-  - `arm_egress_gate(&self, top_url: &str)` → `*self.armed.borrow_mut() = Some(top_url.into())`。
+  - `arm_egress_gate(&self, top_url: &str)` → `*self.armed.borrow_mut() = Some(top_url.into())` ＋ `self.egress.borrow_mut().clear_pending()`（**stale pending の窓を閉じる・Minor-1**）。**once は clear しない**（decision handler が set した once を arm で消さないため）。
   - `take_pending_request(&self) -> Option<RequestSpec>` → `self.egress.borrow_mut().take_pending()`。roadmap/23 §4.2 の契約名。
   - `set_egress_policy(&self, host: &str, policy)` → guard.set_policy＋`persist`（`state`）。
+  - `set_egress_once(&self, OnceDecision)` → guard.set_once（decision handler が再ナビ前に呼ぶ）。
 - `fetch(url)`（`:77-124`）:
-  - HTTP 経路の前に `let interactive = self.armed.borrow().as_deref() == Some(url); self.egress.borrow_mut().interactive = interactive;`（**byte 同一 URL 一致＝roadmap/21 §5 の配線不変条件**。engine.load は同じ url を net.fetch へ素通し＝`engine/src/lib.rs:173`）。
-  - `fetchmin::fetch(..., Some(&mut self.log.borrow_mut()), Some(&mut self.egress.borrow_mut()))`。**RefCell 二重借用に注意**: log と egress を同時に borrow_mut するため、両者は別 RefCell（OK）。ただし guard が jar/state を触らないこと（触る場合は借用競合）——guard は自身の内部状態のみ操作ゆえ安全。
+  - HTTP 経路の前に `let interactive = self.armed.borrow().as_deref() == Some(url); self.egress.borrow_mut().interactive = interactive;`（**byte 同一 URL 一致＝roadmap/21 §5 の配線不変条件**。engine.load は同じ url を net.fetch へ素通し＝`engine/src/lib.rs:172-173`）。
+  - `fetchmin::fetch(..., Some(&mut self.log.borrow_mut()), Some(&mut self.egress.borrow_mut()))`。**RefCell 二重借用に注意**: log と egress を同時に borrow_mut するため、両者は別 RefCell（OK）。guard は自身の内部状態のみ操作し jar/state を触らない（policy 永続は fetch 外の `set_egress_policy` のみ）ゆえ競合なし。
+  - **末尾で `self.egress.borrow_mut().once = None`**（once は 1-fetch 限定・消費有無に関わらずリセット）。
   - `map_err` に `FetchError::EgressBlocked => NetError::EgressBlocked` を追加（`:158-167`・網羅 match）。
   - file:// 経路（`:79-98`）は egress 無関係（redirect 無し）＝無改変。
 - **`lib.rs` 再エクスポート**: `pub use fetchmin::EgressPolicy;`（shell が policy を driving・net-inspector の `RequestRecord`/`to_curl` 再エクスポートと同箇所）。`Disposition::EgressBlocked` は既存再エクスポートに含まれる。
@@ -122,24 +125,26 @@ workspace green 維持のため共有 enum の消費側に機械的追加（**en
 ### 2.7 shell-host（`crates/shell-host/src/main.rs`）— arm／同意ページ／再ナビ
 
 - **arm**: `load_or_internal`（`:394`）で internal でない URL の `engine.load` 直前に `self.net.arm_egress_gate(url)`（byte 同一 URL）。
-- **EgressBlocked 検知**: `load_or_internal` の `LoadError::Net(n)` 分岐（`:398-404`）で `NetError::EgressBlocked` を特別扱い。ただし現状 `load_or_internal` は `Result<Document, String>` を返し navigate/reload が overlay 化する。egress は「エラー文字列」でなく**同意ページ**を出すため、`load_or_internal` の戻りを拡張:
-  - 案: `navigate`（`:370`）で `self.engine.load` を直接呼ぶ経路に egress 分岐を挿す。`load_or_internal` が `Err` を返す前に、`self.net.take_pending_request()` が `Some(spec)` なら pending_egress を worker に格納し**同意 overlay** を組む。
-  - **worker 状態追加**: `EngineWorker.pending_egress: Option<httpmin::spec::RequestSpec>`（`hal_host` 再エクスポート型）。
-  - 同意 overlay＝`egress_consent_page(&spec)`（`network_page` と同流儀の自作エンジン描画）: 遷移先 URL・運ばれる Cookie／tracking param（由来タグ強調）・`to_curl`（読み取り）を表示し、決定リンク:
-    - `about:egress/allow`（今回だけ go）／`about:egress/strip`（外して go）／`about:egress/allow-always`（この destination を常に許可）／`about:egress/strip-always`（常に strip）／`about:egress/cancel`（やめる）。
-  - overlay ゆえ履歴に積まない（error_page と同型・`navigate:385-390` の overlay 経路を流用）。
-- **決定リンクの傍受**: リンククリックは `ClickAction::Navigate(href)`→`nav_url`→`Request::Navigate`→`navigate`→`load_or_internal` を流れる。`navigate`（or `load_or_internal` 冒頭）で `url.starts_with("about:egress/")` を傍受し `handle_egress_decision(url, width, scale)` へ:
-  - 対象 URL＝`self.pending_egress` の spec から再構成した送出 URL（`hal_host::to_curl` でなく URL 部・spec.url＋query の `wire_string`）。**spec→URL 文字列**の再構成 helper が要る（spec.rs の `url_string` は private ゆえ、`hal_host` 経由で pub な `request_url(spec) -> String` を用意する or spec.rs の `url_string` を pub 化）。
-  - `allow` → `nav_url(to_url)`（spec.url を直接 navigate＝hop 0 ゆえ元 gate 遷移は発生しない＝token 不要）。
-  - `strip` → `nav_url(strip_tracking 適用後の to_url)`（fetchmin::policy::strip_tracking を hal_host 経由 pub で呼ぶ or shell が同 denylist を持たず hal_host に `strip_tracking_url(spec)` を用意）。
-  - `allow-always` → `self.net.set_egress_policy(to_host, AlwaysAllow)` 後 `nav_url(to_url)`。
-  - `strip-always` → `set_egress_policy(to_host, AlwaysStrip)` 後 `nav_url(strip 後 to_url)`。
-  - `cancel` → `self.pending_egress = None`・overlay をクリアし現ページへ戻る（`make_rendered`）。
-  - いずれも決定後 `self.pending_egress = None`。
+- **worker 状態追加**: `EngineWorker.pending_egress: Option<httpmin::spec::RequestSpec>`（gate hop の spec・`hal_host` 再エクスポート型）／`pending_egress_top: Option<String>`（gate が起きた**元ナビ URL**＝再ナビの起点。arm した top_url と同じ）。
+- **EgressBlocked 検知（Minor-1＝variant で駆動）**: `navigate`（`:370`）の `load_or_internal` 呼び出しが `Err` を返す前に、egress を **error variant で**識別する。`load_or_internal` を `Result<Document, LoadOutcome>` 相当へ小拡張し、`engine.load` の `Err(LoadError::Net(NetError::EgressBlocked))` を明示 match したときだけ `self.net.take_pending_request()` を呼ぶ（`take_pending` の Some を検知トリガにしない＝stale 誤起動を防ぐ）。EgressBlocked のとき:
+  - `self.pending_egress = take_pending_request()`・`self.pending_egress_top = Some(url.into())`。
+  - 同意 overlay＝`egress_consent_page(&spec)` を組み overlay に載せる（履歴に積まない・error_page と同型 `:385-390`）。**変更しない他の LoadError（Net の他 variant・UnsupportedContent・InvalidUrl）は現行どおりエラー文字列 overlay**。
+- **同意 overlay**（`egress_consent_page(&spec)`・`network_page` と同流儀の自作エンジン描画）: 遷移先 URL・運ばれる Cookie／tracking param（由来タグ強調）・`to_curl`（読み取り）を表示。決定リンク:
+  - `about:egress/allow`（今回だけ go）／`about:egress/strip`（**tracking param＋cross-site cookie を外して** go）／`about:egress/allow-always`（この destination を常に許可）／`about:egress/strip-always`（常に strip）／`about:egress/cancel`（やめる）。
+  - **文言（Major-1）**: strip は「トラッキング param と cross-site cookie を外して行く」と明記（下記の再ナビ機構で実際に cookie を落とす）。
+- **決定リンクの傍受（Major-1 統一方式＝全決定を元 top_url へ再ナビ）**: リンククリックは `ClickAction::Navigate(href)`→`nav_url`→`Request::Navigate`→`navigate` を流れる。`navigate` 冒頭で `url.starts_with("about:egress/")` を傍受し `handle_egress_decision`（`self.pending_egress`/`pending_egress_top` を消費）:
+  - 決定は **gate hop を直接 hop 0 化せず、元 top_url を再ナビして chain を再実行**する。gate hop の verdict は guard の once／永続 policy が制御する（＝in-loop Strip と対称・cookie を正しく抑止）。宛先 host＝`pending_egress` spec の `url.host`。
+  - `allow` → `self.net.set_egress_once(Allow)`；`nav_url(top)`（gate hop で once=Allow→Auto＝全データ運搬）。
+  - `strip` → `set_egress_once(Strip)`；`nav_url(top)`（gate hop で once=Strip→`Strip{strip_tracking, drop_cookie}`＝param 除去＋cross-site cookie 抑止）。
+  - `allow-always` → `set_egress_policy(to_host, AlwaysAllow)`；`nav_url(top)`（gate hop で policy→Auto）。
+  - `strip-always` → `set_egress_policy(to_host, AlwaysStrip)`；`nav_url(top)`（gate hop で policy→Strip）。
+  - `cancel` → `pending_egress=None`；overlay をクリアし現ページへ（履歴に前ページ無し＝初回ナビ gate の cancel は `about:home` へフォールバック・Nit-4）。
+  - いずれも決定消費後 `self.pending_egress=None`・`pending_egress_top=None`。
+- **Nit-2（spec の別種を混同しない）**: net-inspector ログの `capture.spec`（first-hop）と consent の `pending`（gate hop＝`on_gate`）は**別 spec**。consent は必ず `take_pending_request()` の gate spec を使う。実装にインラインコメントを付す。
 - **about:network 拡張**: `network_page`（`:653`）の `Disposition` match（`:664-668`）に `hal_host::Disposition::EgressBlocked => "egress 停止"` を追加（既存 3 分岐＋1）。
 - **about:home ヘルプ**: egress 同意の 1 行を追記（任意）。
 
-> **shell 再構成の最小化**: `load_or_internal` の戻り型は変えず（`Result<Document, String>` 維持）、egress 分岐は `navigate`/`reload`/`handle_egress_decision` 側で `take_pending_request()` を見て overlay を差し込む。これにより net-inspector まで積んだ既存経路（error overlay・history）へのリップルを局所化する。
+> **shell 再構成の最小化**: egress 分岐は `navigate`（と decision 傍受）へ局所化し、`reload` は当面 arm のみ（reload での gate は次段——reload 経路の gate も同 overlay で拾えるが v1 は navigate 主眼）。net-inspector まで積んだ既存経路（error overlay・history）へのリップルを最小化する。
 
 ## 3. 鉄律の実証（本 closure の diff 期待）
 
@@ -154,7 +159,7 @@ workspace green 維持のため共有 enum の消費側に機械的追加（**en
 1. **`fetchmin::policy` 単体（host std）**: §2.2 truth-table 全網羅。特に **PSL 誤分類が必ず Gate 側**・same-site 近似の TLD 直指定 false・co.jp 安全側・interactive での Stop/Strip 分岐・strip 後 query の byte。
 2. **httpmin 拡張の単体**: egress=None で既存 redirect/cookie/条件付き GET テストが**期待値無改変で緑**（非回帰の芯）。egress hook を注入した mock で verdict=Stop で hop が止まり `on_gate` が呼ばれ `EgressBlocked` が返ること・verdict=Strip で query が書き換わり cookie 抑止されて追従すること・verdict=Auto で現行どおり。
 3. **fetchmin::fetch**: egress=None で既存全テスト緑。egress=Some で Stop 時に `Err(EgressBlocked)`＋guard.pending が載る＋log に `EgressBlocked` 記録。AlwaysAllow/AlwaysStrip の per-site 分岐。policy blob の serialize/deserialize round-trip・破損空。
-4. **hal-host E2E（ローカル HTTP サーバ・`spawn_server` 流用）**: cross-site 相当（別ポートを別 host に見立てる工夫 or 同 host で tracking param を付けた redirect）で arm 時に `EgressBlocked`＋`take_pending_request` が spec を返す／arm しない（サブリソース相当 URL）で silent strip（追従して 200・tracking 除去を echo で確認）／arm しても same-site redirect は素通し（`e2e_cookie_roundtrip_via_redirect:292` が**期待値無改変で緑**＝同一 host の 302 は Auto）。
+4. **hal-host E2E（ローカル HTTP サーバ・`spawn_server` 流用）**: **cross-site は `127.0.0.1` と `localhost` の別 host 文字列で作る（Minor-2）**——共に loopback だが `same_site("127.0.0.1","localhost")==false`。`spawn_server` の bind は 127.0.0.1 のまま、redirect の `Location` を `http://localhost:<port>/…`（or 逆）にして cross-site 遷移を励起する（別ポートは同一 host＝same_site→Auto ゆえ gate 不可・同一 host＋tracking も same_site 短絡で Auto に落ちるため使わない）。arm 時に cross-site redirect（cookie or tracking 付き）で `EgressBlocked`＋`take_pending_request` が gate spec を返す／arm しない（サブリソース相当 URL）で silent strip（追従して 200・tracking 除去と cross-site cookie 抑止を echo で確認）／arm しても same-site redirect は素通し（`e2e_cookie_roundtrip_via_redirect:292` が**期待値無改変で緑**＝同一 host の 302 は Auto）。
 5. **shell ラウンドトリップ（shell-host tests）**: `egress_consent_page` が spec の cookie/param を出す・decision URL 傍受（allow/strip/allow-always/strip-always/cancel）が正しい nav_url／set_egress_policy を駆動する純ロジックを worker レベルでテスト（`navigate_without_policy_does_not_autofetch:1588` と同型に doc/net を直接組む）。
 6. **非回帰（最重要）**: `cargo test --workspace` 全緑（現 379＋新規）。egress ポリシー未設定（全既定 Prompt）で**良性 redirect が尋ねずに通る**＝same-site・cookie 空・tracking 無しは Auto。`render_fixture` で実サイト（example.com→iana.org 等）が gate されず通ること（same-site or 無害 cross-site）。
 7. **clippy**: 本 closure 由来ゼロ（既存 doc-debt に上乗せしない）。

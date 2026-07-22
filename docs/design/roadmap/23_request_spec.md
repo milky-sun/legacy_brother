@@ -83,7 +83,7 @@ httpmin 内の no_std データ型（`hal` 非依存を維持）。**1 回の送
 
 1. **`request-spec-core`（基盤・中）**: httpmin の `build_spec`/`to_wire` リファクタ（**挙動保存を関数単位 diff で立証**・既存テスト無改変で緑）＋`to_curl`/`strip`/`apply_edit` 純関数＋ユニットテスト。host 完結・engine/hal trait 無改変。**Network/egress の UI が無くても単体で価値（内部整理＋テスト）**、かつ以降の土台。
 2. **`net-inspector`（[`roadmap/22 §7`](22_resource_filter.md) と一体・中）**: fetch ログ（Net 実装内・spec＋応答サマリ）＋パネル Network タブ（検査・エクスポート）。host 先行・Android は [`roadmap/06 §8`](06_http_state.md) 配線後。
-3. **egress spec 化**（[`roadmap/21 §5`](21_site_policy.md) の egress-consent と一体）: gate で RequestSpec 回収・編集・再送。iframe-follow 合流。
+3. **egress spec 化**（[`roadmap/21 §5`](21_site_policy.md) の egress-consent と一体）: gate で RequestSpec 回収・編集・再送。iframe-follow 合流。**doc-debt note（2026-07-22・implement/30 で採用）**: 本節 §4.2 の「gate 該当 hop で `NetError::EgressBlocked` を返す」は、httpmin の**戻り契約を 2 値化 or out-param 追加**する前提で書いたが、実装は **side-channel hook（`EgressHook` trait の `on_gate(spec)` で RequestSpec を hook 実装＝fetchmin `EgressGuard` の内部状態へ捕捉）＋`FetchError::EgressBlocked`（Copy 純シグナル）** を採用した。理由＝目的（rich payload を Copy enum に載せない）は同一で、`SpecObserver`（net-inspector）と注入機構が同形・`fetch`/`fetch_with` の戻り型不変ゆえ hal-android の `httpmin::fetch` 直呼びが透過（独立設計レビュー APPROVE・2026-07-22）。
 4. **forward**: 再送 UI・エクスポート共有インテント（Android）・POST/Referer/JS 発リクエスト（各依存明記）。
 
 **依存/順序**: `request-spec-core` は基盤ゆえ **egress-consent / net-inspector の前**に置くと両者が spec を共有できてクリーン。ただし [`roadmap/22`](22_resource_filter.md) の P1 `resource-policy`（どの画像を取るか）は RequestSpec を必要としない（独立）。∴ ロードマップ順＝resource-policy → policy-panel →（この時点でパネルが在る）→ request-spec-core → net-inspector → egress-consent、が自然。
@@ -98,7 +98,7 @@ httpmin 内の no_std データ型（`hal` 非依存を維持）。**1 回の送
 ## 9. 他 doc との整合 [2026-7-22-request-spec]
 
 - [`roadmap/21 §5`](21_site_policy.md) egress の strip/gate を **RequestSpec 操作へ一般化**（21 は egress ポリシーの SoT・本 doc は送出データモデルの SoT）。21 §5 に pointer。
-- **21 §7 closure-3（`egress-consent`）の契約名を本 doc に一本化（m3 回収）**: 21 §7 は成果物を `EgressGate`＋`take_pending_egress()` と名指すが、**`egress-consent` は `request-spec-core` 完了後に着手し、`EgressGate` でなく `RequestSpec` を回収する（`take_pending_egress`→`take_pending_request` に統一）**。単独読みで二重モデル/二重命名を作らないこと。21 §7 側にも同旨の doc-debt を追記（本 closure）。
+- **21 §7 closure-3（`egress-consent`）の契約名を本 doc に一本化（m3 回収）**: 21 §7 は成果物を `EgressGate`＋`take_pending_egress()` と名指すが、**`egress-consent` は `request-spec-core` 完了後に着手し、`EgressGate` でなく `RequestSpec` を回収する（`take_pending_egress`→`take_pending_request` に統一）**。単独読みで二重モデル/二重命名を作らないこと。21 §7 側にも同旨の doc-debt を追記（本 closure）。**実装機構（§7.3 doc-debt 参照）**: `take_pending_request` へ渡る payload は httpmin の 2 値化でなく `EgressHook`（side-channel）で捕捉する（implement/30・独立設計レビュー APPROVE）。
 - [`roadmap/22 §5・§7`](22_resource_filter.md) の iframe-follow・Network タブ・net-inspector が本 doc の RequestSpec を UI/ログ面で使う。22 §7 forward の `net-inspector` は本 doc と一体。22 に pointer。
 - [`roadmap/06`](06_http_state.md)（httpmin 契約）へ最終昇格。cookie/cache と同じ「Net 実装内・trait 面不変」の流儀。
 
