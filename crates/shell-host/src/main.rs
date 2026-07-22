@@ -17,6 +17,8 @@
 //! Cmd+[ ]=戻る/進む（Alt+←→も可） / Cmd+D=ブックマーク追加 /
 //! Cmd+B=ブックマーク一覧 / Cmd+Y=履歴
 
+mod resource_policy;
+
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender};
@@ -138,22 +140,6 @@ fn site_key(url: &str) -> Option<String> {
     Some(u.host)
 }
 
-/// autofetch 集合に host が在るか。
-fn autofetch_enabled(set: &[String], host: &str) -> bool {
-    set.iter().any(|h| h == host)
-}
-
-/// host を集合にトグルし、遷移後に「ON か」を返す（純関数・ユニットテスト対象）。
-fn toggle_autofetch(set: &mut Vec<String>, host: &str) -> bool {
-    if let Some(i) = set.iter().position(|h| h == host) {
-        set.remove(i);
-        false
-    } else {
-        set.push(String::from(host));
-        true
-    }
-}
-
 /// 表示中ページ（履歴に積む本体）
 struct Entry {
     doc: engine::Document,
@@ -186,7 +172,7 @@ impl EngineWorker {
         // （キーは分離: bookmarks/history と cookies/cache_*——roadmap/06 §8）
         let net_state = hal_host::HostStorage::new()
             .map_err(|e| format!("ストレージ初期化失敗: {e}"))?;
-        Ok(EngineWorker {
+        let mut w = EngineWorker {
             engine,
             net: hal_host::HostNet::new(net_state),
             storage,
@@ -194,7 +180,10 @@ impl EngineWorker {
             history: Vec::new(),
             pos: 0,
             overlay: None,
-        })
+        };
+        // 旧 autofetch_sites → resource_policy 移行（起動時一度・冪等）
+        w.migrate_autofetch_sites();
+        Ok(w)
     }
 
     // --- 永続化 ---
@@ -219,7 +208,23 @@ impl EngineWorker {
             .unwrap_or_default()
     }
 
-    /// autofetch-policy（roadmap/21 §6）: 「常に全取得」site（host）集合。
+    /// リソース・フィルタのポリシー（roadmap/22 §4）を読む（壊れ JSON は default）。
+    /// 値の JSON 化は shell 責務（architecture/02）・fetchmin 非依存の別 store。
+    fn load_resource_policy(&self) -> resource_policy::ResourcePolicy {
+        self.storage
+            .get("resource_policy")
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_resource_policy(&mut self, p: &resource_policy::ResourcePolicy) {
+        if let Ok(json) = serde_json::to_vec(p) {
+            self.storage.put("resource_policy", &json);
+        }
+    }
+
+    /// 旧 `autofetch-policy`（roadmap/21 §6）の「常に全取得」site（host）集合。
+    /// 移行読みにのみ使う（現在は書き込まない——resource_policy へ一本化）。
     fn load_autofetch_sites(&self) -> Vec<String> {
         self.storage
             .get("autofetch_sites")
@@ -227,19 +232,69 @@ impl EngineWorker {
             .unwrap_or_default() // 壊れた JSON は空扱い（寛容・bookmarks と同型）
     }
 
-    fn save_autofetch_sites(&mut self, set: &[String]) {
-        if let Ok(json) = serde_json::to_vec(set) {
-            self.storage.put("autofetch_sites", &json);
+    /// 旧 `autofetch_sites` を `resource_policy`（画像モード=Always）へ **包含読み**で
+    /// 移行し、旧キーを撤去する（roadmap/22 §4 実装契約）。起動時に一度だけ実効化
+    /// （移行後は旧キーが無く冪等 no-op）。既存 resource_policy の blacklist は保持。
+    fn migrate_autofetch_sites(&mut self) {
+        let legacy = self.load_autofetch_sites();
+        if legacy.is_empty() {
+            return;
+        }
+        let mut p = self.load_resource_policy();
+        p.merge_autofetch(&legacy);
+        self.save_resource_policy(&p);
+        // 旧キーの撤去は「新 store が実際に永続した」ことを **読み戻して確認**してから
+        // 行う（`Storage::put` は失敗しても戻り値が無く成否を返さない——確認せず remove
+        // すると put 失敗時に Always 指定が恒久喪失する）。未確認なら旧キーを残し、次回
+        // 起動で再移行＝冪等にリトライ（データ喪失回避・memory: atomic-persistence-review-lens）。
+        let persisted = self.load_resource_policy();
+        let all_persisted = legacy
+            .iter()
+            .filter(|h| !h.is_empty())
+            .all(|h| persisted.is_always(h));
+        if all_persisted {
+            self.storage.remove("autofetch_sites");
         }
     }
 
-    /// 当該 URL の site が「常に全取得」指定なら doc に全画像を載せる
+    /// host のポリシー（Always 前提）に従い doc へ画像を載せる。blacklist が空なら
+    /// 現行どおり `load_all_images`（byte 一致・非回帰）、blacklist があれば manifest
+    /// を per-item にゲートして許可分のみ既存 `load_image` で取得（roadmap/22 §3.2）。
+    /// engine メソッドは全て `&self` ゆえ engine は不変借用のみ（doc は呼び手が可変
+    /// 借用を分離して渡す）。
+    ///
+    /// 注: 解決不能 src の見え方は 2 経路でわずかに異なる（許容）。高速路
+    /// （`load_all_images`）は解決不能 img を Failed 記録し alt 表示、gated 経路は
+    /// `image_manifest` が解決不能候補を列挙除外するため placeholder のまま残る。
+    /// blacklist を 1 件足すだけで壊れ img の表示が変わる内部差だが、既定（policy 無）
+    /// 経路の非回帰ではなく実害は無い（P2 で揃えるか判断——roadmap/22 §7）。
+    fn fetch_images_for(
+        engine: &engine::Engine,
+        net: &hal_host::HostNet,
+        doc: &mut engine::Document,
+        host: &str,
+        policy: &resource_policy::ResourcePolicy,
+    ) {
+        if policy.site_blacklist_empty(host) {
+            engine.load_all_images(doc, net);
+        } else {
+            for c in engine.image_manifest(doc) {
+                if !policy.is_blacklisted(host, &c.url) {
+                    engine.load_image(doc, c.node, net);
+                }
+            }
+        }
+    }
+
+    /// 当該 URL の site が「常に全取得」指定なら doc に画像を載せる（blacklist 尊重）
     /// （navigate/reload の成功パスから呼ぶ。engine 既存 API・fetchmin 非依存）。
     fn maybe_autofetch(&mut self, doc: &mut engine::Document) {
-        if let Some(host) = site_key(&doc.final_url) {
-            if autofetch_enabled(&self.load_autofetch_sites(), &host) {
-                self.engine.load_all_images(doc, &self.net);
-            }
+        let Some(host) = site_key(&doc.final_url) else {
+            return;
+        };
+        let policy = self.load_resource_policy();
+        if policy.is_always(&host) {
+            Self::fetch_images_for(&self.engine, &self.net, doc, &host, &policy);
         }
     }
 
@@ -453,20 +508,21 @@ impl EngineWorker {
         self.make_rendered(width, scale, false)
     }
 
-    /// 「この site を常に全取得」をトグル（roadmap/21 §6）。現表示ページの host を
-    /// 記憶集合にトグルし永続。ON 化時は即 load_all_images。host 不能/`about:` は
+    /// 「この site を常に全取得」をトグル（roadmap/22 §4・前身 roadmap/21 §6）。現表示
+    /// ページの host の画像モードを Always⇄Placeholder でトグルし永続。ON 化時は即
+    /// 画像取得（blacklist 尊重＝maybe_autofetch と同経路）。host 不能/`about:` は
     /// no-op（None ゆえ UI 無反応）。
     fn toggle_autofetch_site(&mut self, width: u32, scale: f32) -> Option<UserEvent> {
         let host = self.display_doc().and_then(|d| site_key(&d.final_url))?;
-        let mut set = self.load_autofetch_sites();
-        let now_on = toggle_autofetch(&mut set, &host);
-        self.save_autofetch_sites(&set);
+        let mut policy = self.load_resource_policy();
+        let now_on = policy.toggle_image_always(&host);
+        self.save_resource_policy(&policy);
         if now_on {
             let doc = self
                 .overlay
                 .as_mut()
                 .or_else(|| self.history.get_mut(self.pos).map(|e| &mut e.doc))?;
-            self.engine.load_all_images(doc, &self.net);
+            Self::fetch_images_for(&self.engine, &self.net, doc, &host, &policy);
         }
         self.make_rendered(width, scale, false)
     }
@@ -1125,6 +1181,36 @@ impl ApplicationHandler<UserEvent> for App {
 mod tests {
     use super::*;
 
+    /// `LB_PROFILE_DIR` はプロセス全体で共有されるため、これを設定して固有の
+    /// profile dir を使うテストは直列化する（並列だと互いの dir を踏む）。poison は
+    /// 無視（前テストの panic でロック対象データは壊れない）。
+    static PROFILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// テスト用の隔離 profile。**`EngineWorker::new()`（= `HostStorage::new()`）を呼ぶ
+    /// テストは必ずこれを先頭で取る**——`new()` は移行で store を書き換える破壊的操作
+    /// ゆえ、env 未設定だと開発者の実プロファイル（`~/.legacy_brother`）を汚染する。
+    /// ロックを保持して直列化し、専用 temp dir を `LB_PROFILE_DIR` に向け、drop で
+    /// env と temp を掃除する（panic 時も Drop で復旧）。
+    struct TestProfile {
+        _guard: std::sync::MutexGuard<'static, ()>,
+        dir: std::path::PathBuf,
+    }
+    impl TestProfile {
+        fn new(name: &str) -> Self {
+            let guard = PROFILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = std::env::temp_dir().join(name);
+            let _ = std::fs::remove_dir_all(&dir);
+            std::env::set_var("LB_PROFILE_DIR", &dir);
+            TestProfile { _guard: guard, dir }
+        }
+    }
+    impl Drop for TestProfile {
+        fn drop(&mut self) {
+            std::env::remove_var("LB_PROFILE_DIR");
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
     #[test]
     fn fmt_ts_known_values() {
         assert_eq!(fmt_ts(0), "1970-01-01 00:00");
@@ -1172,9 +1258,7 @@ mod tests {
     /// ブックマークの永続化（worker 再構築＝再起動相当でも残る）
     #[test]
     fn bookmark_persists_across_restart() {
-        let dir = std::env::temp_dir().join("lb_shell_bm_test");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::env::set_var("LB_PROFILE_DIR", &dir);
+        let _p = TestProfile::new("lb_shell_bm_test");
         {
             let mut b = EngineWorker::new().expect("worker");
             let doc = b
@@ -1194,13 +1278,12 @@ mod tests {
         // 再起動相当
         let b2 = EngineWorker::new().expect("worker2");
         assert_eq!(b2.load_bookmarks().len(), 1);
-        std::env::remove_var("LB_PROFILE_DIR");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// about: ナビゲーションは履歴に積み reset_scroll=true の Rendered を返す
     #[test]
     fn worker_navigate_about_pushes_history() {
+        let _p = TestProfile::new("lb_shell_nav_about");
         let mut w = EngineWorker::new().expect("worker");
         let ev = w.navigate("about:home", 800, 1.0).expect("rendered");
         match ev {
@@ -1216,6 +1299,7 @@ mod tests {
     /// back/forward は pos を動かし、端では None
     #[test]
     fn worker_back_forward_moves_pos() {
+        let _p = TestProfile::new("lb_shell_back_fwd");
         let mut w = EngineWorker::new().expect("worker");
         w.navigate("about:home", 800, 1.0);
         w.navigate("about:bookmarks", 800, 1.0);
@@ -1231,6 +1315,7 @@ mod tests {
     /// navigate 失敗はエラーページを overlay に置き履歴へ積まない（reset_scroll=true）
     #[test]
     fn worker_navigate_failure_sets_overlay_not_history() {
+        let _p = TestProfile::new("lb_shell_nav_fail");
         let mut w = EngineWorker::new().expect("worker");
         // 存在しない file:// はネット不要で即エラー（DNS/接続を伴わない）
         let ev = w
@@ -1247,6 +1332,7 @@ mod tests {
     /// reload は履歴位置を保って in-place 置換（len/pos 不変）
     #[test]
     fn worker_reload_replaces_in_place() {
+        let _p = TestProfile::new("lb_shell_reload_inplace");
         let mut w = EngineWorker::new().expect("worker");
         w.navigate("about:home", 800, 1.0);
         w.navigate("about:bookmarks", 800, 1.0);
@@ -1266,6 +1352,7 @@ mod tests {
     /// （現在の履歴エントリを別 URL で破壊しない——データ損失回帰・roadmap/15）
     #[test]
     fn worker_error_overlay_reload_pushes_not_replaces() {
+        let _p = TestProfile::new("lb_shell_overlay_reload");
         let mut w = EngineWorker::new().expect("worker");
         w.navigate("about:home", 800, 1.0); // history=[home], pos=0
         assert_eq!(w.history.len(), 1);
@@ -1298,6 +1385,7 @@ mod tests {
     /// rerender は doc 無しで None・doc ありで reset_scroll=false
     #[test]
     fn worker_rerender_needs_doc() {
+        let _p = TestProfile::new("lb_shell_rerender");
         let mut w = EngineWorker::new().expect("worker");
         assert!(w.rerender(800, 1.0).is_none());
         w.navigate("about:home", 800, 1.0);
@@ -1319,22 +1407,69 @@ mod tests {
         assert_eq!(site_key("not a url"), None);
     }
 
-    /// トグルの集合遷移（純関数）: 追加→ON・再度→OFF、enabled 照会と整合
+    /// 旧 autofetch_sites → resource_policy 移行: Always 写像・旧キー撤去・
+    /// 既存 resource_policy の blacklist を壊さない（roadmap/22 §4）
     #[test]
-    fn toggle_autofetch_roundtrip() {
-        let mut set: Vec<String> = Vec::new();
-        assert!(!autofetch_enabled(&set, "example.com"));
-        assert!(toggle_autofetch(&mut set, "example.com")); // ON
-        assert!(autofetch_enabled(&set, "example.com"));
-        assert_eq!(set.len(), 1);
-        // 別 host は独立
-        assert!(!autofetch_enabled(&set, "other.jp"));
-        assert!(toggle_autofetch(&mut set, "other.jp"));
-        assert_eq!(set.len(), 2);
-        // 再トグルで OFF・集合から除去
-        assert!(!toggle_autofetch(&mut set, "example.com"));
-        assert!(!autofetch_enabled(&set, "example.com"));
-        assert!(autofetch_enabled(&set, "other.jp")); // 他は残る
-        assert_eq!(set.len(), 1);
+    fn migrate_autofetch_sites_to_resource_policy() {
+        let _p = TestProfile::new("lb_shell_migrate_test");
+        {
+            // 旧キー autofetch_sites を仕込み、resource_policy には別 site の
+            // blacklist を先置き（移行が壊さないことの確認用）
+            let mut seed = hal_host::HostStorage::new().expect("storage");
+            let legacy = vec![String::from("keep.jp"), String::from("ex.jp")];
+            seed.put("autofetch_sites", &serde_json::to_vec(&legacy).unwrap());
+            let mut pol = resource_policy::ResourcePolicy::default();
+            pol.add_blacklist_url("ex.jp", "https://ads.ex.jp/a.png");
+            seed.put("resource_policy", &serde_json::to_vec(&pol).unwrap());
+        }
+        // worker 構築で移行が走る
+        let w = EngineWorker::new().expect("worker");
+        let p = w.load_resource_policy();
+        assert!(p.is_always("keep.jp"), "移行で Always");
+        assert!(p.is_always("ex.jp"), "移行で Always");
+        // 既存 blacklist が保持されている（包含読み）
+        assert!(p.is_blacklisted("ex.jp", "https://ads.ex.jp/a.png"));
+        // 旧キーは撤去済み（再移行しない）
+        assert!(w.load_autofetch_sites().is_empty(), "旧キー撤去");
+    }
+
+    /// 既定（policy 空）では auto-fetch が発火せず画像は未取得のまま（非回帰）
+    #[test]
+    fn navigate_without_policy_does_not_autofetch() {
+        let _p = TestProfile::new("lb_shell_noautofetch_test");
+        let mut w = EngineWorker::new().expect("worker");
+        // 画像付き HTML を about: 経由でなく file:// で読ませるのは面倒なので、
+        // parse_html で直接 doc を組み maybe_autofetch を通す（純粋な wiring 確認）
+        let mut doc = w.engine.parse_html(
+            br#"<body><img src="/a.png"></body>"#,
+            "https://ex.jp/",
+        );
+        w.maybe_autofetch(&mut doc);
+        assert!(doc.images.is_empty(), "policy 未設定なら取得しない");
+    }
+
+    /// Always＋blacklist の gated 経路（roadmap/22 §3.2）: blacklist した URL だけ
+    /// 取得されず、他の候補は取得される。実ファイル（file://）で end-to-end に確認。
+    #[test]
+    fn always_with_blacklist_fetches_only_allowed() {
+        let _p = TestProfile::new("lb_shell_bl_fetch");
+        let mut w = EngineWorker::new().expect("worker");
+        // repo ルートの実画像 2 枚を指す最小 doc（file:// で解決）
+        let base = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/");
+        let base_url = format!("file://{base}");
+        let html =
+            br#"<body><img src="img/stripes_48x32.png"><img src="img/photo_48x32.jpg"></body>"#;
+        let mut doc = w.engine.parse_html(html, &base_url);
+        let manifest = w.engine.image_manifest(&doc);
+        assert_eq!(manifest.len(), 2, "候補 2 枚を列挙");
+        // host "h" を Always にし、2 枚目（photo）だけ blacklist（解決済み絶対 URL で一致）
+        let mut policy = resource_policy::ResourcePolicy::default();
+        assert!(policy.toggle_image_always("h"));
+        policy.add_blacklist_url("h", &manifest[1].url);
+        assert!(!policy.site_blacklist_empty("h"), "gated 経路に入る");
+        EngineWorker::fetch_images_for(&w.engine, &w.net, &mut doc, "h", &policy);
+        // blacklist していない 1 枚目のみ取得（画像ストア 1・ref 1）
+        assert_eq!(doc.images.len(), 1, "blacklist した 1 枚は取得しない");
+        assert_eq!(doc.image_refs.len(), 1);
     }
 }
