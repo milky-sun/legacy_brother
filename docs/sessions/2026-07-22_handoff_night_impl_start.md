@@ -1,0 +1,59 @@
+# handoff 2026-07-22（夜間・無人/自律実行想定）— A3 実装フェーズ開始（resource-policy から）＋実機ワークフロー同梱
+
+> **これは何か**: 次の**夜間・無人セッション**の**現在の入口**。設計は A1/A2 済＋A3（cookie/egress/自動取得）とその具体化（リソース・フィルタ＝roadmap/22・編集可能リクエスト記述子＝roadmap/23）まで**設計＋独立レビュー APPROVE 済**。**本セッションからは「設計→実装」順にロードマップを実装で片付ける**（user 指示 2026-07-22）。
+>
+> **この handoff の狙い**: 無人でも確実に前進できるよう、**初手を host-only（実機不要）に固定**し、実機タスクは**条件付き**で明示、**実機ワークフローを本 doc に自己完結で同梱**する。詳細な設計履歴は前 handoff [`2026-07-22_handoff_night_a3_design.md`](2026-07-22_handoff_night_a3_design.md)（4 closure 設計の全記録）。
+>
+> **必読順**: ルート `CLAUDE.md` → [`design/DEVELOPMENT.md`](../design/DEVELOPMENT.md)（**§1.1 鉄律・§1.2 設計原則＝法律**・§5.1 デモ特例・§5.4 レビュー規約・§5.5 commit）→ 着手する closure の roadmap doc（下記 §2）→ 本 doc §3（実機）・§4（自律実行の型）。
+
+## 1. 現在地（要点・詳細は前 handoff）
+
+- **候補 A（脅威耐性・資源姿勢）**: A1 資源バジェット済・A2 遅延読込（engine＋Android）済・**A3 細粒度ポリシー層＝`roadmap/21` 設計＋独立レビュー APPROVE 済**・phasing ①`autofetch-policy`＝**host 実装済**（commit `8d3c48d`・`Cmd+I`/`Cmd+Shift+I`・per-site 記憶）。
+- **設計のみ済（実装待ち）**: `roadmap/22` リソース・フィルタ＋Android ポリシー/診断 UI（app_icon→overlay パネル）・`roadmap/23` 編集可能リクエスト記述子 RequestSpec（送出リクエストを明示・編集・再送・エクスポート）。いずれも独立設計レビュー APPROVE 済。
+- **健全性**: `cargo test --workspace` **323 緑・警告ゼロ**・tree クリーン（未追跡 `docs/reference/uBlock-master`＝user 参照素材・commit 対象外）。
+- 設計正典＝[`DEVELOPMENT §1.2`](../design/DEVELOPMENT.md)・closure 台帳＝[`GLOSSARY`](../design/GLOSSARY.md)・脅威モデル＝[`roadmap/19`](../design/roadmap/19_threat_hardening.md)。
+
+## 2. 今夜やること（おすすめ順・**host-only / 実機必須を明示**）
+
+> **無人の鉄則**: 各 closure は必ずフルサイクル（設計→独立**設計**レビュー→回収→実装→検証→独立**コード**レビュー→回収→commit・[`DEVELOPMENT §5.4`](../design/DEVELOPMENT.md)）。設計は上記 roadmap で APPROVE 済ゆえ実装 closure は**実装計画（implement/NN）→実装→検証→独立コードレビュー→commit**。**デモ特例 §5.1**＝独立 APPROVE＋ログで人間 ratify 相当。REQUEST_CHANGES は `SendMessage` で同一 reviewer を context 保持のまま回収。
+
+0. **【初手・host-only・実機不要】`resource-policy`（roadmap/22 P1）** — [`roadmap/22 §4・§7`](../design/roadmap/22_resource_filter.md)。`autofetch-policy`（実装済）を「常に全部」から**「候補から選ぶ＋URL blacklist（wildcard 昇格提案）」**へ発展。ポリシー・データモデル＋画像候補 manifest の engine 列挙 getter（既存 `collect_image_nodes`＝`engine/src/lib.rs:571` が下地）＋**既存 `autofetch_sites`→`resource_policy` 移行（包含読み・データ損失回避）**＋host 配線・ユニットテスト。engine ほぼ無改変・**host で決定的検証可＝無人 1 セッション完結向き**。**実機が無くてもここは進む**。
+1. **【実機必須】`policy-panel`（roadmap/22 P2）** — [`roadmap/22 §2`](../design/roadmap/22_resource_filter.md)。app_icon→overlay パネル（`contentFrame` FrameLayout に動画 overlay と同機構で重ねる）＋topbar `[app_icon][URL][menu_icon]`（Go は IME action へ）＋Loading（画像）タブ。JNI に画像 manifest getter＋許可/blacklist 呼び手（engine 無改変・getter パターン）。**§0 の resource-policy の後・実機 KYV43 で視認（§3）**。
+2. **【host-only・実機不要】`request-spec-core`（roadmap/23 P1）** — [`roadmap/23 §7`](../design/roadmap/23_request_spec.md)。httpmin の `send_request`（`crates/httpmin/src/lib.rs:230`）を `build_spec`→`to_wire` へリファクタ（**未編集 byte 一致を関数単位 diff で立証**＝回帰の芯）＋`to_curl`/`strip`/`apply_edit` 純関数＋wire 注入ガード再適用＋ユニットテスト。engine/hal trait 無改変・host 完結。net-inspector/egress の土台。
+3. **【host 先行】`net-inspector`（roadmap/22 §7＋23）** — fetch ログ（Net 実装内・spec＋応答サマリ）＋パネル Network タブ。`request-spec-core` の後。
+4. **【host-only・大物】C ビューポート単位描画** — [`roadmap/04 backlog`](../design/roadmap/04_backlog.md)・[`roadmap/19 §7`](../design/roadmap/19_threat_hardening.md)。全ページ RGBA から脱却・スクロール時に必要域だけ再描画。**未設計＝まず設計から**（夜間は設計＋設計レビューまで現実的）。
+5. **【host 先行】`cookie-policy`（roadmap/21 §4）** — per-origin cookie 可否。`fetchmin::policy`＋jar hook gate＋UI。**Android は下記 doc-debt/roadmap/06 §8 配線が前提**。
+6. **【host-only・小・任意】doc-debt 回収** — [`architecture/02`](../design/architecture/02_hal_contract.md) の旧 `ureq` 記述を [`roadmap/06 §昇格予約`](../design/roadmap/06_http_state.md) どおり回収（cookie-policy の前提整備）。
+7. **`egress-consent`（roadmap/21 §5＋23・最難）** — **`request-spec-core` 完了後**に着手し `RequestSpec`/`take_pending_request` を回収。iframe-follow も合流。
+8. **他 backlog**（host-only 安全）: テーブル `<caption>`/`<colgroup>`・cross-page `path#foo` 遷移後スクロール・フォーム部品オーバーレイ等。
+
+> **無人時の選び方**: **実機が使えるか `adb devices` で確認**（§3）。使えるなら §0→§1（resource-policy→policy-panel）で「実装→実機視認」を一気通貫。使えない/切断されたら **host-only（§0・§2・§4・§6）だけで進める**——初手 resource-policy は実機非依存ゆえ必ず着手できる。
+
+## 3. 実機（KYV43）ワークフロー — 自己完結
+
+> **まず `adb devices` で接続確認**。落ちていれば host-only タスク（§2 の §0・§2・§4・§6）へ切替。以下は前セッションで確立した型（[[android-build-toolchain]]）。**接続状態は session ごとに変わる＝本 doc は「使えるなら」の手順**。
+
+- **機体**: KYV43（京セラ/au・Android 7.1.2・**API25**・arm64-v8a〔armeabi-v7a 互換〕）。**シリアル `179609313184`**。パッケージ `jp.legacybrother.shell`・Activity `.BrowserActivity`。
+- **adb 準備**: emulator-5554 が居ることがある → `export ANDROID_SERIAL=179609313184`（物理機固定）。`export PATH="$HOME/Library/Android/sdk/platform-tools:$PATH"`。
+- **⚠️ 夜間は sleep しがち**: 操作前に `adb shell input keyevent 224`(WAKEUP)→`82`(キーガード解除)。**screencap が真っ黒(~10KB)なら sleep**。
+- **ビルド→インストール→起動**: `android/build_apk.sh` → `adb install -r android/legacy_brother.apk` → `adb shell am start -n jp.legacybrother.shell/.BrowserActivity`。
+- **画面確認**: `adb shell screencap -p /sdcard/x.png` → `adb pull /sdcard/x.png <scratchpad>` → Read（端末側で撮る＝ホスト録画権限問題を回避）。
+- **fixture 配信**: `adb reverse tcp:8091 tcp:8091` ＋ ホストで `cd tests && python3 -m http.server 8091`。既存 fixture＝`tests/images.html`（画像）・`tests/anchor.html`（#anchor）・`tests/video_play.html`（動画）。**resource-policy/panel 用に画像複数＋種別混在の fixture を足すとよい**。
+- **ログ判別**: `adb logcat -c` → 操作 → `adb logcat -d | grep -iE "legacy_brother"`。**net fetch の有無で navigate/scroll/取得を判別**（例：blacklist した URL が再 fetch されないことを logcat で実証）。
+- **⚠️ アドレスバー混線**: 前 URL が残ると `新+旧` に混線（404 の元）。tap→`keyevent 123`(MOVE_END)→**60 回 DEL**（`for i in $(seq 1 6); do adb shell input keyevent 67 67 67 67 67 67 67 67 67 67; done`）→`input text`（`: / .` を素通し）→GO。**リンク/UI タップ座標は想定より狭い**（screencap の要素中心を狙う・数 px 下で miss）。
+- **API19 スモークは別機体待ち**（KYV43=API25）。
+
+## 4. 自律実行の型（鉄律・レビュー・教訓）
+
+- **ホスト検証**: `cargo test --workspace`（**323 緑**・`source "$HOME/.cargo/env"`）。`jni.rs` は `#[cfg(target_os="android")]` ゆえホスト test 未コンパイル＝**APK ビルドで検証**。`cargo run -q -p shell-host --example render_fixture -- <URL> <out.png> [幅] [scale] [all]`（PNG を Read 視認）。**一時 PNG はセッション scratchpad へ**（repo 直下に置いたら commit 前に消す）。shell-host のテストは稀に 1 件 flaky（永続化/tmp レース・単独再実行で緑）。
+- **レビュー規約**（[`DEVELOPMENT §5.4`](../design/DEVELOPMENT.md)）: 独立 `reviewer` サブエージェント・blocker/Major/Minor＋CONFIRMED/PLAUSIBLE・**主張は自分の cargo test/grep で裏取り**。APPROVE with minor は Minor 回収後 commit。REQUEST_CHANGES は `SendMessage` で同一 reviewer を context 保持のまま再開して回収（本セッションで多用・有効）。**デモ特例 §5.1**＝独立 APPROVE＋ログで人間 ratify 相当＝無人でも closure 進行可。
+- **鉄律の型（実装版・本セッションで実証）**: **engine 無改変**を最優先。純ロジックは no_std core（fetchmin/httpmin・engine 本体でなく）→ 状態/UI/永続は shell → JNI getter（android-only）→ Java 配線。**trait 面変更は additive 最小**（例 `NetError::EgressBlocked` 1 variant）。**既存前例に乗る**（`set_force_revalidate`＝shell が Net 内状態を setter 駆動・trait 面不変・`hal-host/src/net.rs:43`）。既存 device 検証済み経路に触れず blast radius 最小化。
+- **⚠️ 作業教訓（継続・本セッションで再実証）**: **① 権威 doc を精読してから着手**（roadmap/06 §6 の意図的逸脱が A3 の中心制約だと精読で把握）。**② 主張・伝聞は grep/実コードで裏取る**（「全取得トグル実装済み」の思い込みを `grep load_all_images` で覆した）。**③ Edit が稀にテキスト化し未実行**→編集後は grep/build で反映を裏取る。**④ 設計レビューは fail-open を突く**（egress arm の位置依存→URL アンカーへ）。**⑤ commit は日本語・細かく・`git add -A` 禁止**（明示 add＋`git status --short`/`git diff --cached --name-status` で確認）。
+- **移行の注意（resource-policy 実装時）**: 既存 `autofetch-policy` は per-site 設定を `hal::Storage` キー `autofetch_sites`（host 集合・`shell-host/src/main.rs:223-232`）に永続済。`resource_policy` へ**包含読みで移行**しデータ喪失を避ける（roadmap/22 §4）。
+
+## 5. 参照
+
+- 設計 SoT: [`roadmap/21`](../design/roadmap/21_site_policy.md)（A3 ポリシー層・cookie/egress）・[`roadmap/22`](../design/roadmap/22_resource_filter.md)（リソース・フィルタ＋Android UI）・[`roadmap/23`](../design/roadmap/23_request_spec.md)（RequestSpec）・[`roadmap/06`](../design/roadmap/06_http_state.md)（httpmin/fetchmin・Android 配線残）。
+- 実装済み参照: [`implement/25`](../implement/25_autofetch_policy_plan.md)（autofetch-policy）・`crates/shell-host/src/main.rs`（host shell）・`android/src/jp/legacybrother/shell/BrowserActivity.java`（Android UI 構造）。
+- 詳細な設計履歴（本セッションの 4 closure）: [`2026-07-22_handoff_night_a3_design.md`](2026-07-22_handoff_night_a3_design.md)。
+- user 参照素材: `docs/reference/uBlock-master`（コンテンツブロッカーの意匠・resource-filter の参考・commit 対象外）。
