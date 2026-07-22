@@ -29,6 +29,10 @@ pub enum NetError {
     Timeout,
     Io,
     UnsupportedScheme,
+    /// egress gate が redirect 追従を停止した（roadmap/21 §5）。Copy・payload 無しの
+    /// シグナル——gate 対象の送出記述子は Net 実装の inherent getter で回収する
+    /// （`take_pending_request`）。engine は opaque wrap ゆえロジック無改変。
+    EgressBlocked,
 }
 
 /// ページ・外部 CSS の取得。呼び手はエンジン。

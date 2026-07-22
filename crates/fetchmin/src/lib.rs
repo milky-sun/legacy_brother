@@ -10,17 +10,26 @@ extern crate alloc;
 
 pub mod cache;
 pub mod cookie;
+pub mod policy;
 
+use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use httpmin::spec::RequestSpec;
-use httpmin::{Connector, FetchError, FetchOptions, FetchResponse, SpecObserver};
+use httpmin::{
+    Connector, EgressHook, EgressVerdict, FetchError, FetchOptions, FetchResponse, SpecObserver,
+};
+use urlmin::Url;
 
 pub use cache::{CacheEntry, CACHE_INDEX_KEY, MAX_CACHE_ENTRY_BYTES, MAX_CACHE_TOTAL_BYTES};
 pub use cookie::Jar;
+pub use policy::EgressPolicy;
 /// net-inspector の記録が参照する送出記述子（roadmap/23）を再エクスポート。
 pub use httpmin::spec::{Header, Param, Source};
+
+/// egress ポリシーの永続キー（cookie blob 同型の行指向・host\tpolicy）。
+pub const EGRESS_POLICY_KEY: &str = "egress_policy";
 
 /// Cookie jar blob の保存キー
 pub const COOKIES_KEY: &str = "cookies";
@@ -36,6 +45,9 @@ pub enum Disposition {
     CacheHit,
     /// 条件付き GET→304 で保存 body を再利用（保存エントリありのマージ経路）。
     NotModified,
+    /// egress gate が redirect 追従を停止した（roadmap/21 §5）。ネットへ出る前に止めた
+    /// ＝body 無し・shell が `take_pending_request` で回収し提示する。
+    EgressBlocked,
 }
 
 /// net-inspector ログの 1 行。各 fetch の送出記述子と応答サマリを持つ。
@@ -84,6 +96,145 @@ impl SpecObserver for FirstSpecCapture {
     }
 }
 
+// ---- egress-consent（roadmap/21 §5・roadmap/23 §7.3）: gate 判定と gate hop 捕捉 ----
+
+/// consent 決定の 1-fetch 限定オーバーライド（元 top_url 再ナビ時に gate hop へ効かせる）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnceDecision {
+    /// 今回だけ全データ運搬で追従（gate hop の Stop を Auto に振り替え）。
+    Allow,
+    /// 今回だけ strip して追従（gate hop の Stop を Strip に振り替え）。
+    Strip,
+}
+
+/// httpmin の egress hook 実装。per-destination policy＋対話フラグ＋gate 捕捉を持つ。
+/// HostNet が所有し fetch ごとに `interactive`/`once` を設定する（jar と同じ流儀）。
+/// **分類は `policy` 純ロジックへ委譲**——本型は状態保持と once/policy の適用だけを担う。
+#[derive(Debug, Default)]
+pub struct EgressGuard {
+    /// destination host → policy（無ければ Prompt）。
+    policies: BTreeMap<String, EgressPolicy>,
+    /// このチェーンが top-level（arm 済み）か。fetch ごとに Net 実装が設定。
+    pub interactive: bool,
+    /// consent 決定の 1-fetch オーバーライド（HostNet が fetch 末尾で None にリセット）。
+    pub once: Option<OnceDecision>,
+    /// gate（Stop）した hop の送出記述子（take で回収）。
+    pending: Option<RequestSpec>,
+    /// policy 変更の永続フラグ。
+    dirty: bool,
+}
+
+impl EgressGuard {
+    /// 永続 blob から復元（破損行・未知トークンは skip＝Prompt 扱いへ安全に落ちる）。
+    pub fn load(store: &dyn StateStore) -> EgressGuard {
+        let mut g = EgressGuard::default();
+        if let Some(blob) = store.get(EGRESS_POLICY_KEY) {
+            let text = String::from_utf8_lossy(&blob);
+            for line in text.lines() {
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                if let Some((host, tok)) = line.split_once('\t') {
+                    if let Some(p) = EgressPolicy::from_token(tok) {
+                        // Prompt は既定ゆえ blob に持たない（AlwaysAllow/Strip のみ載る）
+                        if p != EgressPolicy::Prompt {
+                            g.policies.insert(host.to_string(), p);
+                        }
+                    }
+                }
+            }
+        }
+        g
+    }
+
+    /// host\tpolicy 行へ直列化（Prompt=既定は書かない）。
+    fn serialize(&self) -> Vec<u8> {
+        let mut out = String::new();
+        for (host, p) in &self.policies {
+            if *p == EgressPolicy::Prompt {
+                continue;
+            }
+            out.push_str(host);
+            out.push('\t');
+            out.push_str(p.token());
+            out.push('\n');
+        }
+        out.into_bytes()
+    }
+
+    /// per-destination policy を設定（Prompt はエントリ削除＝既定へ戻す）。dirty を立てる。
+    pub fn set_policy(&mut self, host: &str, policy: EgressPolicy) {
+        match policy {
+            EgressPolicy::Prompt => {
+                self.policies.remove(host);
+            }
+            _ => {
+                self.policies.insert(host.to_string(), policy);
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// consent 決定の 1-fetch オーバーライドを設定。
+    pub fn set_once(&mut self, once: OnceDecision) {
+        self.once = Some(once);
+    }
+
+    /// gate 対象 hop の spec を回収（1 回・以降 None）。
+    pub fn take_pending(&mut self) -> Option<RequestSpec> {
+        self.pending.take()
+    }
+
+    /// arm 時に stale pending の窓を閉じる（Minor-1・once は消さない）。
+    pub fn clear_pending(&mut self) {
+        self.pending = None;
+    }
+
+    /// 変更があれば永続化して dirty を落とす（`persist_jar` と同型）。
+    pub fn persist(&mut self, store: &mut dyn StateStore) {
+        if self.dirty {
+            store.put(EGRESS_POLICY_KEY, &self.serialize());
+            self.dirty = false;
+        }
+    }
+
+    fn policy_for(&self, host: &str) -> EgressPolicy {
+        self.policies.get(host).copied().unwrap_or_default()
+    }
+}
+
+impl EgressHook for EgressGuard {
+    fn classify(
+        &mut self,
+        from: &Url,
+        to: &Url,
+        cookie: Option<&str>,
+        chain_depth: usize,
+    ) -> EgressVerdict {
+        let policy = self.policy_for(&to.host);
+        let base = policy::classify(from, to, cookie, policy, self.interactive, chain_depth);
+        // base が Stop の gate hop でだけ once を消費して振り替える（良性 hop では温存）。
+        if base == EgressVerdict::Stop {
+            match self.once.take() {
+                Some(OnceDecision::Allow) => return EgressVerdict::Auto,
+                Some(OnceDecision::Strip) => {
+                    return EgressVerdict::Strip {
+                        rewritten_query: policy::strip_tracking(to.query.as_deref()),
+                        drop_cookie: !policy::same_site(from, to),
+                    }
+                }
+                None => {}
+            }
+        }
+        base
+    }
+
+    fn on_gate(&mut self, spec: RequestSpec) {
+        self.pending = Some(spec);
+    }
+}
+
 /// ログが有効なら 1 レコードを push する小ヘルパ（借用を跨がず都度リボロー）。
 #[allow(clippy::too_many_arguments)]
 fn log_push(
@@ -129,6 +280,11 @@ pub enum Mode {
 /// - stale/no-cache/ForceRevalidate → 検証子があれば条件付き GET・304 でマージ
 /// - redirect を経た応答（final≠request）はキャッシュせず、既存エントリを削除
 /// - ネットエラー時に stale は返さない（キャッシュは結果を変えない——§7）
+///
+/// 引数は状態層（store/jar）・接続（connector）・要求（url/mode）・診断（log）・
+/// ポリシー（egress）と役割ごとに分かれる。呼び手は hal 実装 1 箇所ゆえ struct 化せず
+/// 位置引数のまま（log_push と同じ許容）。
+#[allow(clippy::too_many_arguments)]
 pub fn fetch(
     store: &mut dyn StateStore,
     jar: &mut Jar,
@@ -137,6 +293,7 @@ pub fn fetch(
     url: &str,
     mode: Mode,
     mut log: Option<&mut Vec<RequestRecord>>,
+    egress: Option<&mut EgressGuard>,
 ) -> Result<FetchResponse, FetchError> {
     jar.set_now(now_unix);
     let keyed = cache::cache_key(url);
@@ -199,9 +356,26 @@ pub fn fetch(
             jar: Some(jar),
             first_hop_headers: &cond_refs,
             observer: Some(&mut capture),
+            egress: egress.map(|g| g as &mut dyn EgressHook),
         },
     ) {
         Ok(r) => r,
+        // egress gate 停止（redirect を追わず止めた）。gate hop の spec は guard 内に
+        // 載っている（shell が take_pending_request で回収）。ここでは log に blocked を
+        // honest に残す（capture.spec＝止める前に送った first-hop の記述子）。
+        Err(FetchError::EgressBlocked) => {
+            log_push(
+                &mut log,
+                url,
+                url,
+                Disposition::EgressBlocked,
+                false,
+                0,
+                0,
+                capture.spec.take(),
+            );
+            return Err(FetchError::EgressBlocked);
+        }
         // ネットエラーは Err のまま返す（stale-if-error はしない）。ここでは log push
         // だけ足し、persist_jar は通さない（現行挙動を保存＝設計レビュー Nit-1）。
         Err(e) => {

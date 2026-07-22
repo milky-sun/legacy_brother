@@ -109,6 +109,9 @@ fn map_err(e: FetchError) -> NetError {
         FetchError::Timeout => NetError::Timeout,
         FetchError::Io => NetError::Io,
         FetchError::UnsupportedScheme => NetError::UnsupportedScheme,
+        // hal-android は httpmin::fetch を egress hook 無しで直呼び（fetchmin 非経由）
+        // ゆえ EgressBlocked は発生しない防御的腕（enforce 配線は roadmap/06 §8 後）。
+        FetchError::EgressBlocked => NetError::EgressBlocked,
     }
 }
 
@@ -604,6 +607,7 @@ mod tests {
             map_err(FetchError::UnsupportedScheme),
             NetError::UnsupportedScheme
         );
+        assert_eq!(map_err(FetchError::EgressBlocked), NetError::EgressBlocked);
     }
 
     #[test]

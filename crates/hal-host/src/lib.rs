@@ -16,5 +16,7 @@ pub use storage::HostStorage;
 
 /// net-inspector（roadmap/22 §7.3・roadmap/23 §4.3）の記録型。shell（about:network）が
 /// fetch ログを読むために hal-host 越しに再エクスポート（shell は fetchmin/httpmin 非依存）。
-pub use fetchmin::{Disposition, Header, Param, RequestRecord, Source};
+pub use fetchmin::{Disposition, EgressPolicy, Header, OnceDecision, Param, RequestRecord, Source};
 pub use httpmin::spec::{build_spec, to_curl, RequestSpec};
+/// egress の tracking 除去純関数（shell が strip 後 URL を組む・roadmap/21 §5）。
+pub use fetchmin::policy::strip_tracking;

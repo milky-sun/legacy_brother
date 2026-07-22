@@ -78,6 +78,41 @@ pub trait SpecObserver {
     fn on_request(&mut self, spec: &spec::RequestSpec);
 }
 
+/// redirect 遷移の egress 判定（roadmap/21 §5）。httpmin は分類ロジックを持たず、
+/// 機械的結果だけを受ける（分類は hook 実装＝fetchmin::policy の純ロジック）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EgressVerdict {
+    /// そのまま追従（良性遷移）。
+    Auto,
+    /// tracking を外して追従（非対話）。`rewritten_query`＝tracking 除去後の query
+    /// （全除去なら None）・`drop_cookie`＝cross-site へ運ぶ Cookie を抑止するか。
+    Strip {
+        rewritten_query: Option<alloc::string::String>,
+        drop_cookie: bool,
+    },
+    /// 停止して差し戻し（対話 gate）。httpmin は gate 対象 hop の spec を
+    /// [`EgressHook::on_gate`] へ渡し `Err(FetchError::EgressBlocked)` を返す。
+    Stop,
+}
+
+/// egress ポリシーの注入面（`CookieJar`／`SpecObserver` と同位置の hook）。
+/// **observe でなく control**——chain 停止・query/cookie 改変の権限を持つ点で
+/// [`SpecObserver`] と質的に異なる（注入機構だけが同形・roadmap/23 §7.3 逸脱 note）。
+/// 既定（`FetchOptions.egress` が None）なら一切呼ばれず挙動不変。
+pub trait EgressHook {
+    /// redirect 遷移 `from -> to` を判定。`cookie`＝jar が `to` へ算出した Cookie
+    /// ヘッダ値（hop context として渡す・hook は jar を読まない）。`chain_depth`＝hop 番号。
+    fn classify(
+        &mut self,
+        from: &Url,
+        to: &Url,
+        cookie: Option<&str>,
+        chain_depth: usize,
+    ) -> EgressVerdict;
+    /// gate（Stop）した hop の送出記述子を渡す（hook 実装が内部状態へ捕捉）。
+    fn on_gate(&mut self, spec: spec::RequestSpec);
+}
+
 /// fetch_with の注入オプション。
 #[derive(Default)]
 pub struct FetchOptions<'a> {
@@ -88,6 +123,8 @@ pub struct FetchOptions<'a> {
     pub first_hop_headers: &'a [(&'a str, &'a str)],
     /// 送出 spec の観測者（None＝観測しない＝既定挙動不変）。roadmap/23 §4.3 net-inspector。
     pub observer: Option<&'a mut dyn SpecObserver>,
+    /// egress ポリシー hook（None＝gate しない＝既定挙動不変）。roadmap/21 §5 egress-consent。
+    pub egress: Option<&'a mut dyn EgressHook>,
 }
 
 // ---- 結果型 ----
@@ -101,6 +138,11 @@ pub enum FetchError {
     Timeout,
     Io,
     UnsupportedScheme,
+    /// egress gate が redirect 追従を停止した（roadmap/21 §5・roadmap/23 §7.3）。
+    /// Copy・payload 無しの純シグナル——gate 対象 hop の [`spec::RequestSpec`] は
+    /// [`EgressHook::on_gate`] 経由で hook 実装（fetchmin 側）が捕捉する（2 値化でなく
+    /// SpecObserver と同型の side-channel＝戻り型は無改変で hal-android の直呼びに透過）。
+    EgressBlocked,
 }
 
 impl From<StreamError> for FetchError {
@@ -149,6 +191,8 @@ pub fn fetch_with(
     mut opts: FetchOptions<'_>,
 ) -> Result<FetchResponse, FetchError> {
     let mut current = Url::parse(url).ok_or(FetchError::Io)?;
+    // 直前 hop の URL（egress 分類の from・hop 0 は None＝top-level ゆえ gate 対象外）
+    let mut prev: Option<Url> = None;
     for hop in 0..=MAX_REDIRECTS {
         // request 行・Host 行への注入ガード（CR/LF・制御文字。ureq は http::Uri の
         // parse で暗黙に弾いている——wire 直書きの本実装は明示ガード。redirect の
@@ -163,12 +207,42 @@ pub fn fetch_with(
         };
         let default_port: u16 = if tls { 443 } else { 80 };
         let port = current.port.unwrap_or(default_port);
-        let mut stream = connector.connect(&current.host, port, tls)?;
 
-        let cookie = match opts.jar.as_mut() {
+        let mut cookie = match opts.jar.as_mut() {
             Some(jar) => jar.cookie_header(&current),
             None => None,
         };
+        // egress 分類（roadmap/21 §5）: redirect 遷移 prev -> current を判定する。
+        // hop 0（prev=None）は top-level ゆえ gate しない。jar が算出済みの cookie を
+        // hop context として渡す（hook は jar を読まない）。判定は build_spec/connect の前。
+        if let (Some(from), Some(hook)) = (prev.as_ref(), opts.egress.as_mut()) {
+            match hook.classify(from, &current, cookie.as_deref(), hop) {
+                EgressVerdict::Auto => {}
+                EgressVerdict::Strip {
+                    rewritten_query,
+                    drop_cookie,
+                } => {
+                    // tracking 除去後 query を載せ替え・cross-site cookie を抑止（非対話）
+                    current.query = rewritten_query;
+                    if drop_cookie {
+                        cookie = None;
+                    }
+                    // strip は param 除去（安全な部分集合）だが再構成後を再検査
+                    if !wire_safe(&current) {
+                        return Err(FetchError::Io);
+                    }
+                }
+                EgressVerdict::Stop => {
+                    // gate 対象 hop の送出記述子を hook へ渡して停止（追従しない）
+                    let spec =
+                        spec::build_spec(&current, port, default_port, cookie.as_deref(), &[]);
+                    hook.on_gate(spec);
+                    return Err(FetchError::EgressBlocked);
+                }
+            }
+        }
+        let mut stream = connector.connect(&current.host, port, tls)?;
+
         let extra: &[(&str, &str)] = if hop == 0 { opts.first_hop_headers } else { &[] };
         // データ先行の RequestSpec を組み、observer に見せてから wire へ直列化する 2 段
         // （roadmap/23）。observer は build_spec と to_wire の「間」に挟むだけで to_wire は
@@ -196,6 +270,7 @@ pub fn fetch_with(
 
         // リダイレクトは body のデコード前に判定（3xx の body は使わない）
         if let Some(next) = redirect_target(&head, &current)? {
+            prev = Some(current); // 次 hop の egress 分類の from
             current = next;
             continue;
         }

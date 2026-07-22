@@ -26,6 +26,9 @@ pub const CODE_UNSUPPORTED_SCHEME: i32 = -6;
 pub const CODE_UNSUPPORTED_CONTENT: i32 = -7;
 pub const CODE_INVALID_URL: i32 = -8;
 pub const CODE_INTERNAL: i32 = -9;
+/// egress gate 停止（roadmap/21 §5）。hal-android は fetchmin 非経由ゆえ現状発生しない
+/// が、共有 enum `NetError::EgressBlocked` の網羅 match を塞ぐ（enforce は roadmap/06 §8 後）。
+pub const CODE_EGRESS_BLOCKED: i32 = -10;
 
 /// フォントバイト列を貸すだけの FontProvider（create で受けた TTF を ensure_font に渡す用）。
 struct FontBytes<'a>(&'a [u8]);
@@ -252,6 +255,7 @@ fn load_error_code(e: &LoadError) -> i32 {
         LoadError::Net(NetError::Timeout) => CODE_TIMEOUT,
         LoadError::Net(NetError::Io) => CODE_IO,
         LoadError::Net(NetError::UnsupportedScheme) => CODE_UNSUPPORTED_SCHEME,
+        LoadError::Net(NetError::EgressBlocked) => CODE_EGRESS_BLOCKED,
         LoadError::UnsupportedContent(_) => CODE_UNSUPPORTED_CONTENT,
         LoadError::InvalidUrl => CODE_INVALID_URL,
     }
@@ -333,6 +337,10 @@ mod tests {
         assert_eq!(
             load_error_code(&LoadError::Net(NetError::UnsupportedScheme)),
             CODE_UNSUPPORTED_SCHEME
+        );
+        assert_eq!(
+            load_error_code(&LoadError::Net(NetError::EgressBlocked)),
+            CODE_EGRESS_BLOCKED
         );
         assert_eq!(
             load_error_code(&LoadError::UnsupportedContent(None)),

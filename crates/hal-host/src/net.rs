@@ -15,7 +15,8 @@ use hal::{Net, NetError, Response};
 use crate::connector::{build_tls_config, HostConnector};
 use crate::storage::HostStorage;
 
-use fetchmin::{Disposition, RequestRecord};
+use fetchmin::{Disposition, EgressGuard, EgressPolicy, OnceDecision, RequestRecord};
+use httpmin::spec::RequestSpec;
 
 /// fetch ログ保持上限（リングバッファ・超過は先頭 drain。メモリ上限の明示宣言＝DEVELOPMENT §4）。
 pub const MAX_REQUEST_LOG: usize = 256;
@@ -32,6 +33,11 @@ pub struct HostNet {
     /// net-inspector の fetch ログ（Net 実装内・cookie/cache と同じ流儀＝roadmap/06 同型）。
     /// 単一イベントループで並行アクセスは構造的に無い（他フィールドと同じ内部可変性）。
     log: RefCell<Vec<RequestRecord>>,
+    /// egress ポリシー hook（per-destination policy＋gate 捕捉——roadmap/21 §5）。
+    egress: RefCell<EgressGuard>,
+    /// 対話 gate 対象の top-level URL（arm 済み）。fetch チェーン起点がこれと byte 一致
+    /// する時だけ interactive gate を有効化する（roadmap/21 §5 の URL アンカー方式）。
+    armed: RefCell<Option<String>>,
 }
 
 impl HostNet {
@@ -39,18 +45,46 @@ impl HostNet {
     /// shell 起動時に注入——roadmap/06 §8）
     pub fn new(state: HostStorage) -> Self {
         let jar = fetchmin::load_jar(&state, now_unix());
+        let egress = EgressGuard::load(&state);
         HostNet {
             tls_config: build_tls_config(),
             state: RefCell::new(state),
             jar: RefCell::new(jar),
             force_revalidate: Cell::new(false),
             log: RefCell::new(Vec::new()),
+            egress: RefCell::new(egress),
+            armed: RefCell::new(None),
         }
     }
 
     /// リロード（fresh でも検証を強制）。navigate 完了で shell が false に戻す
     pub fn set_force_revalidate(&self, on: bool) {
         self.force_revalidate.set(on);
+    }
+
+    /// egress gate: 対話 gate 対象の top-level URL をアンカーする（roadmap/21 §5）。
+    /// shell が engine.load 直前に load へ渡すのと **byte 同一** の URL で呼ぶ（配線不変条件）。
+    /// stale pending の窓を閉じる（Minor-1）。once は消さない（decision handler が set 済）。
+    pub fn arm_egress_gate(&self, top_url: &str) {
+        *self.armed.borrow_mut() = Some(top_url.to_string());
+        self.egress.borrow_mut().clear_pending();
+    }
+
+    /// egress gate: 停止した hop の送出記述子を回収（roadmap/23 §4.2 の契約名・1 回）。
+    pub fn take_pending_request(&self) -> Option<RequestSpec> {
+        self.egress.borrow_mut().take_pending()
+    }
+
+    /// egress gate: per-destination policy を設定して永続（AlwaysAllow/AlwaysStrip/Prompt）。
+    pub fn set_egress_policy(&self, host: &str, policy: EgressPolicy) {
+        self.egress.borrow_mut().set_policy(host, policy);
+        let mut state = self.state.borrow_mut();
+        self.egress.borrow_mut().persist(&mut *state);
+    }
+
+    /// egress gate: consent 決定の 1-fetch オーバーライドを set（再ナビ前に呼ぶ）。
+    pub fn set_egress_once(&self, once: OnceDecision) {
+        self.egress.borrow_mut().set_once(once);
     }
 
     /// net-inspector: 直近 fetch ログのスナップショット（新しい順でなく記録順・shell が並べ替え）。
@@ -102,6 +136,11 @@ impl Net for HostNet {
         } else {
             fetchmin::Mode::Normal
         };
+        // このチェーンの起点 URL が arm 済み top_url と byte 一致するときだけ対話 gate を
+        // 有効化する（roadmap/21 §5）。engine.load は同じ url を net.fetch へ素通しゆえ
+        // top-level のみに効き、サブリソース（CSS/画像・別 URL）は非対話 strip になる。
+        let interactive = self.armed.borrow().as_deref() == Some(url);
+        self.egress.borrow_mut().interactive = interactive;
         let res = fetchmin::fetch(
             &mut *self.state.borrow_mut(),
             &mut self.jar.borrow_mut(),
@@ -110,8 +149,11 @@ impl Net for HostNet {
             url,
             mode,
             Some(&mut self.log.borrow_mut()),
+            Some(&mut self.egress.borrow_mut()),
         )
         .map_err(map_err);
+        // once は 1-fetch 限定（消費有無に関わらずリセット・単一イベントループで race なし）
+        self.egress.borrow_mut().once = None;
         self.cap_log();
         let res = res?;
         let content_type = res.header("content-type").map(String::from);
@@ -163,6 +205,7 @@ fn map_err(e: httpmin::FetchError) -> NetError {
         httpmin::FetchError::Timeout => NetError::Timeout,
         httpmin::FetchError::Io => NetError::Io,
         httpmin::FetchError::UnsupportedScheme => NetError::UnsupportedScheme,
+        httpmin::FetchError::EgressBlocked => NetError::EgressBlocked,
     }
 }
 
@@ -415,5 +458,146 @@ mod tests {
             net.fetch(&url).unwrap();
         }
         assert_eq!(net.request_log().len(), MAX_REQUEST_LOG, "上限で頭から drain");
+    }
+
+    // ---- egress-consent（roadmap/21 §5）E2E ----
+
+    /// ポートを先取りしてハンドラへ渡せる版（cross-site の絶対 Location 用）。
+    fn spawn_server_p(
+        make_handlers: impl FnOnce(u16) -> Vec<Box<dyn Fn(&str) -> String + Send>>,
+    ) -> (u16, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handlers = make_handlers(port);
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        std::thread::spawn(move || {
+            for handler in handlers {
+                let (mut sock, _) = match listener.accept() {
+                    Ok(x) => x,
+                    Err(_) => return,
+                };
+                seen.fetch_add(1, Ordering::SeqCst);
+                let mut req = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match sock.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let req = String::from_utf8_lossy(&req).into_owned();
+                let _ = sock.write_all(handler(&req).as_bytes());
+            }
+        });
+        (port, count)
+    }
+
+    #[test]
+    fn egress_arm_gates_cross_site_tracking_redirect() {
+        // 127.0.0.1 -> localhost（別 host 文字列＝cross-site）＋tracking param・arm 済み
+        // ＝top-level interactive ゆえ Stop（EgressBlocked）。
+        let (port, count) = spawn_server_p(|port| {
+            vec![
+                Box::new(move |_| {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://localhost:{port}/dest?utm_source=x\r\n\
+                         Content-Length: 0\r\n\r\n"
+                    )
+                }),
+                Box::new(|_| body_resp("", "SHOULD NOT REACH")),
+            ]
+        });
+        let net = test_net("egress_gate");
+        let url = format!("http://127.0.0.1:{port}/start");
+        net.arm_egress_gate(&url);
+        let err = net.fetch(&url).unwrap_err();
+        assert_eq!(err, NetError::EgressBlocked);
+        let spec = net.take_pending_request().expect("gate hop の spec を回収");
+        assert_eq!(spec.url.host, "localhost", "gate spec は宛先");
+        assert_eq!(count.load(Ordering::SeqCst), 1, "gate 対象 hop へは接続しない");
+        assert!(net.take_pending_request().is_none(), "take は 1 回で消費");
+        let log = net.request_log();
+        assert_eq!(log.last().unwrap().disposition, Disposition::EgressBlocked);
+    }
+
+    #[test]
+    fn egress_arm_allows_same_site_redirect() {
+        // arm 済みでも same-site（相対 Location＝同一 host）は素通し（非回帰＝良性 redirect）
+        let (port, _) = spawn_server_p(|_port| {
+            vec![
+                Box::new(|_| {
+                    String::from(
+                        "HTTP/1.1 302 Found\r\nLocation: /dest\r\nContent-Length: 0\r\n\r\n",
+                    )
+                }),
+                Box::new(|_| body_resp("Cache-Control: no-store\r\n", "arrived")),
+            ]
+        });
+        let net = test_net("egress_same_site");
+        let url = format!("http://127.0.0.1:{port}/start");
+        net.arm_egress_gate(&url);
+        let res = net.fetch(&url).unwrap();
+        assert_eq!(res.body, b"arrived", "same-site redirect は arm 済みでも Auto");
+        assert!(net.take_pending_request().is_none());
+    }
+
+    #[test]
+    fn egress_subresource_strips_cross_site_cookie() {
+        // Major-1 の実証: cross-site へ運ばれる cookie が strip で実際に抑止される。
+        // 1) localhost に cookie を仕込む 2) 127.0.0.1 -> localhost の cross-site redirect を
+        //    arm せず（サブリソース＝非対話）辿らせ、/echo が受けた Cookie 行を確認。
+        let (port, _) = spawn_server_p(|port| {
+            vec![
+                Box::new(|_| {
+                    String::from(
+                        "HTTP/1.1 200 OK\r\nSet-Cookie: sid=secret; Path=/\r\n\
+                         Cache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+                    )
+                }),
+                Box::new(move |_| {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://localhost:{port}/echo\r\n\
+                         Content-Length: 0\r\n\r\n"
+                    )
+                }),
+                Box::new(|req: &str| {
+                    let cookie = req
+                        .lines()
+                        .find(|l| l.to_ascii_lowercase().starts_with("cookie:"))
+                        .unwrap_or("(no cookie)")
+                        .to_string();
+                    body_resp("Cache-Control: no-store\r\n", &cookie)
+                }),
+            ]
+        });
+        let net = test_net("egress_strip_cookie");
+        net.fetch(&format!("http://localhost:{port}/set")).unwrap(); // cookie 保存
+        let res = net.fetch(&format!("http://127.0.0.1:{port}/start")).unwrap();
+        let body = String::from_utf8_lossy(&res.body);
+        assert!(!body.contains("sid=secret"), "cross-site cookie は抑止される: {body}");
+    }
+
+    #[test]
+    fn egress_once_allow_lets_gate_hop_through() {
+        // consent「今回だけ許可」＝arm＋once=Allow で、cross-site tracking redirect でも
+        // Stop でなく追従する（統一再ナビ方式で gate hop の verdict を振り替える・Major-1）。
+        let (port, _) = spawn_server_p(|port| {
+            vec![
+                Box::new(move |_| {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://localhost:{port}/dest?utm_source=x\r\n\
+                         Content-Length: 0\r\n\r\n"
+                    )
+                }),
+                Box::new(|_| body_resp("Cache-Control: no-store\r\n", "arrived")),
+            ]
+        });
+        let net = test_net("egress_once_allow");
+        let url = format!("http://127.0.0.1:{port}/start");
+        net.arm_egress_gate(&url);
+        net.set_egress_once(OnceDecision::Allow);
+        let res = net.fetch(&url).unwrap();
+        assert_eq!(res.body, b"arrived", "once=Allow で gate hop を通す");
     }
 }

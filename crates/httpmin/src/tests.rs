@@ -648,6 +648,7 @@ fn first_hop_headers_not_carried_to_redirect() {
             jar: None,
             first_hop_headers: &[("If-None-Match", "\"etag1\"")],
             observer: None,
+            egress: None,
         },
     )
     .unwrap();
@@ -669,6 +670,7 @@ fn injected_header_with_crlf_is_rejected() {
             jar: None,
             first_hop_headers: &[("If-None-Match", "x\r\nEvil: 1")],
             observer: None,
+            egress: None,
         },
     );
     assert_eq!(r, Err(FetchError::Io));
@@ -760,4 +762,93 @@ fn observer_sees_each_redirect_hop() {
     assert_eq!(obs.seen.len(), 2, "redirect で 2 hop 観測");
     assert_eq!(obs.seen[0].url.path, "/start");
     assert_eq!(obs.seen[1].url.path, "/next");
+}
+
+// ---- egress hook（roadmap/21 §5 egress-consent の httpmin 統合） ----
+
+/// 固定 verdict を返し on_gate の spec を控えるモック hook。
+struct MockEgress {
+    verdict: EgressVerdict,
+    gated: Option<spec::RequestSpec>,
+    classify_calls: usize,
+}
+
+impl EgressHook for MockEgress {
+    fn classify(
+        &mut self,
+        _from: &Url,
+        _to: &Url,
+        _cookie: Option<&str>,
+        _chain_depth: usize,
+    ) -> EgressVerdict {
+        self.classify_calls += 1;
+        self.verdict.clone()
+    }
+    fn on_gate(&mut self, spec: spec::RequestSpec) {
+        self.gated = Some(spec);
+    }
+}
+
+fn egress_opts(eg: &mut MockEgress) -> FetchOptions<'_> {
+    FetchOptions {
+        jar: None,
+        first_hop_headers: &[],
+        observer: None,
+        egress: Some(eg),
+    }
+}
+
+#[test]
+fn egress_stop_halts_redirect_and_captures_spec() {
+    let mut c = MockConnector::new(vec![
+        resp("HTTP/1.1 302 Found\r\nLocation: http://other.jp/x?utm_source=a\r\n\
+              Content-Length: 0\r\n\r\n"),
+        resp("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"), // 到達しない
+    ]);
+    let mut eg = MockEgress { verdict: EgressVerdict::Stop, gated: None, classify_calls: 0 };
+    let r = fetch_with(&mut c, "http://a.com/", egress_opts(&mut eg));
+    assert_eq!(r, Err(FetchError::EgressBlocked));
+    assert_eq!(c.connects.len(), 1, "gate 対象 hop へは接続しない");
+    assert_eq!(eg.classify_calls, 1, "hop 0 は分類せず hop 1 遷移で 1 回");
+    let spec = eg.gated.expect("gate hop の spec を捕捉");
+    assert_eq!(spec.url.host, "other.jp", "gate spec は宛先 URL");
+    assert_eq!(spec.url.path, "/x");
+}
+
+#[test]
+fn egress_strip_rewrites_query_and_follows() {
+    let mut c = MockConnector::new(vec![
+        resp("HTTP/1.1 302 Found\r\nLocation: http://other.jp/x?utm_source=a&keep=1\r\n\
+              Content-Length: 0\r\n\r\n"),
+        resp("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"),
+    ]);
+    let mut eg = MockEgress {
+        verdict: EgressVerdict::Strip {
+            rewritten_query: Some(alloc::string::String::from("keep=1")),
+            drop_cookie: false,
+        },
+        gated: None,
+        classify_calls: 0,
+    };
+    let r = fetch_with(&mut c, "http://a.com/", egress_opts(&mut eg)).unwrap();
+    assert_eq!(r.body, b"hi");
+    assert_eq!(c.connects.len(), 2, "strip して追従");
+    assert!(
+        c.request_text(1).starts_with("GET /x?keep=1 HTTP/1.1"),
+        "utm 除去後 query で送出: {}",
+        c.request_text(1)
+    );
+}
+
+#[test]
+fn egress_auto_follows_normally() {
+    let mut c = MockConnector::new(vec![
+        resp("HTTP/1.1 302 Found\r\nLocation: http://other.jp/x\r\nContent-Length: 0\r\n\r\n"),
+        resp("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"),
+    ]);
+    let mut eg = MockEgress { verdict: EgressVerdict::Auto, gated: None, classify_calls: 0 };
+    let r = fetch_with(&mut c, "http://a.com/", egress_opts(&mut eg)).unwrap();
+    assert_eq!(r.body, b"hi");
+    assert_eq!(c.connects.len(), 2, "Auto は現行どおり追従");
+    assert!(eg.gated.is_none());
 }
