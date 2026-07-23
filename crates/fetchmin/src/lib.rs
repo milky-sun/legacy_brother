@@ -544,9 +544,12 @@ pub fn fetch(
 /// 送るとサーバが 304（空 body）を返し得るが保存 body が無く「中身が空」になるため（設計レビュー
 /// Minor-1）。落とした後の spec が実送出＝ログの spec と一致する（honest）。
 ///
-/// ⚠️ redirect すると後続 hop は build_spec に戻り jar cookie が再付与され得る（gate も無し）。
-/// ログの spec は first-hop のみゆえ、strip 再送しても redirect 先へ cookie が載る事実は spec から
-/// 読めない（設計レビュー Major-1＝shell 側の redirect 開示警告で塞ぐ・§network_page）。
+/// hop0 は `initial_spec` で verbatim 送出（egress classify 対象外＝strip 済みは strip のまま）。
+/// **`egress` を渡すと redirect 後続 hop（build_spec に戻り jar cookie が再付与され得る hop）が
+/// egress 分類に掛かる**: 呼び手が `interactive=false` で渡せば cross-site 追跡 hop の cookie/
+/// tracking param は `Strip` verdict で実際に除去される（設計レビュー Major-1 の cross-site leak を
+/// enforce）。same-site 遷移は egress モデルで良性＝`Auto` ゆえ cookie は再付与される（対象外・
+/// shell の redirect 開示警告で開示）。`None` を渡せば従来どおり無 gate（byte 同一）。
 pub fn fetch_spec(
     store: &mut dyn StateStore,
     jar: &mut Jar,
@@ -554,6 +557,7 @@ pub fn fetch_spec(
     now_unix: u64,
     spec: &RequestSpec,
     mut log: Option<&mut Vec<RequestRecord>>,
+    egress: Option<&mut EgressGuard>,
 ) -> Result<FetchResponse, FetchError> {
     jar.set_now(now_unix);
     // cache 検証子を除去した clone を送る（cache 迂回ゆえ無意味・空 304 を避ける）
@@ -569,12 +573,14 @@ pub fn fetch_spec(
             jar: Some(jar),
             first_hop_headers: &[],
             observer: Some(&mut capture),
-            egress: None,
+            egress: egress.map(|g| g as &mut dyn EgressHook),
             initial_spec: Some(&cleaned),
         },
     ) {
         Ok(r) => r,
         // ネットエラーは記録して Err のまま返す（persist しない＝通常 fetch のエラー時と対称）。
+        // 呼び手が interactive=false で渡す限り EgressBlocked（Stop）は不発ゆえここには来ない
+        // （将来 interactive=true 誤設定時のデバッグ手掛かり＝設計レビュー Nit）。
         Err(e) => {
             log_push(&mut log, &url, &url, Disposition::Network, false, 0, 0, capture.spec.take());
             return Err(e);

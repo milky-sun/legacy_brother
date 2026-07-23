@@ -215,6 +215,29 @@ fn drop_all_params_removes_query() {
 }
 
 #[test]
+fn drop_param_at_removes_one_of_duplicate_keys() {
+    // 重複キー a=1&a=2&b=3 で位置 0 だけ外す（key 単位 DropParam との差＝片方温存）。
+    let spec = spec_for("http://h/p?a=1&a=2&b=3", None, &[]);
+    let spec = apply_edit(spec, &Edit::DropParamAt(0));
+    // canonical 再直列化（edited=true）で a=2&b=3 が残る
+    assert!(wire_str(&spec).starts_with("GET /p?a=2&b=3 HTTP/1.1\r\n"), "{}", wire_str(&spec));
+    // 対比: key 単位 DropParam は同名を全削除
+    let spec2 = spec_for("http://h/p?a=1&a=2&b=3", None, &[]);
+    let spec2 = apply_edit(spec2, &Edit::DropParam("a".to_string()));
+    assert!(wire_str(&spec2).starts_with("GET /p?b=3 HTTP/1.1\r\n"), "{}", wire_str(&spec2));
+}
+
+#[test]
+fn drop_param_at_out_of_range_is_noop() {
+    // 範囲外 index は spec 不変（edited も立たない＝生 query を verbatim 温存）。
+    let spec = spec_for("http://h/p?a=1&b=2", None, &[]);
+    let before = wire_str(&spec);
+    let spec = apply_edit(spec, &Edit::DropParamAt(9));
+    assert_eq!(wire_str(&spec), before);
+    assert!(!spec.query.edited);
+}
+
+#[test]
 fn set_header_replaces_existing_and_retags() {
     // 既存ヘッダの差し替え分岐（source→UserEdited・値置換）
     let spec = spec_for("http://h/", None, &[]);

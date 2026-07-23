@@ -129,8 +129,10 @@ pub enum Edit {
     DropHeader(String),
     /// ヘッダ値を差し替え（無ければ UserEdited で追加）
     SetHeader { name: String, value: String },
-    /// query param をキーで除去
+    /// query param をキーで除去（全一致＝同名 param を全削除）
     DropParam(String),
+    /// query param を **位置指定**で除去（重複キーの片方だけ外せる・範囲外は no-op）
+    DropParamAt(usize),
     /// query param 値を差し替え（無ければ UserEdited で追加）
     SetParam { key: String, value: Option<String> },
 }
@@ -307,6 +309,13 @@ pub fn apply_edit(mut spec: RequestSpec, edit: &Edit) -> RequestSpec {
             spec.query.params.retain(|p| p.key != *key);
             if spec.query.params.len() != before {
                 spec.query.edited = true;
+            }
+        }
+        Edit::DropParamAt(index) => {
+            // 位置指定削除（重複キーの片方だけ外す）。範囲外は spec 不変の安全 no-op。
+            if *index < spec.query.params.len() {
+                spec.query.params.remove(*index);
+                spec.query.edited = true; // to_wire を canonical 再直列化へ切替
             }
         }
         Edit::SetParam { key, value } => {

@@ -543,12 +543,11 @@ impl EngineWorker {
                     ResendKind::AsIs => Some(spec.clone()),
                     ResendKind::NoCookie => Some(hal_host::strip(spec.clone(), true, false)),
                     ResendKind::NoParams => Some(hal_host::strip(spec.clone(), false, true)),
-                    ResendKind::DropParam(p) => spec.query.params().get(p).map(|param| {
-                        hal_host::apply_edit(
-                            spec.clone(),
-                            &hal_host::Edit::DropParam(param.key.clone()),
-                        )
-                    }),
+                    // 位置指定削除（重複キーの片方だけ外せる）。範囲ガードは温存必須:
+                    // 範囲外は「再送しない」であって「無編集で再送」ではない（DropParamAt の
+                    // no-op に委ねると未編集 spec が丸ごと再送されてしまう＝設計レビュー Minor-3）。
+                    ResendKind::DropParamAt(p) => (p < spec.query.params().len())
+                        .then(|| hal_host::apply_edit(spec.clone(), &hal_host::Edit::DropParamAt(p))),
                 };
                 if let Some(e) = edited {
                     // 帰結はログに残る（戻り値は破棄・再送結果の描画は範囲外＝implement/32 §0）。
@@ -840,7 +839,7 @@ enum ResendKind {
     /// 親注入 query param を全て外して再送。
     NoParams,
     /// 指定位置（params() 内 index）の param を外して再送。
-    DropParam(usize),
+    DropParamAt(usize),
 }
 
 /// `about:request/` の残り（`<action>/<idx>[/<paramidx>]`）を純粋にパースする。
@@ -856,7 +855,7 @@ fn parse_resend(rest: &str) -> Option<(usize, ResendKind)> {
         "noparams" => ResendKind::NoParams,
         "dropparam" => {
             let pidx: usize = it.next()?.parse().ok()?;
-            ResendKind::DropParam(pidx)
+            ResendKind::DropParamAt(pidx)
         }
         _ => return None,
     };
@@ -908,11 +907,14 @@ fn network_page(log: &[hal_host::RequestRecord]) -> String {
         // ＝rec.redirected。生比較は末尾スラッシュ差で偽陽性になる——コードレビュー Minor）。
         if rec.redirected && !rec.final_url.is_empty() {
             // 後続 hop の送出は表示 spec（first-hop）と異なり得る。spec が Cookie/QueryParam
-            // を運ぶ redirect は、strip 再送しても後続 hop で再付与され得るため明示警告する
-            // （設計レビュー Major-1＝silently ineffective の開示）。
+            // を運ぶ redirect の strip 再送は、cross-site 追跡 hop なら egress guard が実際に
+            // 抑止する（enforce・fetch_spec を非対話で通す）。ただし宛先を AlwaysAllow にして
+            // いれば classify は Auto ゆえ抑止されず、same-site 遷移も egress 対象外で cookie が
+            // 再付与される。network_page は宛先 policy を持たないため、宛先非依存で真になる
+            // hedge 文言で開示する（設計レビュー Major＝AlwaysAllow 先で断定を虚偽にしない）。
             let sensitive = has_cookie || has_param;
             let note = if sensitive {
-                "（リダイレクト・表示 spec は元リクエスト＝後続 hop で cookie/param が再付与され得る）"
+                "（リダイレクト有り・strip 再送時 cross-site 追跡は原則 egress guard が抑止〔AlwaysAllow 指定先は除く〕／same-site は cookie 再付与）"
             } else {
                 "（リダイレクト・表示 spec は元リクエスト）"
             };
@@ -1851,7 +1853,8 @@ mod tests {
 
     #[test]
     fn network_page_redirect_warns_when_sensitive() {
-        // redirect＋Cookie を運ぶ spec には後続 hop 再付与の明示警告（Major-1 開示）。
+        // redirect＋Cookie を運ぶ spec には enforce/残余の明示開示（Major-1 恒久解の開示＝
+        // cross-site 抑止・AlwaysAllow 除外・same-site 再付与を宛先非依存で真になる文言で出す）。
         let u = urlmin::Url::parse("http://e.jp/start").unwrap();
         let spec = hal_host::build_spec(&u, 80, 80, Some("sid=abc"), &[]);
         let rec = hal_host::RequestRecord {
@@ -1864,7 +1867,8 @@ mod tests {
             spec: Some(spec),
         };
         let page = network_page(&[rec]);
-        assert!(page.contains("cookie/param が再付与され得る"), "sensitive redirect は強い警告");
+        assert!(page.contains("egress guard が抑止"), "sensitive redirect は enforce/残余を開示");
+        assert!(page.contains("AlwaysAllow 指定先は除く"), "AlwaysAllow 例外を hedge 開示（Major）");
     }
 
     #[test]
@@ -1883,7 +1887,7 @@ mod tests {
         };
         let page = network_page(&[rec]);
         assert!(page.contains("表示 spec は元リクエスト"), "弱注記は出る");
-        assert!(!page.contains("再付与され得る"), "非 sensitive では強警告を出さない");
+        assert!(!page.contains("egress guard が抑止"), "非 sensitive では enforce 開示を出さない");
     }
 
     #[test]
@@ -1891,7 +1895,7 @@ mod tests {
         assert_eq!(parse_resend("resend/3"), Some((3, ResendKind::AsIs)));
         assert_eq!(parse_resend("nocookie/0"), Some((0, ResendKind::NoCookie)));
         assert_eq!(parse_resend("noparams/12"), Some((12, ResendKind::NoParams)));
-        assert_eq!(parse_resend("dropparam/2/5"), Some((2, ResendKind::DropParam(5))));
+        assert_eq!(parse_resend("dropparam/2/5"), Some((2, ResendKind::DropParamAt(5))));
         // 不正形は None（呼び手が安全 no-op で一覧へ）
         assert_eq!(parse_resend("resend"), None, "idx 欠落");
         assert_eq!(parse_resend("resend/x"), None, "非数値 idx");

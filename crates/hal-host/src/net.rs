@@ -123,9 +123,16 @@ impl HostNet {
     /// request-spec forward: ログ済み/編集済み spec を再送する（roadmap/23 §4.4）。
     /// trait 面でなく inherent（`take_pending_request` 前例と同型）＝hal::Net は無改変。
     /// connector は実装内で調達（引数へ露出しない）。cache は読まない/書かない（fetch_spec）。
-    /// egress gate は掛けない（ユーザーが明示的に選んだ再送）。
+    /// egress guard は **非対話（`interactive=false`）** で通す: 再送は arm された top-level ナビ
+    /// でない＝サブリソース扱い。cross-site 追跡 redirect は silent strip（Stop 不発＝pending 回収の
+    /// 再入 gate 不要）・same-site は egress 対象外で cookie 再付与（roadmap/21 §5・設計レビュー
+    /// Major-1 の cross-site leak を enforce）。`once` は触れない（arm しない・Stop 不発で不消費）。
     pub fn fetch_spec(&self, spec: &RequestSpec) -> Result<Response, NetError> {
         let mut connector = HostConnector::new(self.tls_config.clone());
+        // 直前の armed 状態に依らず決定的に非対話へ倒す（`fetch` の :190 と同じく毎回設定）。
+        // `once` はここでリセットしない（`fetch` は末尾で once=None にするが、再送は中立＝
+        // 次の armed 再ナビ用に温存すべき・interactive=false で Stop 不発ゆえ消費もされない）。
+        self.egress.borrow_mut().interactive = false;
         let res = fetchmin::fetch_spec(
             &mut *self.state.borrow_mut(),
             &mut self.jar.borrow_mut(),
@@ -133,6 +140,7 @@ impl HostNet {
             now_unix(),
             spec,
             Some(&mut self.log.borrow_mut()),
+            Some(&mut self.egress.borrow_mut()),
         )
         .map_err(map_err);
         self.cap_log();
@@ -761,5 +769,43 @@ mod tests {
             "strip 再送で cookie は送出されない: {}",
             String::from_utf8_lossy(&echo.body)
         );
+    }
+
+    #[test]
+    fn fetch_spec_cross_site_redirect_strips_tracking_on_resend() {
+        // HostNet::fetch_spec が egress guard を **非対話で実配線** することの E2E（follow-up (1)・
+        // 設計レビュー Major-1 の恒久解）。再送の cross-site redirect 先で tracking param が実際に
+        // 落ちる（旧 egress=None のままなら utm が残り本テストは落ちる＝退行検知）。
+        let (port, _) = spawn_server_p(|port| {
+            vec![
+                // 初回 net.fetch: hop0=/start が 302 で cross-site（localhost）の tracking へ
+                Box::new(move |_| {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://localhost:{port}/dest?utm_source=x&keep=1\r\n\
+                         Content-Length: 0\r\n\r\n"
+                    )
+                }),
+                Box::new(|_| body_resp("Cache-Control: no-store\r\n", "first")),
+                // fetch_spec 再送: hop0=/start 再び 302 → hop1 echo で送出リクエスト行を返す
+                Box::new(move |_| {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://localhost:{port}/dest?utm_source=x&keep=1\r\n\
+                         Content-Length: 0\r\n\r\n"
+                    )
+                }),
+                Box::new(|req: &str| {
+                    let line = req.lines().next().unwrap_or("").to_string();
+                    body_resp("Cache-Control: no-store\r\n", &line)
+                }),
+            ]
+        });
+        let net = test_net("fetch_spec_xsite");
+        let url = format!("http://127.0.0.1:{port}/start");
+        net.fetch(&url).unwrap(); // 非 arm＝interactive=false ゆえ redirect は silent strip で追従
+        let spec = net.request_log().last().unwrap().spec.clone().expect("hop0 spec");
+        let echo = net.fetch_spec(&spec).unwrap();
+        let body = String::from_utf8_lossy(&echo.body);
+        assert!(!body.contains("utm_source"), "再送の cross-site redirect 先で tracking を落とす: {body}");
+        assert!(body.contains("keep=1"), "非追跡 param は温存: {body}");
     }
 }

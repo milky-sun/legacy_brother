@@ -909,7 +909,7 @@ fn fetch_spec_bypasses_cache_and_records_network() {
     let spec = log[0].spec.clone().unwrap();
     // fresh（max-age=60）でも fetch_spec は cache を無視して 2 接続目を張る。
     let mut log2 = Vec::new();
-    let r = fetch_spec(&mut store, &mut jar, &mut c, NOW + 5, &spec, Some(&mut log2)).unwrap();
+    let r = fetch_spec(&mut store, &mut jar, &mut c, NOW + 5, &spec, Some(&mut log2), None).unwrap();
     assert_eq!(r.body, b"yo");
     assert_eq!(c.hits(), 2, "fetch_spec は cache 迂回でネットへ出る");
     assert_eq!(log2.len(), 1);
@@ -937,7 +937,7 @@ fn fetch_spec_stripped_cookie_not_sent() {
     );
     let stripped = httpmin::spec::strip(spec, true, false);
     let idx = c.hits();
-    fetch_spec(&mut store, &mut jar, &mut c, NOW + 2, &stripped, None).unwrap();
+    fetch_spec(&mut store, &mut jar, &mut c, NOW + 2, &stripped, None, None).unwrap();
     assert!(!c.request_text(idx).contains("Cookie:"), "strip 済み cookie は送出されない");
 }
 
@@ -949,7 +949,7 @@ fn fetch_spec_drops_conditional_headers() {
     let s = httpmin::spec::build_spec(&url(URL_A), 80, 80, None, &[("If-None-Match", "\"v1\"")]);
     assert!(s.headers.iter().any(|h| h.name == "If-None-Match"), "前提: Conditional が spec にある");
     let mut c = MockConnector::new(vec!["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"]);
-    fetch_spec(&mut store, &mut jar, &mut c, NOW, &s, None).unwrap();
+    fetch_spec(&mut store, &mut jar, &mut c, NOW, &s, None, None).unwrap();
     assert!(!c.request_text(0).contains("If-None-Match"), "再送は cache 検証子を落とす");
 }
 
@@ -960,9 +960,106 @@ fn fetch_spec_error_records_and_propagates() {
     let s = httpmin::spec::build_spec(&url(URL_A), 80, 80, None, &[]);
     let mut c = MockConnector::new(vec![]); // 応答なし＝Connect エラー
     let mut log = Vec::new();
-    let e = fetch_spec(&mut store, &mut jar, &mut c, NOW, &s, Some(&mut log)).unwrap_err();
+    let e = fetch_spec(&mut store, &mut jar, &mut c, NOW, &s, Some(&mut log), None).unwrap_err();
     assert_eq!(e, FetchError::Connect);
     assert_eq!(log.len(), 1);
     assert_eq!(log[0].disposition, Disposition::Network);
     assert_eq!(log[0].status, 0);
+}
+
+// ---- fetch_spec の egress enforce（follow-up (1)・設計レビュー Major-1 の恒久解）----
+
+#[test]
+fn fetch_spec_cross_site_redirect_strips_cookie() {
+    // jar に tracker.com の cookie を仕込み、site.com の spec を再送 → 302 で cross-site の
+    // tracker.com へ。後続 hop の cookie が egress guard（interactive=false）に剥がされる
+    // ＝Major-1 の cross-site cookie 再付与を実 enforce する。
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c0 = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nSet-Cookie: tid=9; Max-Age=1000\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    fetch(&mut store, &mut jar, &mut c0, NOW, "http://tracker.com/", Mode::Normal, None, None).unwrap();
+    let spec = httpmin::spec::build_spec(&url("http://site.com/go"), 80, 80, None, &[]);
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 302 Found\r\nLocation: http://tracker.com/land\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    let mut guard = EgressGuard::default(); // interactive=false（既定）＝サブリソース扱い
+    fetch_spec(&mut store, &mut jar, &mut c, NOW + 1, &spec, None, Some(&mut guard)).unwrap();
+    assert!(
+        !c.request_text(1).contains("Cookie:"),
+        "cross-site redirect 先へ cookie を送らない: {}",
+        c.request_text(1)
+    );
+}
+
+#[test]
+fn fetch_spec_cross_site_redirect_strips_tracking_param() {
+    // cross-site redirect 先の tracking param（utm_source）を除去し非追跡 param は温存
+    // （Major-1 の「param」半分・設計レビュー Minor-2）。
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let spec = httpmin::spec::build_spec(&url("http://site.com/go"), 80, 80, None, &[]);
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 302 Found\r\nLocation: http://tracker.com/land?utm_source=ad&keep=1\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    let mut guard = EgressGuard::default();
+    fetch_spec(&mut store, &mut jar, &mut c, NOW, &spec, None, Some(&mut guard)).unwrap();
+    let hop1 = c.request_text(1);
+    assert!(!hop1.contains("utm_source"), "cross-site 追跡 param を落とす: {hop1}");
+    assert!(hop1.contains("keep=1"), "非追跡 param は温存: {hop1}");
+}
+
+#[test]
+fn fetch_spec_same_site_redirect_readds_cookie() {
+    // same-site redirect は egress 対象外（Auto）＝後続 hop に jar cookie が再付与される
+    // （honest 挙動の固定・§2-3＝警告で開示する残余）。hop0 は strip 済みで cookie 無し。
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c0 = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nSet-Cookie: sid=1; Max-Age=1000\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    fetch(&mut store, &mut jar, &mut c0, NOW, "http://e.com/a", Mode::Normal, None, None).unwrap();
+    let base = httpmin::spec::build_spec(&url("http://e.com/a"), 80, 80, Some("sid=1"), &[]);
+    let stripped = httpmin::spec::strip(base, true, false); // hop0 は cookie strip
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 302 Found\r\nLocation: http://e.com/b\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    let mut guard = EgressGuard::default();
+    fetch_spec(&mut store, &mut jar, &mut c, NOW + 1, &stripped, None, Some(&mut guard)).unwrap();
+    assert!(!c.request_text(0).contains("Cookie:"), "hop0 は strip 済み: {}", c.request_text(0));
+    assert!(
+        c.request_text(1).contains("Cookie: sid=1"),
+        "same-site redirect は cookie 再付与（egress 対象外）: {}",
+        c.request_text(1)
+    );
+}
+
+#[test]
+fn fetch_spec_cross_site_always_allow_keeps_cookie() {
+    use crate::policy::EgressPolicy;
+    // 宛先を AlwaysAllow にすると cross-site でも cookie 温存（policy 尊重＝§6.2 Major の裏＝
+    // 開示 note を「原則…〔AlwaysAllow 除く〕」に hedge する根拠）。
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c0 = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nSet-Cookie: tid=9; Max-Age=1000\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    fetch(&mut store, &mut jar, &mut c0, NOW, "http://tracker.com/", Mode::Normal, None, None).unwrap();
+    let spec = httpmin::spec::build_spec(&url("http://site.com/go"), 80, 80, None, &[]);
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 302 Found\r\nLocation: http://tracker.com/land\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    let mut guard = EgressGuard::default();
+    guard.set_policy("tracker.com", EgressPolicy::AlwaysAllow);
+    fetch_spec(&mut store, &mut jar, &mut c, NOW + 1, &spec, None, Some(&mut guard)).unwrap();
+    assert!(
+        c.request_text(1).contains("Cookie: tid=9"),
+        "AlwaysAllow は cross-site でも cookie 温存: {}",
+        c.request_text(1)
+    );
 }
