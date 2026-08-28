@@ -1,143 +1,195 @@
-# implement/35 — Android の egress 同意（platform 逸脱の解消・about: ページ機構の共有化）
+# implement/35 — Android の egress 同意（内部ページ機構の修理＋pagemin 共有化）
 
-> 状態: 実1 Plan済 · 最終更新: 2026-08-29 · SoT: [`roadmap/21 §5`](../design/roadmap/21_site_policy.md)（egress gate の確定契約・Android 逸脱の起票）
-> **これは何か**: closure **`egress-consent-android`** の実装計画。`android-http-state`（[`implement/34`](34_android_http_state_plan.md)）で Android を fetchmin 経路へ載せた際、同意 UI が無いため `EgressGuard.interactive` を **常に false 固定**にした（cross-site 追跡 redirect は top-level でも silent strip・「今回だけ許可」も「常に許可」も選べない）。その **platform 逸脱を解消**する。
-> 前提: [`roadmap/06 §8.1`](../design/roadmap/06_http_state.md)（Android の状態層 as-built）・[`roadmap/23 §4`](../design/roadmap/23_request_spec.md)（RequestSpec）。
+> 状態: 実1 Plan済（改訂 2・独立設計レビュー Round1 REQUEST_CHANGES を反映） · 最終更新: 2026-08-29 · SoT: [`roadmap/21 §5`](../design/roadmap/21_site_policy.md)（egress gate の確定契約・Android 逸脱の起票）＋[`roadmap/24`](../design/roadmap/24_internal_pages.md)（内部ページ機構＝本 closure で起票）
+> **これは何か**: closure **`egress-consent-android`** の実装計画。`android-http-state`（[`implement/34`](34_android_http_state_plan.md) §1.4）で Android の egress を **常時非対話 silent strip** に固定した platform 逸脱を解消する。
+> **⚠️ 着手前の実測で、より深い欠陥が見つかった**（§1.0）——`about:` 内部ページのリンクは **engine で解決されず消える**ため、host 側の `about:egress`／`about:network`／`about:cookies` の**決定リンクは元からクリック不能**だった。本 closure はまずそこを直す。
 > 実機＝KYV43 / Android 7.1.2 / API25（serial `179609313184`）。
 
 ## 0. 何が問題か（Repo 接地）
 
-- `crates/hal-android/src/net.rs:fetch_with_state` は `egress.interactive = false` を**固定**する。∴
-  `fetchmin::policy::classify` は `Stop` を返さず（`crates/fetchmin/src/policy.rs`）、cross-site 追跡 hop は
-  top-level でも silent Strip になる。
-- 帰結（[`roadmap/21 §5 の起票`](../design/roadmap/21_site_policy.md)）: リンク短縮・クリック計測を経由する
-  cross-site redirect の着地で**セッション cookie が黙って落ち、回避手段が無い**。
-  [`DEVELOPMENT §1.2`](../design/DEVELOPMENT.md)「何を運ぶかを site 単位でユーザーが選べる」が Android では未成立。
-- host（shell-host）は同じ状況を **停止 → 同意 5 択 → 決定を per-site policy か once へ → 元 top_url へ再ナビ**
-  で解いている（`crates/shell-host/src/main.rs`）。**機構は既にあり、Android に足りないのは UI 経路だけ**。
+1. `crates/hal-android/src/net.rs` は `egress.interactive = false` を**固定**する。∴ `fetchmin::policy::classify` は
+   `Stop` を返さず、cross-site 追跡 hop は top-level でも silent Strip。リンク短縮・クリック計測を経由する
+   redirect の着地で**セッション cookie が黙って落ち、回避手段が無い**（[`roadmap/21 §5 の起票`](../design/roadmap/21_site_policy.md)）。
+2. host（shell-host）は同じ状況を **停止 → 同意 5 択 → 決定を once/policy へ → 元 top_url へ再ナビ**で
+   解いている。**が、その 5 択リンクは押せない**（§1.0）。
 
 ## 1. 設計判断（要 ratify＝独立設計レビュー）
 
+### 1.0 【最優先】内部ページのリンクが消える欠陥を engine 側で直す
+
+**実測（repo 外に engine を path 依存させた使い捨てプローブ）**:
+
+| `parse_html` の基底 | `<a href="about:egress/allow">` の帰結 |
+|---|---|
+| `about:egress` | **`Frame.links` が 0 本**（リンクごと消える） |
+| `http://internal.invalid/egress` | `http://internal.invalid/about:egress/allow`（誤った絶対化） |
+
+原因は 2 段: ①`urlmin::Url::parse` は `://` を必須とするので `about:egress` は**パース不能**→
+engine の link 収集は `base = None` になる ②`resolve_href` は `base = None` のとき `Url::parse(href)` しか
+試さず、`about:egress/allow` も `://` が無いので `None`→`make_link` が `?` で**リンクを落とす**。
+
+∴ **host の内部ページの決定リンクは全滅している**——`about:egress/*`（5 択）・`about:request/*`（再送）・
+`about:cookie/*`（per-host cookie 可否）。到達経路はアドレスバー直打ちだけで、`egress-consent`・
+`net-inspector`／`request-spec-forward`・`cookie-policy` の各 closure が「UI 導線」と称したものは
+**押せない状態**だった（レビューも独立に同じ結論に到達）。
+
+**採る修正（A）＝`engine::make_link` で「基底がパース不能なら href を素通し」する**（4 行）:
+
+- 効果は実測済み: 基底 `about:egress` で **links=2・href は `about:egress/allow` の verbatim**。
+  ∴ shell 側の `strip_prefix("about:egress/")` 傍受がそのまま効き、**綴りの変更ゼロ**で
+  `about:network`／`about:cookies` の既存リンクも同時に生き返る。
+- 適用箇所は **`make_link` だけ**（`resolve_href` 自体は無改変）。画像・動画の解決（`collect_videos` の
+  `resolve_href` 呼び）は挙動不変＝blast radius を最小化する。
+- 実 Web ページ（基底パース可能）は経路を通らない＝**挙動不変**。基底パース不能は内部生成ページに
+  限られる（`parse_html` の契約——`crates/engine/src/lib.rs` の doc）。
+
+**却下した代替（B）＝決定リンクの綴りを `about://egress/<decision>` にする**（レビュー推奨案・core 改変ゼロ・
+byte 一致で残ることも実測済み）:
+
+- 却下理由＝**トラップが残る**。「内部ページに `about:foo/bar` と書いたらリンクが黙って消える」という
+  機構が生きたままで、次に内部ページを足す人が同じ穴に落ちる。本プロジェクトは
+  *silently ineffective* を繰り返し正典化してきた（`cookie-policy`＝表示キーと enforce キーの不一致、
+  `android-http-state`＝strip の観測不能）。**次の作者にトラップを残す修正は根本対策でない**。
+- 加えて (B) は既存 3 ページ（egress/network/cookies）の href と shell の傍受 prefix を**全部書き換える**
+  必要があり（放置すればそれらは押せないまま）、(A) より変更点が多い。
+- 代償として (A) は **engine（ratify 済み契約）に触る**。∴ [`roadmap/24`](../design/roadmap/24_internal_pages.md) に
+  内部ページ機構として起票し、architecture/01 のリンク契約は昇格時に更新する（DEVELOPMENT §2.1 の routing）。
+
+**再発防止（レビュー要求）**: ①engine 単体テスト＝基底パース不能ページで href が verbatim に残る
+②**同意ページを実 render して 5 本のリンクが hit できる**テスト（hal-android session・font 有り環境）。
+「描ける」ではなく「押せる」を固定する。
+
 ### 1.1 同意 UI は Java overlay でなく「内部生成 HTML＋リンク傍受」で作る
 
-host は同意 UI を **Java 的なダイアログでなく、shell が生成した HTML ページ**として描き、その中の
-`about:egress/<decision>` リンクのクリックを shell が傍受して決定に変える（`main.rs:401`・`:1086`）。
-Android も**同型にできる**——調査で確認した配線:
-
-`BrowserActivity.onLink(href)` → `loadUrl(href, true)` → `EngineThread.navigate` → JNI `navigate`
+host と同型（`crates/shell-host/src/main.rs`）。配線は実コードで確認済み:
+`BrowserActivity.onLink(href)` → `loadUrl(href, …)` → `EngineThread.navigate` → JNI `navigate`（URL を素通し）
 → `Session::navigate`。∴ **`Session::navigate` で `about:egress/*` を傍受すれば Java の新規 UI はゼロ**。
 
-- **利点**: ①Java に UI コードを増やさない（overlay パネル・ボタン配置・回転対応が不要）②host と
-  **同一の文言・同一の選択肢**になる（表示の食い違いが構造的に起こらない）③後続の
+- **利点**: ①Java に UI を増やさない ②host と同一の文言・選択肢（drift しない）③後続の
   `about:network`/`about:cookies` の Android 対応が同じ機構で乗る。
-- **代替（却下）**: Java overlay を新規に作る＝UI 実装の二重化＋文言の drift。`loading-panel` の overlay に
-  相乗りする案も、決定リンクの表現（5 択＋宛先とデータの列挙）を Java 側で組み直すことになる。
+- **代替（却下）**: Java overlay を新規に作る＝UI の二重実装＋文言 drift。
 
-### 1.2 ページ生成と決定パースを **no_std 共有 crate `pagemin`** へ切り出す
+### 1.2 ページ生成・決定パース・エラーページを **no_std 共有 crate `pagemin`** へ
 
-素朴に「hal-android で同意ページ HTML を組む」と、`shell-host` の `egress_consent_page`（60 行）を
-**複製**することになる——`android-http-state` が `storemin` で避けたのと同じ失敗形。
+hal-android で同意ページを組むと `shell-host` の `egress_consent_page`（60 行）を**複製**する
+（`storemin` で避けた失敗形）。∴ 新 crate `pagemin`（shell 共通の内部ページ）:
 
-∴ **新 no_std crate `pagemin`**（shell 共通の内部ページ）に:
+- `egress_consent_page(spec: Option<&RequestSpec>) -> String`（shell-host から逐語移設）
+- `source_label(Source) -> &'static str`（`network_page` も使うので pub）
+- **`error_page_html(url, msg) -> String`**（レビュー m-5＝shell-host と hal-android で**既に重複している**
+  実害あるコピー。同時に移して 1 本化する）
+- `EGRESS_PREFIX: &str = "about:egress/"` と `EgressDecision{Allow,Strip,AllowAlways,StripAlways,Cancel}`＋
+  `EgressDecision::parse_suffix(&str) -> EgressDecision`（**未知は `Cancel`**＝安全側・host の現挙動を保存）
+- 依存＝`engine`（`escape_html`）・`httpmin`（`RequestSpec`/`Source`/`to_curl`）。新規の依存辺はゼロ
+  （shell-host・hal-android はどちらも既に engine 依存）＝逆流も循環も作らない。
 
-- `pub fn egress_consent_page(spec: Option<&RequestSpec>) -> String` — shell-host から**逐語移設**。
-- `pub fn source_label(s: Source) -> &'static str` — 同上（`network_page` も使うので pub）。
-- `pub enum EgressDecision { Allow, Strip, AllowAlways, StripAlways, Cancel }` と
-  `pub fn parse_egress_decision(url: &str) -> Option<EgressDecision>` — **URL 文字列 → 決定**の
-  純パース（現在は shell の `strip_prefix("about:egress/")`＋文字列 match に散っている。
-  ここを 1 箇所にすれば「host と Android で受け付ける綴りが違う」事故が起こらない。
-  **未知の綴りは `Cancel`**＝安全側に倒す host の現挙動を保存）。
-- 依存＝`engine`（`escape_html`）・`httpmin`（`RequestSpec`/`Source`/`to_curl`）。依存方向は
-  shell 層 → core で、逆流しない（`pagemin` は shell が使う道具＝engine を「借りる」側）。
+**⚠️ host も `parse_suffix` を使う**（レビュー M-2＝pagemin に置くだけで host が独自 match を続けるなら
+単一化は名目だけ）。∴ `handle_egress_decision` の引数を `&str`→`EgressDecision` に変え、既存テスト 2 本の
+呼び出しを `EgressDecision::Allow`/`Cancel` へ**意図的に変更する**（DEVELOPMENT §5.5 の「意図的変更を
+数点に絞って宣言」）。`egress_consent_page` の 2 テストは import 行だけの変更で残差ゼロ。
 
-**移設の挙動保存**: shell-host の既存テスト 2 本（`egress_consent_page_renders_spec_and_decisions`・
-`egress_consent_page_empty_is_safe`）を**無改変**で通す（import 先が変わるだけ）＝逐語移設の立証。
+**⚠️ 移設しないもの**: `network_page`/`cookies_page`/`bookmarks_page`/`history_page`（shell 固有型・UI 状態に
+依存）。Android 対応 closure で必要になった時に移す（§6）。
 
-⚠️ 本 closure では **`network_page`/`cookies_page`/`bookmarks_page`/`history_page` は移設しない**
-（それぞれ shell-host 固有の型〔`Bookmark`/`HistoryRecord`〕や UI 状態に依存し、Android 対応 closure で
-必要になった時に移す。§7 に明記）。`source_label` だけは共有点なので先に移す。
+### 1.3 gate は top-level のみ対話＋**armed の寿命を 1 ナビに閉じる**
 
-### 1.3 Android の gate は **top-level のみ対話**（host と同じ URL アンカー方式）
+`AndroidNet` に `armed: RefCell<Option<String>>` を持たせ、`Session::navigate` が `engine.load` の**直前**に
+`arm_egress_gate(url)`（load へ渡すのと byte 同一の文字列）を呼ぶ。`interactive` の決定と `once` のリセットは
+**`AndroidNet::fetch` に置く**（レビュー M-4＝`run_fetch`/`fetch_with_state` はテストが直接呼ぶので
+引数追加は全テストに波及する。host も `HostNet::fetch` に置いている）。
 
-`AndroidNet` に `armed: RefCell<Option<String>>` を持たせ、`Session::navigate` が `engine.load` の
-**直前に `arm_egress_gate(url)`**（load へ渡すのと byte 同一の文字列）を呼ぶ。`fetch_with_state` は
-`interactive = (armed == Some(url))` にする——host（`crates/hal-host/src/net.rs`）と同一方式で、
-サブリソース（CSS/画像・`load_image`）は非対話 strip のまま。
+- **`navigate` 完了時に `armed = None`**（レビュー m-6）。host は上書きのみだが、Android は
+  `load_image`/`load_images` が arm せずに fetch するため、前回の armed が残ると「サブリソース URL が
+  top URL と byte 一致する病理ケースで interactive gate が立ち、`engine.load_image` が Err を飲んで
+  **同意ページも出ずに画像だけ落ちる**」。arm の寿命を 1 ナビに閉じれば「gate は top-level のみ」という
+  UI 契約と実装が一致する。
+- `arm` 時に `clear_pending()`（stale spec の窓を閉じる＝host の Minor-1 と同一）。
+- **`pending_top` も `navigate` 冒頭でクリア**（レビュー M-3＝decision 時 `take()` だけだと、同意ページから
+  BACK/アドレスバー/⟳ で離脱したとき `pending_top` が残り、次の gate の決定が「揃わない」経路へ落ちる）。
 
-- **`once` の寿命**: fetch 末尾で `None` にリセット（host と同一）。
-- **`arm` 時に `clear_pending()`**（stale pending の窓を閉じる＝host の Minor-1 回収と同一）。
+### 1.4 gate 停止時は Session が同意ページを描き、**直前ページを退避**する
 
-### 1.4 gate 停止時は Session が同意ページを描く（エラーページと同じ位置）
+`Session::navigate` が `Err(LoadError::Net(NetError::EgressBlocked))` を検知したら、error ページでなく
+**同意ページ**を描画し `pending_top`（元 URL）を保持する。
 
-`Session::navigate` は `engine.load` の `Err(LoadError::Net(NetError::EgressBlocked))` を検知したら、
-error ページでなく **同意ページ**を描画し、`pending_top`（元 URL）を Session に保持する。
-戻り値は新コード **`CODE_EGRESS_BLOCKED`（-10・既存）** を返す（Java はトースト等に使わない＝
-画面に同意ページが出ているので通常のナビ完了として扱う）。
+- **⚠️ 直前の `doc`/`frame` を `prev` に退避する（レビュー B-2）**。host は同意ページを history と別の
+  **overlay** に置き、cancel で元ページを再描画する。Android の `Session` は `doc`/`frame` が単一フィールドで、
+  同意ページを描いた時点で元 Document が失われる＝**「やめる」で元ページに戻れない**（roadmap/21 §5 の
+  5 択の意味が Android で崩れる＝新たな platform 逸脱を作ってしまう）。∴ gate 検知時に
+  `prev: Option<(Document, Frame)>` へ退避し、**cancel と stale で復元**する（保持は 1 枚・決定で即解放。
+  履歴 Document を線形に持つ話とは別物）。
+- 戻り値は `CODE_EGRESS_BLOCKED`（-10）。**コードには既存**（`session.rs`）だが
+  **契約 doc（roadmap/02 の JNI エラーコード表）には未記載**で、しかも -10/-11 は `framePixels` の
+  別コード空間として使われている。∴ 表の更新を実装ステップに含める（レビュー m-2）。
 
-- **`pending_top` の寿命**: 決定を処理した時（`about:egress/*`）に `take()`。stale リンク・二重クリックで
-  `pending_top`/`spec` が揃わないときは **home 相当（`INITIAL_URL` でなく現状維持）** に落とす——
-  host は `about:home` へ落とすが Android には home ページが無いため、**再描画のみ（現在の Frame を保つ）**
-  で `CODE_OK` を返す（安全側・ナビゲーションを起こさない）。
-- 履歴: 同意ページは Java の loadUrl から見ると「元 URL のナビが完了した」形なので、履歴は元 URL のまま。
-  決定後の再ナビも `Session::navigate` 内部で行う（Java の履歴スタックを触らない）。
+### 1.5 Java 側は **2 箇所**（レビュー M-1）
 
-### 1.5 Java 側の最小変更＝`about:` を履歴・アドレスバーから外す
+`about:` で始まる URL について:
 
-`about:egress/*` リンクは `onLink` → `loadUrl(href, true)` を通る。このまま押すと ①戻るスタックに
-`about:egress/allow` が積まれ ②アドレスバーが `about:egress/allow` になる。∴ Java 側で
-**`about:` で始まる URL は履歴に積まず、アドレスバーを書き換えない**（1 分岐）。
-決定後の実 URL 表示は既存の `onNavigated`→`currentUrl()` 経路が担う（native が再ナビ後の URL を返す）。
+1. `loadUrl` で `pushForNavigation()` を抑止（戻るスタックに `about:egress/allow` を積まない）。
+2. **`onNavigated` で `setCurrentUrl`/`addressBar.setText` を抑止**（§1.5 の当初案が見落としていた本体）。
+   アドレスバーと `app.currentUrl` を書くのは `loadUrl` ではなく `onNavigated` で、その URL は native の
+   `currentUrlUtf8`＝`doc.final_url`。抑止しないと ①アドレスバーが `about:egress` になる
+   ②`app.currentUrl` が `about:egress` になり以後の `pushForNavigation` がそれを積む
+   ③**⟳（reload）が `about:egress` を reload** → 傍受 prefix（`about:egress/`）に一致せず InvalidUrl。
+
+抑止すればアドレスバーは gate 前の URL を保ち、決定後の再ナビで実 URL に更新される（配線は実コード確認済み）。
 
 ### 1.6 `SessionNet` に egress 操作を足す（`hal::Net` は無改変）
 
-`SessionNet`（hal-android 内部 trait・`android-http-state` で導入）へ**既定 no-op/None** で追加:
-`arm_egress_gate(&self, top_url: &str)`／`take_pending_request(&self) -> Option<RequestSpec>`／
-`set_egress_once(&self, OnceDecision)`／`set_egress_policy(&self, host: &str, EgressPolicy)`。
-`AndroidNet` が実装し、mock は既定のまま（テストは既定 no-op で従来どおり動く）。
+既定 no-op/None で追加: `arm_egress_gate(&self, top_url)`／`take_pending_request(&self) -> Option<RequestSpec>`／
+`set_egress_once(&self, OnceDecision)`／`set_egress_policy(&self, host, EgressPolicy)`。
+**`set_egress_policy` は `EgressGuard::persist` まで行う**（レビュー M-4＝これが無いと「常に許可」が
+アプリ再起動で消え §4-4 が落ちる。永続キー＝`egress_policy`）。mock は既定のまま。
 
 ## 2. 鉄律の遵守
 
-- **engine・hal trait・httpmin・fetchmin・storemin 無改変**（`git diff` 空を検証）。`pagemin` は
-  engine/httpmin を**呼ぶだけ**。
-- **shell-host は移設のみ**（`egress_consent_page`/`source_label` を `pagemin` から import）。挙動保存は
-  既存テスト 2 本＋network_page テストで立証。
-- 新規は `crates/pagemin`（純粋計算・HTML 生成）と hal-android の傍受配線。
+- **engine は §1.0 の 4 行のみ**（`make_link` のフォールバック＋テスト）。純粋計算のまま・OS 依存ゼロ。
+- **hal trait・httpmin・fetchmin・storemin・urlmin 無改変**（`git diff` 空を検証）。
+- **shell-host は移設＋宣言済みの意図的変更 1 点**（`handle_egress_decision` の引数型）。
+- 新規は `crates/pagemin`（純粋計算）と hal-android の傍受配線。
 
 ## 3. 実装ステップ（commit 単位）
 
-1. **`crates/pagemin`（新 crate）＋shell-host 移設**: §1.2。`cargo test --workspace` が緑（既存テスト無改変）。
-2. **hal-android の同意フロー**: `SessionNet` 拡張・`AndroidNet` の armed/interactive・`Session` の
-   `about:egress` 傍受と同意ページ描画・`pending_top`。ホストテスト＝mock net で
-   ①gate 停止で同意ページが描かれる ②各決定が setter を呼ぶ ③cancel が再ナビしない
-   ④stale リンクが安全に落ちる。
-3. **Java の `about:` 分岐**＋APK ビルド。
-4. **実機検証**（§5）。
+1. **engine の内部ページ href 契約修理**（§1.0）＋engine 単体テスト。`cargo test --workspace` 緑。
+2. **`crates/pagemin`（新 crate）＋shell-host 移設**（§1.2）。host の 既存テストで残差ゼロを立証。
+3. **hal-android の同意フロー**（§1.3/§1.4/§1.6）。ホストテスト＝①gate 停止で同意ページ＋
+   **5 本のリンクが hit できる** ②各決定が setter を呼ぶ（記録 mock）③cancel で**元ページに戻る**
+   ④stale が安全に落ちる ⑤**same-site/benign cross-site は gate しない**（尋ねすぎ退行の負テスト・
+   レビュー m-4）。
+4. **Java の 2 箇所**（§1.5）＋roadmap/02 のエラーコード表更新＋APK ビルド。
+5. **実機検証**（§4）。
 
 ## 4. 検証計画
 
-- ホスト単体: pagemin（ページ生成・決定パース・未知綴り→Cancel）／hal-android session（上記 4 ケース・
-  記録 mock で setter 呼び出しを観測）。
+- ホスト単体: engine（§1.0 の契約）／pagemin（ページ生成・`parse_suffix` の未知→Cancel）／
+  hal-android session（§3-3 の 5 ケース）。
 - `cargo build -p hal-android --target armv7-linux-androideabi`＋`android/build_apk.sh`。
-- **実機（KYV43）**: `adb reverse` の検証サーバで `127.0.0.1/track` → cross-site `localhost` へ 302
-  （tracking param＋cookie 付き）。
-  1. **停止して同意ページが出る**（logcat に `EgressBlocked`・画面に 5 択）
-  2. 「このまま行く」→ `/land?utm_source=ad&keep=1` に **cookie 付き**で到達（サーバログ）
-  3. 「外して行く」→ `/land?keep=1`・cookie 無し
-  4. 「常に許可」→ 以後 gate が出ない（policy 永続＝`egress_policy` blob）・**アプリ再起動後も**
-  5. 「やめる」→ 画面が元ページのまま（ナビしない）
-  6. 回帰: 通常の same-site ナビ・サブリソース（画像タップ取得）が gate に掛からない
+- **実機（KYV43）**——`adb reverse` の検証サーバ（`/set`・`/echo`・`/track`→`/land`）。
+  **前提手順（レビュー m-3）**: 先に `http://localhost:8347/set` へナビして **localhost の cookie を jar に入れる**
+  （gate 判定に渡る cookie は jar が to_url に算出したヘッダ＝cookie が無いと「cookie を運ぶ」条件が立たない）。
+  1. `http://127.0.0.1:8347/track` → **停止して同意ページが出る**（logcat に EgressBlocked・画面に 5 択）
+  2. **「このまま行く」をタップ**（B-1 が塞がっていなければここで落ちる）→ `/land?utm_source=ad&keep=1` に
+     **`Cookie: sid=abc123` 付き**で到達（サーバログで確認）
+  3. 「外して行く」をタップ → `/land?keep=1`・**Cookie ヘッダ無し**
+  4. 「常に許可」をタップ → 以後 gate が出ない／**`am force-stop` → 再起動後も出ない**（policy 永続）
+  5. 「やめる」をタップ → **画面が gate 前のページに戻る**（ナビしない・アドレスバーも元 URL）
+  6. 回帰: same-site ナビ・サブリソース（画像タップ取得）が gate に掛からない／⟳ が壊れていない
 
 ## 5. 想定リスク
 
-1. **top-level を停止するようになる＝ナビが詰まる経路が増える**。同意ページのリンク傍受にバグがあると
-   「進めない」状態になる。緩和＝実機で 5 択すべてを踏む（§4）。`cancel` は必ず現状維持で終わる。
-2. `about:egress/*` を Java が履歴に積む/アドレスバーに出す退行（§1.5 の分岐漏れ）。緩和＝実機確認。
-3. 同意ページの HTML が engine で描けない（リンクが hit しない等）。緩和＝host と**同一 HTML**ゆえ
-   host で描けている実績がある（`<ul><li><a>` のみ）。
+1. **top-level を停止する経路が増える**＝同意ページの傍受にバグがあると「進めない」。緩和＝5 択すべてを
+   実機で踏む（§4）・`cancel` は必ず現状維持で終わる・`prev` 退避で戻れる。
+2. `about:` の Java 2 分岐の漏れ（§1.5）→ アドレスバー・戻る・⟳ の退行。緩和＝実機で 3 点確認。
+3. **engine を触る**（§1.0）。緩和＝適用箇所は `make_link` のみ・実 Web ページは経路を通らない・
+   engine テストで契約を固定・`cargo test --workspace` 全緑を確認。
+4. `prev` 退避のメモリ（Document＋Frame 1 枚）＝レガシー機で数 MB。緩和＝決定/離脱で即解放（`take`）。
 
 ## 6. honest scope（やらないこと）
 
-- `about:network`/`about:cookies`/`about:bookmarks` の Android 対応（§1.2 の ⚠️）。
+- `about:network`/`about:cookies`/`about:bookmarks` の **Android 対応**（§1.2 の ⚠️。ただし §1.0 の修理で
+  **host 側のそれらのリンクは押せるようになる**）。
 - Android の cookie/resource policy 操作 UI（別 closure）。
 - 同意ページの体裁（CSS・ボタン風の見た目）——host と同じ素の HTML。
-- `EgressPolicy::Prompt` へ戻す UI（policy の解除）。host にも無い（backlog）。
+- `EgressPolicy` を `Prompt` へ戻す UI（host にも無い・backlog）。
+- architecture/01 のリンク契約の昇格（検証後・[`roadmap/24`](../design/roadmap/24_internal_pages.md) の昇格予約）。
