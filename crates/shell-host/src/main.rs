@@ -398,7 +398,9 @@ impl EngineWorker {
     /// URL へ移動。成功は履歴に push・失敗はエラーページ（積まない）。
     /// `about:egress/*` は同意決定の傍受（リンククリック由来・roadmap/21 §5）。
     fn navigate(&mut self, url: &str, width: u32, scale: f32) -> Option<UserEvent> {
-        if let Some(decision) = url.strip_prefix("about:egress/") {
+        if let Some(suffix) = url.strip_prefix(pagemin::EGRESS_PREFIX) {
+            // 綴り→決定の解釈は pagemin が唯一の正（生成側と同じ 1 箇所・未知は Cancel）
+            let decision = pagemin::EgressDecision::parse_suffix(suffix);
             return self.handle_egress_decision(decision, width, scale);
         }
         // cookie ポリシー決定の傍受（`about:cookie/<policy>/<host>`・roadmap/21 §4）。
@@ -427,7 +429,7 @@ impl EngineWorker {
             }
             Err(LoadFail::Egress) => self.show_egress_consent(width, scale),
             Err(LoadFail::Message(msg)) => {
-                let html = error_page_html(url, &msg);
+                let html = pagemin::error_page_html(url, &msg, Some(pagemin::HINT_DESKTOP));
                 let doc = self.engine.parse_html(html.as_bytes(), url);
                 self.overlay = Some(doc);
                 self.make_rendered(width, scale, true)
@@ -463,8 +465,8 @@ impl EngineWorker {
 
     /// egress 同意 overlay を組んで表示（履歴に積まない・error_page と同型）。
     fn show_egress_consent(&mut self, width: u32, scale: f32) -> Option<UserEvent> {
-        let html = egress_consent_page(self.pending_egress.as_ref());
-        let doc = self.engine.parse_html(html.as_bytes(), "about:egress");
+        let html = pagemin::egress_consent_page(self.pending_egress.as_ref());
+        let doc = self.engine.parse_html(html.as_bytes(), pagemin::EGRESS_PAGE_URL);
         self.overlay = Some(doc);
         self.make_rendered(width, scale, true)
     }
@@ -474,7 +476,7 @@ impl EngineWorker {
     /// Strip と対称・cookie も正しく抑止＝設計 Major-1）。
     fn handle_egress_decision(
         &mut self,
-        decision: &str,
+        decision: pagemin::EgressDecision,
         width: u32,
         scale: f32,
     ) -> Option<UserEvent> {
@@ -488,15 +490,19 @@ impl EngineWorker {
         };
         let to_host = spec.url.host.clone();
         match decision {
-            "allow" => self.net.set_egress_once(hal_host::OnceDecision::Allow),
-            "strip" => self.net.set_egress_once(hal_host::OnceDecision::Strip),
-            "allow-always" => self
+            pagemin::EgressDecision::Allow => {
+                self.net.set_egress_once(hal_host::OnceDecision::Allow)
+            }
+            pagemin::EgressDecision::Strip => {
+                self.net.set_egress_once(hal_host::OnceDecision::Strip)
+            }
+            pagemin::EgressDecision::AllowAlways => self
                 .net
                 .set_egress_policy(&to_host, hal_host::EgressPolicy::AlwaysAllow),
-            "strip-always" => self
+            pagemin::EgressDecision::StripAlways => self
                 .net
                 .set_egress_policy(&to_host, hal_host::EgressPolicy::AlwaysStrip),
-            _ => {
+            pagemin::EgressDecision::Cancel => {
                 // cancel（未知も安全側で cancel 扱い）: overlay を畳んで現ページへ
                 self.overlay = None;
                 return if self.history.is_empty() {
@@ -601,7 +607,7 @@ impl EngineWorker {
             }
             Err(LoadFail::Egress) => self.show_egress_consent(width, scale),
             Err(LoadFail::Message(msg)) => {
-                let html = error_page_html(&url, &msg);
+                let html = pagemin::error_page_html(&url, &msg, Some(pagemin::HINT_DESKTOP));
                 let doc = self.engine.parse_html(html.as_bytes(), &url);
                 self.overlay = Some(doc);
                 self.make_rendered(width, scale, false)
@@ -934,7 +940,7 @@ fn network_page(log: &[hal_host::RequestRecord]) -> String {
                     hal_host::Source::Intrinsic => intrinsic += 1,
                     _ => body.push_str(&format!(
                         "<li>{}: {}: {}</li>",
-                        source_label(h.source),
+                        pagemin::source_label(h.source),
                         engine::escape_html(&h.name),
                         engine::escape_html(&h.value)
                     )),
@@ -1079,83 +1085,6 @@ fn cookie_policy_label(p: hal_host::CookiePolicy) -> &'static str {
     }
 }
 
-/// egress 同意ページ（roadmap/21 §5・roadmap/23 §5）。gate で停止した送出リクエストの
-/// 「親注入の前提条件」（遷移先・運ばれる Cookie／tracking param）を由来タグ付きで見せ、
-/// go／外して行く／常に許可／常に strip／やめる を選ばせる。決定リンクは `about:egress/*`
-/// で shell が傍受する（handle_egress_decision）。
-fn egress_consent_page(spec: Option<&hal_host::RequestSpec>) -> String {
-    let mut body = String::from("<h1>外部サイトへの送信を確認</h1>");
-    let Some(spec) = spec else {
-        body.push_str("<p>確認対象がありません。</p>");
-        return format!(
-            "<html><head><title>egress 確認</title></head><body>{body}</body></html>"
-        );
-    };
-    body.push_str(
-        "<p>このページは別のサイトへ移動しようとしています。運ばれるデータを確認してください。</p>",
-    );
-    // 遷移先（scheme://host[:port]/path）
-    let mut dest = format!("{}://{}", spec.url.scheme, spec.url.host);
-    if let Some(p) = spec.url.port {
-        dest.push_str(&format!(":{p}"));
-    }
-    dest.push_str(&spec.url.path);
-    body.push_str(&format!("<p>遷移先: {}</p>", engine::escape_html(&dest)));
-    // 送出ヘッダ（Cookie 等・Intrinsic は畳む）と tracking param を強調
-    body.push_str("<ul>");
-    let mut intrinsic = 0usize;
-    for h in &spec.headers {
-        match h.source {
-            hal_host::Source::Intrinsic => intrinsic += 1,
-            _ => body.push_str(&format!(
-                "<li>{}: {}: {}</li>",
-                source_label(h.source),
-                engine::escape_html(&h.name),
-                engine::escape_html(&h.value)
-            )),
-        }
-    }
-    if intrinsic > 0 {
-        body.push_str(&format!("<li>クライアント既定ヘッダ {intrinsic} 種</li>"));
-    }
-    for p in spec.query.params() {
-        let v = p.value.as_deref().unwrap_or("");
-        body.push_str(&format!(
-            "<li>param: {}={}</li>",
-            engine::escape_html(&p.key),
-            engine::escape_html(v)
-        ));
-    }
-    body.push_str(&format!(
-        "<li>curl: {}</li>",
-        engine::escape_html(&hal_host::to_curl(spec))
-    ));
-    body.push_str("</ul>");
-    // 決定リンク（shell が傍受）
-    body.push_str(
-        "<ul>\
-         <li><a href=\"about:egress/allow\">このまま行く（今回だけ）</a></li>\
-         <li><a href=\"about:egress/strip\">トラッキング param と cross-site cookie を外して行く（今回だけ）</a></li>\
-         <li><a href=\"about:egress/allow-always\">この宛先を常に許可</a></li>\
-         <li><a href=\"about:egress/strip-always\">この宛先は常に外して行く</a></li>\
-         <li><a href=\"about:egress/cancel\">やめる</a></li>\
-         </ul>",
-    );
-    format!("<html><head><title>egress 確認</title></head><body>{body}</body></html>")
-}
-
-/// 由来タグの表示名（roadmap/23 §2 の Source）。
-fn source_label(s: hal_host::Source) -> &'static str {
-    match s {
-        hal_host::Source::Intrinsic => "既定",
-        hal_host::Source::Cookie => "Cookie",
-        hal_host::Source::QueryParam => "param",
-        hal_host::Source::Conditional => "条件付き",
-        hal_host::Source::Referer => "Referer",
-        hal_host::Source::UserEdited => "編集",
-    }
-}
-
 /// UNIX ms → "YYYY-MM-DD hh:mm"（UTC）
 fn fmt_ts(ms: u64) -> String {
     let secs = ms / 1000;
@@ -1178,15 +1107,6 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-fn error_page_html(url: &str, msg: &str) -> String {
-    format!(
-        "<html><head><title>読み込みエラー</title></head><body>\
-         <h1>読み込みエラー</h1><p>{}</p><p>URL: {}</p>\
-         <p>Cmd+R で再試行・Cmd+[ で戻る</p></body></html>",
-        engine::escape_html(msg),
-        engine::escape_html(url)
-    )
-}
 
 fn toolbar_html(address: &str, loading_hint: &str) -> String {
     format!(
@@ -2012,7 +1932,7 @@ mod tests {
         // overlay に載せる（about:bookmarks は reload で internal ページとして成功
         // load でき、ネット不要）。navigate() Err パスと同じ形。
         let err = w.engine.parse_html(
-            error_page_html("about:bookmarks", "通信エラー").as_bytes(),
+            pagemin::error_page_html("about:bookmarks", "通信エラー", Some(pagemin::HINT_DESKTOP)).as_bytes(),
             "about:bookmarks",
         );
         w.overlay = Some(err);
@@ -2131,7 +2051,7 @@ mod tests {
         let u =
             urlmin::Url::parse("https://tracker.example/collect?utm_source=ad&id=9").unwrap();
         let spec = hal_host::build_spec(&u, 443, 443, Some("sid=abc"), &[]);
-        let page = egress_consent_page(Some(&spec));
+        let page = pagemin::egress_consent_page(Some(&spec));
         assert!(page.contains("tracker.example"), "遷移先を表示");
         assert!(page.contains("sid=abc"), "運ばれる Cookie を表示");
         assert!(page.contains("utm_source"), "tracking param を表示");
@@ -2145,7 +2065,7 @@ mod tests {
 
     #[test]
     fn egress_consent_page_empty_is_safe() {
-        assert!(egress_consent_page(None).contains("確認対象がありません"));
+        assert!(pagemin::egress_consent_page(None).contains("確認対象がありません"));
     }
 
     #[test]
@@ -2153,7 +2073,7 @@ mod tests {
         // stale リンク・二重クリック（pending 無し）は home へ安全に落とす（クラッシュしない）
         let _p = TestProfile::new("lb_shell_egress_stale");
         let mut w = EngineWorker::new().expect("worker");
-        let ev = w.handle_egress_decision("allow", 800, 1.0);
+        let ev = w.handle_egress_decision(pagemin::EgressDecision::Allow, 800, 1.0);
         assert!(ev.is_some(), "home を描画");
         assert_eq!(w.display_doc().unwrap().final_url, "about:home");
     }
@@ -2169,9 +2089,9 @@ mod tests {
         w.pending_egress_top = Some(String::from("https://a.com/"));
         w.overlay = Some(
             w.engine
-                .parse_html(egress_consent_page(w.pending_egress.as_ref()).as_bytes(), "about:egress"),
+                .parse_html(pagemin::egress_consent_page(w.pending_egress.as_ref()).as_bytes(), pagemin::EGRESS_PAGE_URL),
         );
-        let ev = w.handle_egress_decision("cancel", 800, 1.0).expect("rendered");
+        let ev = w.handle_egress_decision(pagemin::EgressDecision::Cancel, 800, 1.0).expect("rendered");
         match ev {
             UserEvent::Rendered { page_url, .. } => assert_eq!(page_url, "about:home"),
             _ => panic!("expected Rendered"),

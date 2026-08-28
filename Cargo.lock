@@ -1521,6 +1521,7 @@ dependencies = [
  "engine",
  "hal",
  "hal-host",
+ "pagemin",
  "png",
  "serde",
  "serde_json",

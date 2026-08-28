@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 engine = { path = "../engine" }
+# 内部ページ（エラー/egress 同意）の HTML と決定リンクの解釈＝Android shell と共有（roadmap/24）
+pagemin = { path = "../pagemin" }
 hal = { version = "0.1.0", path = "../hal" }
 hal-host = { path = "../hal-host" }
 urlmin = { path = "../urlmin" }
