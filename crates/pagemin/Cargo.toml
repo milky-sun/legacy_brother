@@ -1,0 +1,18 @@
+[package]
+name = "pagemin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# shell が自前生成して描く「内部ページ」（エラーページ・egress 同意・診断）の HTML と
+# 決定リンクの解釈。設計: docs/design/roadmap/24_internal_pages.md。
+# no_std＋alloc。host（shell-host）と Android（hal-android）の**両 shell が同じページを描く**
+# ため、文言・選択肢・受け付ける綴りが drift しない。
+[dependencies]
+# escape_html（内部ページのエスケープ規則を 2 つにしないため複製せず依存する）
+engine = { path = "../engine" }
+# RequestSpec / Source / to_curl（同意ページが「何を運ぶか」を開示する材料）
+httpmin = { path = "../httpmin" }
+
+[dev-dependencies]
+urlmin = { path = "../urlmin" }

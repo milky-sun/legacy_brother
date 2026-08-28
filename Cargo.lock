@@ -1178,6 +1178,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pagemin"
+version = "0.1.0"
+dependencies = [
+ "engine",
+ "httpmin",
+ "urlmin",
+]
+
+[[package]]
 name = "paint"
 version = "0.1.0"
 dependencies = [
