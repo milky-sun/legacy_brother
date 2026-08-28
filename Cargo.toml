@@ -11,6 +11,7 @@ members = [
     "crates/urlmin",
     "crates/httpmin",
     "crates/fetchmin",
+    "crates/storemin",
     "crates/charsetmin",
     "crates/hal",
     "crates/hal-android",

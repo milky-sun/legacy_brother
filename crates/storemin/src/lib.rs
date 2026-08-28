@@ -1,0 +1,330 @@
+//! storemin — key-value 永続化の共有機構（キー字種契約・atomic 置換・temp GC）。
+//!
+//! 契約の正準は docs/design/roadmap/06_http_state.md §8、
+//! 判断の記録は docs/implement/34_android_http_state_plan.md §1.2。
+//!
+//! **なぜ crate として切るか**: `hal::Storage` の実装は OS ごとに 2 つ（hal-host=`std::fs`・
+//! hal-android=libc）あるが、**壊れ方は OS に依らない**——キー字種を誤れば temp が本体として
+//! 読まれ、temp 名書式が実装間で食い違えば起動時 GC が本体を消す/掃除しない、部分書きを
+//! 許せばプロセス中断でデータ損失（DEVELOPMENT §4.1-4 に正典化された既出バグ族）。
+//! ∴ **byte を触る面（[`RawFs`]）だけを OS 側に残し、正しさのロジックは本 crate 一箇所**に置く。
+//!
+//! `#![no_std]`＋alloc・**依存ゼロ**・時計もプロセス ID も持たない（temp タグは [`TempTag`] で
+//! 呼び手が注入する＝httpmin が時刻を Stream 側へ置いたのと同じ流儀）。
+//!
+//! ## 保証（crash consistency）
+//! [`KeyStore::put`] は **temp へ書き切ってから同一ディレクトリ内で rename** する。POSIX rename は
+//! atomic ゆえ、プロセス中断（kill/panic）でも本体は「旧完全 or 新完全」のいずれかになる。
+//! **電源断 durability（fsync）は目標外**（ページキャッシュ生存を前提とする＝DEVELOPMENT §4.1-4 の
+//! 「crash consistency と power-loss durability を分離」）。crash で残る temp 残骸は
+//! [`KeyStore::sweep_temp`]（起動時 GC）が掃除し、temp 名は**有効キーになり得ない**ため
+//! [`KeyStore::get`] からは決して読まれない。
+
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// temp ファイル名の中置マーカー。`.<key>.tmp.<pid>.<seq>` の `.tmp.` 部分。
+const TEMP_INFIX: &str = ".tmp.";
+
+/// キーとして許すのは `[A-Za-z0-9_-]` の非空列（パストラバーサル防止）。
+///
+/// `.` `/` を含まないことが重要な不変条件——temp 名（`.` 始まり）と交差せず、
+/// ディレクトリ区切りを含まないため adapter は「dir と結合するだけ」で安全になる。
+pub fn is_valid_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// atomic put の中間ファイル名を作る（`.<key>.tmp.<pid>.<seq>`）。
+///
+/// pid＋seq でプロセス間・プロセス内の temp 衝突を排除する（並行 writer の temp 相互破壊回避）。
+/// 先頭 `.` により [`is_valid_key`] が false＝本体キーとして読まれない。
+pub fn temp_name(key: &str, tag: TempTag) -> String {
+    format!(".{key}{TEMP_INFIX}{}.{}", tag.pid, tag.seq)
+}
+
+/// 起動時 GC の対象述語＝「`.` 始まり かつ `.tmp.` を含む」名前。
+///
+/// [`temp_name`] と**対で**ここに置く（書式と述語が別 crate に散ると GC が本体を消す/掃除しない）。
+/// `.tmp.` を含まない無関係な dotfile は巻き込まない。
+pub fn is_temp_name(name: &str) -> bool {
+    name.starts_with('.') && name.contains(TEMP_INFIX)
+}
+
+/// atomic put の中間ファイル名に使う一意タグ（呼び手が OS から取って渡す）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TempTag {
+    /// プロセス ID（別プロセスの temp と衝突しないため）。
+    pub pid: u32,
+    /// プロセス内の連番（同一プロセスの並行/連続 put が相互破壊しないため）。
+    pub seq: u32,
+}
+
+/// put/remove の失敗。呼び手（`hal::Storage` 実装）が OS の作法で報告する
+/// （stderr / logcat）。`source` は [`RawFs::Error`] をそのまま運ぶ（情報を落とさない）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreError<E> {
+    /// キー字種違反（本体も temp も作らない＝検証先行）。
+    InvalidKey,
+    /// temp への書き込みに失敗（本体は無改変。temp は後始末済み）。
+    TempWrite { name: String, source: E },
+    /// temp→本体の rename に失敗（本体は無改変。temp は後始末済み）。
+    Rename { name: String, source: E },
+    /// 本体の削除に失敗（不在は成功扱いゆえここには来ない）。
+    Remove { name: String, source: E },
+}
+
+/// key-value ストアが借りる OS 面——**ファイル名と byte 列だけ**。
+///
+/// ディレクトリは実装が所有する（本 crate は名前しか知らない＝パス組み立ては OS 実装の責務）。
+/// 渡される `name` は [`is_valid_key`] を満たすキー、または [`temp_name`] の生成物のみで、
+/// **`/` も `..` も含まない**（実装は防御的に弾いてよい）。
+pub trait RawFs {
+    /// OS のエラー型（`std::io::Error` / errno 等）。報告のため `Debug` を要求する。
+    type Error: core::fmt::Debug;
+
+    /// 読む。不在は `Ok(None)`。
+    fn read(&self, name: &str) -> Result<Option<Vec<u8>>, Self::Error>;
+    /// 新規作成 or 切り詰めて書く（内容を全部書き切る）。
+    fn write_new(&mut self, name: &str, bytes: &[u8]) -> Result<(), Self::Error>;
+    /// 同一ディレクトリ内で置換 rename（atomic であること）。
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), Self::Error>;
+    /// 削除。**不在は `Ok(())`**（冪等）。
+    fn unlink(&mut self, name: &str) -> Result<(), Self::Error>;
+    /// ディレクトリ内の名前一覧（GC 用・順序は不定）。
+    fn list(&self) -> Result<Vec<String>, Self::Error>;
+}
+
+/// キー検証＋atomic 置換＋temp GC を持つ key-value ストア本体。
+pub struct KeyStore<F: RawFs> {
+    fs: F,
+}
+
+impl<F: RawFs> KeyStore<F> {
+    pub fn new(fs: F) -> Self {
+        KeyStore { fs }
+    }
+
+    /// 下位 OS 面への参照（報告用のパス整形などに使う）。
+    pub fn fs(&self) -> &F {
+        &self.fs
+    }
+
+    /// 読む。**不正キー・不在・読み取りエラーはすべて `None`**
+    /// （壊れた 1 キーで起動不能にしない＝寛容回復）。
+    pub fn get(&self, key: &str) -> Option<Vec<u8>> {
+        if !is_valid_key(key) {
+            return None;
+        }
+        self.fs.read(key).ok().flatten()
+    }
+
+    /// atomic に書く: **キー検証 → temp write → rename → 失敗時 temp 後始末**。
+    ///
+    /// 不正キーは本体も temp も作らずに `InvalidKey`。中断されても本体は
+    /// 「旧完全 or 新完全」（§保証）。
+    pub fn put(
+        &mut self,
+        key: &str,
+        value: &[u8],
+        tag: TempTag,
+    ) -> Result<(), StoreError<F::Error>> {
+        if !is_valid_key(key) {
+            return Err(StoreError::InvalidKey);
+        }
+        let tmp = temp_name(key, tag);
+        if let Err(e) = self.fs.write_new(&tmp, value) {
+            let _ = self.fs.unlink(&tmp);
+            return Err(StoreError::TempWrite { name: tmp, source: e });
+        }
+        if let Err(e) = self.fs.rename(&tmp, key) {
+            let _ = self.fs.unlink(&tmp);
+            return Err(StoreError::Rename { name: tmp, source: e });
+        }
+        Ok(())
+    }
+
+    /// 消す。**不正キーは何もしない**（`Ok`）・不在も `Ok`（[`RawFs::unlink`] の契約）。
+    pub fn remove(&mut self, key: &str) -> Result<(), StoreError<F::Error>> {
+        if !is_valid_key(key) {
+            return Ok(());
+        }
+        self.fs.unlink(key).map_err(|e| StoreError::Remove {
+            name: String::from(key),
+            source: e,
+        })
+    }
+
+    /// 起動時 GC: 前回クラッシュで残った temp 残骸だけを掃除する（best-effort・
+    /// 列挙/削除の失敗は無視）。本体キーや `.tmp.` を含まない dotfile は巻き込まない。
+    /// 戻り＝消した個数（テスト・ログ用）。
+    pub fn sweep_temp(&mut self) -> usize {
+        let Ok(names) = self.fs.list() else {
+            return 0;
+        };
+        let mut n = 0;
+        for name in names {
+            if is_temp_name(&name) && self.fs.unlink(&name).is_ok() {
+                n += 1;
+            }
+        }
+        n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::collections::BTreeMap;
+    use alloc::string::ToString;
+
+    /// メモリ上の RawFs。`fail_write`/`fail_rename` で失敗注入する。
+    #[derive(Default)]
+    struct MemFs {
+        files: BTreeMap<String, Vec<u8>>,
+        fail_write: bool,
+        fail_rename: bool,
+    }
+
+    impl RawFs for MemFs {
+        type Error = &'static str;
+
+        fn read(&self, name: &str) -> Result<Option<Vec<u8>>, Self::Error> {
+            Ok(self.files.get(name).cloned())
+        }
+        fn write_new(&mut self, name: &str, bytes: &[u8]) -> Result<(), Self::Error> {
+            if self.fail_write {
+                return Err("write");
+            }
+            self.files.insert(name.to_string(), bytes.to_vec());
+            Ok(())
+        }
+        fn rename(&mut self, from: &str, to: &str) -> Result<(), Self::Error> {
+            if self.fail_rename {
+                return Err("rename");
+            }
+            let Some(v) = self.files.remove(from) else {
+                return Err("missing");
+            };
+            self.files.insert(to.to_string(), v);
+            Ok(())
+        }
+        fn unlink(&mut self, name: &str) -> Result<(), Self::Error> {
+            self.files.remove(name);
+            Ok(())
+        }
+        fn list(&self) -> Result<Vec<String>, Self::Error> {
+            Ok(self.files.keys().cloned().collect())
+        }
+    }
+
+    fn tag(seq: u32) -> TempTag {
+        TempTag { pid: 4242, seq }
+    }
+
+    #[test]
+    fn roundtrip_and_overwrite() {
+        let mut s = KeyStore::new(MemFs::default());
+        s.put("bookmarks", b"[1]", tag(0)).unwrap();
+        assert_eq!(s.get("bookmarks").as_deref(), Some(&b"[1]"[..]));
+        s.put("bookmarks", b"[1,2]", tag(1)).unwrap();
+        assert_eq!(s.get("bookmarks").as_deref(), Some(&b"[1,2]"[..]));
+        assert_eq!(s.get("nothing"), None);
+    }
+
+    #[test]
+    fn put_leaves_no_temp_on_success() {
+        let mut s = KeyStore::new(MemFs::default());
+        s.put("cookies", b"v1", tag(0)).unwrap();
+        let names = s.fs().list().unwrap();
+        assert_eq!(names, ["cookies"]);
+    }
+
+    #[test]
+    fn invalid_key_creates_nothing() {
+        let mut s = KeyStore::new(MemFs::default());
+        for bad in ["../evil", "a/b", "", "with.dot", "空白 あり"] {
+            assert!(matches!(
+                s.put(bad, b"x", tag(0)),
+                Err(StoreError::InvalidKey)
+            ));
+            assert_eq!(s.get(bad), None);
+        }
+        assert!(s.fs().list().unwrap().is_empty(), "本体も temp も作らない");
+    }
+
+    #[test]
+    fn write_failure_keeps_body_and_cleans_temp() {
+        let mut s = KeyStore::new(MemFs::default());
+        s.put("cookies", b"old", tag(0)).unwrap();
+        s.fs.fail_write = true;
+        let e = s.put("cookies", b"new", tag(1)).unwrap_err();
+        assert!(matches!(e, StoreError::TempWrite { .. }));
+        assert_eq!(s.get("cookies").as_deref(), Some(&b"old"[..]), "本体は無改変");
+        assert_eq!(s.fs().list().unwrap(), ["cookies"], "temp 残骸なし");
+    }
+
+    #[test]
+    fn rename_failure_keeps_body_and_cleans_temp() {
+        let mut s = KeyStore::new(MemFs::default());
+        s.put("cookies", b"old", tag(0)).unwrap();
+        s.fs.fail_rename = true;
+        let e = s.put("cookies", b"new", tag(1)).unwrap_err();
+        assert!(matches!(e, StoreError::Rename { .. }));
+        assert_eq!(s.get("cookies").as_deref(), Some(&b"old"[..]), "本体は無改変");
+        assert_eq!(s.fs().list().unwrap(), ["cookies"], "temp 残骸なし");
+    }
+
+    #[test]
+    fn remove_deletes_and_tolerates_missing_and_invalid() {
+        let mut s = KeyStore::new(MemFs::default());
+        s.put("cache_x", b"data", tag(0)).unwrap();
+        s.remove("cache_x").unwrap();
+        assert_eq!(s.get("cache_x"), None);
+        s.remove("cache_x").unwrap(); // 不在は成功
+        s.remove("../evil").unwrap(); // 不正キーは何もしない
+    }
+
+    #[test]
+    fn sweep_removes_only_temp() {
+        let mut s = KeyStore::new(MemFs::default());
+        s.put("bookmarks", b"[1]", tag(0)).unwrap();
+        // クラッシュ残骸と、`.tmp.` を含まない無関係 dotfile を植える
+        s.fs.files.insert(temp_name("bookmarks", tag(9)), b"partial".to_vec());
+        s.fs.files.insert(temp_name("history", tag(3)), b"partial2".to_vec());
+        s.fs.files.insert(".keep".to_string(), b"x".to_vec());
+        assert_eq!(s.sweep_temp(), 2);
+        assert_eq!(s.fs().list().unwrap(), [".keep", "bookmarks"]);
+    }
+
+    /// temp 名は決して有効キーでない（get から読めない不変条件）＝書式と字種契約の交差不可。
+    #[test]
+    fn temp_names_are_never_valid_keys() {
+        for key in ["cookies", "cache_index", "a", "Z-9_"] {
+            let t = temp_name(key, tag(7));
+            assert!(is_temp_name(&t), "{t}");
+            assert!(!is_valid_key(&t), "{t} は本体キーになり得ない");
+        }
+        // 逆向き: 有効キーは GC 対象にならない
+        for key in ["cookies", "cache_index", "a", "Z-9_"] {
+            assert!(!is_temp_name(key), "{key}");
+        }
+    }
+
+    /// pid/seq が違えば temp 名は衝突しない（並行 writer の相互破壊回避）
+    #[test]
+    fn temp_names_are_unique_per_tag() {
+        let a = temp_name("cookies", TempTag { pid: 1, seq: 0 });
+        let b = temp_name("cookies", TempTag { pid: 1, seq: 1 });
+        let c = temp_name("cookies", TempTag { pid: 2, seq: 0 });
+        assert_ne!(a, b);
+        assert_ne!(a, c);
+    }
+}

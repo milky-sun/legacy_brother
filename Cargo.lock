@@ -587,6 +587,7 @@ dependencies = [
  "hal",
  "httpmin",
  "rustls",
+ "storemin",
  "webpki-roots 0.26.11",
 ]
 
@@ -1622,6 +1623,10 @@ dependencies = [
  "windows-sys 0.61.2",
  "x11rb",
 ]
+
+[[package]]
+name = "storemin"
+version = "0.1.0"
 
 [[package]]
 name = "strict-num"

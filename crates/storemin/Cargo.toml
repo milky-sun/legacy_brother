@@ -1,0 +1,12 @@
+[package]
+name = "storemin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# key-value 永続化の共有機構（キー字種契約・atomic 置換・temp GC）。
+# 設計: docs/design/roadmap/06_http_state.md §8・docs/implement/34_android_http_state_plan.md §1.2。
+# no_std＋alloc・**依存ゼロ**。OS 面は RawFs trait 注入（httpmin/fetchmin と同じ流儀）。
+# hal::Storage 実装（hal-host=std::fs / hal-android=libc）が共有し、
+# DEVELOPMENT §4.1-4「非 atomic な永続化書き込み」対策を一箇所に閉じる。
+[dependencies]

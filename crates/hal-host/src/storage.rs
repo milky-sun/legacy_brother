@@ -1,19 +1,98 @@
 //! Storage 実装 — プロファイルディレクトリのファイル保存。
 //!
-//! キーは `[A-Za-z0-9_-]` のみ許可（パストラバーサル防止）。
+//! キー字種契約（`[A-Za-z0-9_-]`・パストラバーサル防止）・atomic 置換（temp+rename）・
+//! 起動時 temp GC は **storemin**（no_std 共有機構）が持つ。本 module は
+//! 「ディレクトリの所有」と「`std::fs` による byte I/O」＋「stderr 報告」だけを担う
+//! （hal-android の libc 実装と同じ分界——implement/34 §1.2）。
 //! JSON 化は shell の責務（architecture/02 §trait 契約）。
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use hal::Storage;
+use storemin::{KeyStore, RawFs, StoreError, TempTag};
 
 /// temp ファイル名の連番（プロセス内一意化。`pid` と併せ temp 衝突を排除する。
 /// correctness には非依存で並行 writer の temp 相互破壊を避ける安全策——roadmap/16）
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static TEMP_SEQ: AtomicU32 = AtomicU32::new(0);
+
+/// storemin の OS 面（`std::fs`）。ディレクトリを所有し、名前を path へ結合する。
+struct HostFs {
+    dir: PathBuf,
+}
+
+impl HostFs {
+    /// 名前→path。storemin が渡すのは有効キーか temp 名のみ（`/` も `..` も含まない）だが、
+    /// 万一の混入でディレクトリを飛び出さないよう防御的に弾く。
+    fn path_for(&self, name: &str) -> Option<PathBuf> {
+        if name.is_empty() || name.contains('/') || name.contains("..") {
+            return None;
+        }
+        Some(self.dir.join(name))
+    }
+
+    /// 報告用のパス文字列（不正名は名前そのものを見せる）。
+    fn display(&self, name: &str) -> String {
+        match self.path_for(name) {
+            Some(p) => p.display().to_string(),
+            None => String::from(name),
+        }
+    }
+
+    fn invalid(name: &str) -> std::io::Error {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("unsafe storage name {name:?}"),
+        )
+    }
+}
+
+impl RawFs for HostFs {
+    type Error = std::io::Error;
+
+    fn read(&self, name: &str) -> Result<Option<Vec<u8>>, Self::Error> {
+        let Some(path) = self.path_for(name) else {
+            return Ok(None);
+        };
+        match std::fs::read(path) {
+            Ok(v) => Ok(Some(v)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn write_new(&mut self, name: &str, bytes: &[u8]) -> Result<(), Self::Error> {
+        let path = self.path_for(name).ok_or_else(|| HostFs::invalid(name))?;
+        std::fs::write(path, bytes)
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), Self::Error> {
+        let src = self.path_for(from).ok_or_else(|| HostFs::invalid(from))?;
+        let dst = self.path_for(to).ok_or_else(|| HostFs::invalid(to))?;
+        // std::fs::rename は Windows でも既存を置換する（MOVEFILE_REPLACE_EXISTING）
+        std::fs::rename(src, dst)
+    }
+
+    fn unlink(&mut self, name: &str) -> Result<(), Self::Error> {
+        let path = self.path_for(name).ok_or_else(|| HostFs::invalid(name))?;
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn list(&self) -> Result<Vec<String>, Self::Error> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(&self.dir)?.flatten() {
+            out.push(entry.file_name().to_string_lossy().into_owned());
+        }
+        Ok(out)
+    }
+}
 
 pub struct HostStorage {
-    dir: PathBuf,
+    store: KeyStore<HostFs>,
 }
 
 impl HostStorage {
@@ -31,87 +110,64 @@ impl HostStorage {
                 PathBuf::from(home).join(".legacy_brother")
             }
         };
-        std::fs::create_dir_all(&dir)?;
-        let s = HostStorage { dir };
-        s.sweep_temp();
-        Ok(s)
+        HostStorage::with_dir(dir)
     }
 
     pub fn with_dir(dir: PathBuf) -> std::io::Result<Self> {
         std::fs::create_dir_all(&dir)?;
-        let s = HostStorage { dir };
-        s.sweep_temp();
+        let mut s = HostStorage {
+            store: KeyStore::new(HostFs { dir }),
+        };
+        // 起動時 GC（roadmap/18）: 前回クラッシュで残った atomic put の temp 残骸を一掃する
+        // （述語は storemin::is_temp_name＝本体キーや `.tmp.` 無し dotfile は巻き込まない）。
+        s.store.sweep_temp();
         Ok(s)
     }
 
-    /// 起動時 GC（roadmap/18）: 前回クラッシュで残った atomic put の temp 残骸
-    /// （`.<key>.tmp.<pid>.<seq>`）を一掃する。対象は「`.` 始まり かつ `.tmp.` を
-    /// 含む」名前のみ＝本体キー（`[A-Za-z0-9_-]`・`.` 無し）や無関係な dotfile は
-    /// 巻き込まない。best-effort（read_dir/remove の失敗は無視・初期化は継続）。
-    fn sweep_temp(&self) {
-        let Ok(rd) = std::fs::read_dir(&self.dir) else {
-            return;
-        };
-        for entry in rd.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with('.') && name.contains(".tmp.") {
-                let _ = std::fs::remove_file(entry.path());
-            }
+    /// atomic put の temp タグ（pid＋プロセス内連番）。
+    fn temp_tag() -> TempTag {
+        TempTag {
+            pid: std::process::id(),
+            seq: TEMP_SEQ.fetch_add(1, Ordering::Relaxed),
         }
     }
 
-    fn path_for(&self, key: &str) -> Option<PathBuf> {
-        let valid = !key.is_empty()
-            && key
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-        if !valid {
-            return None;
-        }
-        Some(self.dir.join(key))
+    fn body_path(&self, key: &str) -> String {
+        self.store.fs().display(key)
     }
 }
 
 impl Storage for HostStorage {
     fn get(&self, key: &str) -> Option<Vec<u8>> {
-        let path = self.path_for(key)?;
-        std::fs::read(path).ok()
+        self.store.get(key)
     }
 
     fn put(&mut self, key: &str, value: &[u8]) {
-        // キー検証を先行（不正キーは temp も本体も作らない——挙動不変）
-        let Some(path) = self.path_for(key) else {
-            eprintln!("storage put rejected: invalid key {key:?}");
-            return;
-        };
-        // atomic 置換: temp へ書き切ってから同一 dir 内で rename する。
-        // プロセス中断（kill/panic/worker detach）で本体が部分書きに
-        // ならないことを保証する（roadmap/16）。temp 名は許可キー集合
-        // （[A-Za-z0-9_-]）外の '.' を含むため get からは読まれない。
-        // 書き込み/rename 失敗は黙殺せず stderr へ（shell はブラウザ継続）。
-        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = self
-            .dir
-            .join(format!(".{key}.tmp.{}.{seq}", std::process::id()));
-        if let Err(e) = std::fs::write(&tmp, value) {
-            eprintln!("storage put failed (tmp write): {}: {e}", tmp.display());
-            let _ = std::fs::remove_file(&tmp);
-            return;
-        }
-        if let Err(e) = std::fs::rename(&tmp, &path) {
-            eprintln!("storage put failed (rename): {}: {e}", path.display());
-            let _ = std::fs::remove_file(&tmp);
+        // 失敗は黙殺せず stderr へ（shell はブラウザ継続）。atomic 置換の詳細は storemin。
+        match self.store.put(key, value, HostStorage::temp_tag()) {
+            Ok(()) => {}
+            Err(StoreError::InvalidKey) => {
+                eprintln!("storage put rejected: invalid key {key:?}");
+            }
+            Err(StoreError::TempWrite { name, source }) => {
+                let p = self.body_path(&name);
+                eprintln!("storage put failed (tmp write): {p}: {source}");
+            }
+            Err(StoreError::Rename { source, .. }) => {
+                let p = self.body_path(key);
+                eprintln!("storage put failed (rename): {p}: {source}");
+            }
+            Err(StoreError::Remove { name, source }) => {
+                // put 経路では発生しない（防御的）
+                eprintln!("storage put failed (unlink): {name}: {source}");
+            }
         }
     }
 
     fn remove(&mut self, key: &str) {
-        if let Some(path) = self.path_for(key) {
-            match std::fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => eprintln!("storage remove failed: {}: {e}", path.display()),
-            }
+        if let Err(StoreError::Remove { source, .. }) = self.store.remove(key) {
+            let p = self.body_path(key);
+            eprintln!("storage remove failed: {p}: {source}");
         }
     }
 }
