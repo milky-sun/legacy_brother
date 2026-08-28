@@ -647,6 +647,11 @@ fn resolve_href(base: &Option<Url>, href: &str) -> Option<String> {
 /// リンク領域の分類（architecture/01）: `#foo`（pure fragment）は同一ページアンカー＝目標 Y を
 /// `anchor_y` に載せる（アンカー未登録/ bare `#` は None＝スキップ）。それ以外は従来どおり
 /// `resolve_href`（fragment は urlmin が落とす）で絶対化し `anchor_y=None` の navigate リンク。
+///
+/// **内部生成ページの `about:` リンク**（基底がパース不能なページ）は `resolve_href` では絶対化
+/// できないため verbatim に通す（roadmap/24）。`urlmin::Url::parse` は `://` を要求するので
+/// `about:egress` は基底としてパースできず、そのまま放置すると shell が自前生成した内部ページの
+/// 決定リンク（`about:egress/allow` 等）が**リンクごと消える**。
 fn make_link(
     rect: Rect,
     raw_href: &str,
@@ -658,8 +663,10 @@ fn make_link(
         let y = anchors.iter().find(|(n, _)| n == name).map(|(_, y)| *y)?;
         // href は未使用（shell は anchor_y を読み、Android は anchor_y.is_some() で除外）。
         // Android フィルタ判定と debug 可視性のため現ページ URL を素直に載せる。
-        // base が None（final_url がパース不能）なら丸ごと落とす（`?`）——同条件では navigate
-        // リンクも resolve_href で全滅するため対称・実運用の final_url は通常パース可能。
+        // base が None（final_url がパース不能＝内部生成ページ）なら丸ごと落とす（`?`）。
+        // ⚠️ navigate リンクは `about:` 前置なら通るようになったので**もう対称ではない**
+        // ——内部ページで `#anchor` を使う需要が出たら基底の生文字列を渡す形へ拡張する
+        // （roadmap/24 §5 backlog に残余として起票済）。
         let href = base
             .as_ref()
             .map(|b| alloc::string::ToString::to_string(b))?;
@@ -669,7 +676,16 @@ fn make_link(
             anchor_y: Some(y),
         });
     }
-    let abs = resolve_href(base, raw_href)?;
+    let abs = match resolve_href(base, raw_href) {
+        Some(a) => a,
+        // 内部生成ページ（基底パース不能）の `about:` リンクだけ verbatim に通す。
+        // **`about:` 前置に限定**するのは architecture/01 の「辿るのは http/https/file のみ」
+        // 契約を壊さないため（無条件に通すと空 href・`javascript:`・`mailto:` まで載る）。
+        None if base.is_none() && raw_href.trim().starts_with("about:") => {
+            alloc::string::String::from(raw_href.trim())
+        }
+        None => return None,
+    };
     Some(LinkArea {
         rect,
         href: abs,
@@ -1259,6 +1275,62 @@ mod tests {
         );
         assert!(doc.images.is_empty());
         assert!(doc.image_refs.is_empty());
+    }
+
+    /// 内部生成ページ（基底パース不能）の `about:` リンクは **verbatim** で `Frame.links` に残る。
+    /// shell が prefix で傍受して決定に変えるため（roadmap/24 §2）。これが無いと
+    /// `about:egress` の同意 5 択・`about:network` の再送リンク等が**リンクごと消える**。
+    #[test]
+    fn internal_page_about_links_survive_verbatim() {
+        let Some(bytes) = load_font_bytes() else {
+            eprintln!("skip: フォント無し");
+            return;
+        };
+        let mut e = Engine::new();
+        e.ensure_font(&BytesFont(bytes)).unwrap();
+        let html = br#"<body><ul>
+            <li><a href="about:egress/allow">go</a></li>
+            <li><a href="about:egress/cancel">no</a></li>
+            <li><a href="javascript:alert(1)">js</a></li>
+            <li><a href="">empty</a></li>
+            <li><a href="relative/page">rel</a></li>
+            </ul></body>"#;
+        let doc = e.parse_html(html, "about:egress");
+        let frame = e.render(&doc, 320, 1.0);
+        let hrefs: Vec<&str> = frame.links.iter().map(|l| l.href.as_str()).collect();
+        assert_eq!(
+            hrefs,
+            ["about:egress/allow", "about:egress/cancel"],
+            "about: リンクだけが verbatim で残る（javascript:・空・相対は落ちる）"
+        );
+    }
+
+    /// 実 Web ページ（基底パース可能）の相対リンクは従来どおり絶対化される（非退行）。
+    #[test]
+    fn real_page_links_still_absolutized() {
+        let Some(bytes) = load_font_bytes() else {
+            eprintln!("skip: フォント無し");
+            return;
+        };
+        let mut e = Engine::new();
+        e.ensure_font(&BytesFont(bytes)).unwrap();
+        let html = br#"<body><ul>
+            <li><a href="/abs">a</a></li>
+            <li><a href="rel">b</a></li>
+            <li><a href="about:egress/allow">c</a></li>
+            </ul></body>"#;
+        let doc = e.parse_html(html, "https://ex.jp/dir/page");
+        let frame = e.render(&doc, 320, 1.0);
+        let hrefs: Vec<&str> = frame.links.iter().map(|l| l.href.as_str()).collect();
+        assert_eq!(
+            hrefs,
+            [
+                "https://ex.jp/abs",
+                "https://ex.jp/dir/rel",
+                // 基底があるので about: も相対パスとして解決される（従来挙動＝非退行）
+                "https://ex.jp/dir/about:egress/allow"
+            ]
+        );
     }
 
     #[test]
