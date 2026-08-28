@@ -123,6 +123,11 @@ pub struct EgressGuard {
     pub once: Option<OnceDecision>,
     /// gate（Stop）した hop の送出記述子（take で回収）。
     pending: Option<RequestSpec>,
+    /// **silent strip した hop の数**（[`EgressGuard::take_stripped`] で回収してリセット）。
+    /// strip は「黙って剥がす」ゆえ、これが唯一の観測点になる——enforce が効いたかを
+    /// 呼び手（hal-android の logcat・将来の UI）が確認できないと、silently ineffective に
+    /// 退行しても誰も気付けない（roadmap/21 §5・implement/34 §1.5）。
+    stripped: u32,
     /// policy 変更の永続フラグ。
     dirty: bool,
 }
@@ -189,6 +194,12 @@ impl EgressGuard {
         self.pending.take()
     }
 
+    /// 直近の fetch で silent strip した hop 数を回収してリセットする（0 なら strip 無し）。
+    /// 呼び手は 1 fetch ごとに読む（読まなければ累積する＝取りこぼしを黙って捨てない）。
+    pub fn take_stripped(&mut self) -> u32 {
+        core::mem::replace(&mut self.stripped, 0)
+    }
+
     /// arm 時に stale pending の窓を閉じる（Minor-1・once は消さない）。
     pub fn clear_pending(&mut self) {
         self.pending = None;
@@ -222,13 +233,17 @@ impl EgressHook for EgressGuard {
             match self.once.take() {
                 Some(OnceDecision::Allow) => return EgressVerdict::Auto,
                 Some(OnceDecision::Strip) => {
+                    self.stripped = self.stripped.saturating_add(1);
                     return EgressVerdict::Strip {
                         rewritten_query: policy::strip_tracking(to.query.as_deref()),
                         drop_cookie: !policy::same_site(from, to),
-                    }
+                    };
                 }
                 None => {}
             }
+        }
+        if matches!(base, EgressVerdict::Strip { .. }) {
+            self.stripped = self.stripped.saturating_add(1);
         }
         base
     }

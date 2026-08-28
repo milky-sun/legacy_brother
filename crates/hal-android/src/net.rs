@@ -4,8 +4,12 @@
 //! → `httpmin::fetch` → `hal::Response`。redirect/gzip/framing/上限は httpmin 契約
 //! （roadmap/02 §httpmin・§エラー写像）。`FetchError`→`NetError` は機械写像。
 //!
-//! Cookie/キャッシュ（fetchmin）は Storage HAL スロット未実装のため増分2 範囲外
-//! （roadmap/06 の「hal-android 配線」残）。`file://` は非対応で httpmin が `UnsupportedScheme`。
+//! **HTTP 状態層（closure `android-http-state`・roadmap/06 §8）**: fetch は `fetchmin::fetch`
+//! を通り、Cookie jar・HTTP キャッシュ・egress guard を host（hal-host）と**同一ロジック**で
+//! 通す（永続先は [`crate::AndroidStorage`]）。egress は **常に非対話**（`interactive=false`）＝
+//! cross-site 追跡 redirect の cookie/tracking を silent strip する（同意 overlay は後続 closure
+//! ゆえ「停止して尋ねる」はしない——implement/34 §1.3）。`file://` は非対応で httpmin が
+//! `UnsupportedScheme`。
 //!
 //! net-probe-api19 の socket/tls_stream/TimeProvider 雛形（実機 E2E 済み）からの移植。
 //! 本実装での改良（コードレビュー注意 2 点・roadmap/02:59-61）:
@@ -21,7 +25,13 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ffi::c_void;
 
+use core::cell::{Cell, RefCell};
+
 use hal::{Net, NetError, Response};
+
+use crate::os_errno;
+use crate::storage::AndroidStorage;
+use fetchmin::{Disposition, EgressGuard, Jar, RequestRecord};
 use httpmin::{Connector, FetchError, FetchResponse, Stream, StreamError};
 
 use rustls::client::UnbufferedClientConnection;
@@ -37,23 +47,61 @@ const SOCK_TIMEOUT_SECS: i64 = 15;
 // hal::Net 実装
 // ============================================================================
 
-/// `hal::Net` 実装。TLS 設定（webpki-roots ＋ ring）を 1 度だけ構築して保持する。
+/// `hal::Net` 実装。TLS 設定（webpki-roots ＋ ring）を 1 度だけ構築して保持し、
+/// **HTTP 状態層（Cookie jar・キャッシュ・egress policy）を内包する**（roadmap/06 §2＝
+/// 状態はエンジン外・Net 実装の内側）。
+///
+/// `Net::fetch(&self)` の trait 面を保つため内部可変性（`RefCell`）を使う——native は
+/// **単一 engine thread** からのみ呼ぶ契約（roadmap/02 §スレッド契約）ゆえ並行アクセスは
+/// 構造的に無い（hal-host が単一イベントループで同じ流儀を採るのと対称）。
 pub struct AndroidNet {
     tls_config: Arc<ClientConfig>,
+    /// Cookie/キャッシュ/policy の永続先（`<filesDir>/state`）。
+    state: RefCell<AndroidStorage>,
+    /// Cookie jar（起動時に blob から復元）。
+    jar: RefCell<Jar>,
+    /// egress ポリシー hook（per-destination policy＋分類）。Android は常に非対話。
+    egress: RefCell<EgressGuard>,
+    /// リロード（fresh でもキャッシュ検証を強制）。寿命は 1 ナビゲーション＝
+    /// `Session::navigate_reload` が立てて必ず戻す（フラグが Java 側に漏れない形）。
+    force_revalidate: Cell<bool>,
 }
 
 impl AndroidNet {
-    /// TLS 設定を構築する（Session 生成時に 1 度・JNI create から呼ぶ想定＝増分3）。
-    pub fn new() -> Self {
+    /// TLS 設定を構築し、永続層から Cookie jar と egress policy を復元する
+    /// （Session 生成時に 1 度・JNI create から呼ぶ）。
+    pub fn new(store: AndroidStorage) -> Self {
+        let jar = fetchmin::load_jar(&store, now_unix());
+        let egress = EgressGuard::load(&store);
         AndroidNet {
             tls_config: build_tls_config(),
+            state: RefCell::new(store),
+            jar: RefCell::new(jar),
+            egress: RefCell::new(egress),
+            force_revalidate: Cell::new(false),
         }
+    }
+
+    /// リロード時の強制検証を切り替える（`SessionNet` 経由で `Session` が使う）。
+    /// 1 ナビゲーションの間だけ true にする（`crate::session::Session::navigate_reload`）。
+    pub fn set_force_revalidate(&self, on: bool) {
+        self.force_revalidate.set(on);
     }
 }
 
-impl Default for AndroidNet {
-    fn default() -> Self {
-        Self::new()
+/// `Session` が借りる Net の面＝`hal::Net`＋**リロードの強制検証スイッチ**。
+///
+/// `hal::Net` trait は無改変のまま（エンジンが見る面は変えない）、Android shell が要る
+/// 追加操作だけを hal-android 内部の trait で足す——host が `HostNet` の inherent メソッド
+/// （`set_force_revalidate`）で同じことをしているのと同じ分界（roadmap/06 §7）。
+/// 既定は no-op ゆえ、リロードを持たない Net（テストの mock）はそのまま実装できる。
+pub trait SessionNet: Net {
+    fn set_force_revalidate(&self, _on: bool) {}
+}
+
+impl SessionNet for AndroidNet {
+    fn set_force_revalidate(&self, on: bool) {
+        AndroidNet::set_force_revalidate(self, on);
     }
 }
 
@@ -64,7 +112,20 @@ impl Net for AndroidNet {
         let mut connector = AndroidConnector {
             tls_config: self.tls_config.clone(),
         };
-        let r = fetch_via(&mut connector, url);
+        // state / jar / egress は別 RefCell ゆえ同時 borrow_mut で衝突しない。
+        let mode = if self.force_revalidate.get() {
+            fetchmin::Mode::ForceRevalidate
+        } else {
+            fetchmin::Mode::Normal
+        };
+        let r = fetch_with_state(
+            &mut self.state.borrow_mut(),
+            &mut self.jar.borrow_mut(),
+            &mut self.egress.borrow_mut(),
+            &mut connector,
+            url,
+            mode,
+        );
         match &r {
             Ok(resp) => log::debug!(
                 "AndroidNet::fetch ok final_url={} body_len={}",
@@ -77,10 +138,97 @@ impl Net for AndroidNet {
     }
 }
 
-/// connector を注入して fetch する内部関数（ホストは mock connector で決定的にテストする）。
-fn fetch_via(connector: &mut dyn Connector, url: &str) -> Result<Response, NetError> {
-    let res = httpmin::fetch(connector, url).map_err(map_err)?;
-    Ok(to_hal_response(res))
+/// connector と状態層を注入して合成 fetch する内部関数
+/// （ホストは mock connector＋一時ディレクトリの**実** store で決定的にテストする）。
+///
+/// `interactive` は **この 1 箇所で常に false に固定**する（Android は同意 overlay を持たない
+/// ため `Stop` を発生させない＝ナビが詰まらない。true にする経路は存在しないので「bleed 防止」
+/// ではなく**唯一の choke point で不変条件を明示する**ことが目的——implement/34 §1.3）。
+/// cross-site 追跡 hop は silent strip され、その回数を `take_stripped` で回収して logcat へ出す
+/// （strip は黙って起きるので、これが enforce の唯一の観測点＝設計レビュー M-4）。
+fn fetch_with_state(
+    state: &mut AndroidStorage,
+    jar: &mut Jar,
+    egress: &mut EgressGuard,
+    connector: &mut dyn Connector,
+    url: &str,
+    mode: fetchmin::Mode,
+) -> Result<Response, NetError> {
+    let (res, records, stripped) = run_fetch(state, jar, egress, connector, url, mode);
+    // ログは保持せず logcat へ 1 行出して捨てる（Network タブ＝reader は後続 closure。
+    // writer-only skew を作らない——implement/34 §1.5）。
+    log_records(&records, stripped);
+    Ok(to_hal_response(res.map_err(map_err)?))
+}
+
+/// 合成 fetch の生の帰結（ログ用の記録と strip 回数を**返す**＝ホストテストが
+/// enforce の発火を assert できる。logcat しか観測点が無いと退行を検知できない）。
+#[allow(clippy::type_complexity)]
+fn run_fetch(
+    state: &mut AndroidStorage,
+    jar: &mut Jar,
+    egress: &mut EgressGuard,
+    connector: &mut dyn Connector,
+    url: &str,
+    mode: fetchmin::Mode,
+) -> (
+    Result<FetchResponse, FetchError>,
+    Vec<RequestRecord>,
+    u32,
+) {
+    egress.interactive = false;
+    let mut records: Vec<RequestRecord> = Vec::new();
+    let res = fetchmin::fetch(
+        state,
+        jar,
+        connector,
+        now_unix(),
+        url,
+        mode,
+        Some(&mut records),
+        Some(egress),
+    );
+    let stripped = egress.take_stripped();
+    (res, records, stripped)
+}
+
+/// fetch ログ（通常 1 件）を logcat へ出す。URL はクエリ以降を落とす。
+/// `stripped`＝この fetch で egress guard が cookie/tracking を剥がした hop 数
+/// （0 なら strip 無し）。redirect を辿った fetch のログ 1 行に併記する。
+fn log_records(records: &[RequestRecord], stripped: u32) {
+    for r in records {
+        log::info!(
+            "net {} -> {} disp={} redirected={} status={} len={} egress_strip={}",
+            redact_query(&r.url),
+            redact_query(&r.final_url),
+            disposition_str(r.disposition),
+            r.redirected,
+            r.status,
+            r.body_len,
+            stripped
+        );
+    }
+}
+
+/// `Disposition` の短い表示名（no_std で `{:?}` を使わず安定した文字列を出す）。
+fn disposition_str(d: Disposition) -> &'static str {
+    match d {
+        Disposition::Network => "network",
+        Disposition::CacheHit => "cache-hit",
+        Disposition::NotModified => "not-modified",
+        Disposition::EgressBlocked => "egress-blocked",
+    }
+}
+
+/// unix 秒（fetchmin へ注入する時刻・rustls の TimeProvider と同一の源）。
+fn now_unix() -> u64 {
+    // SAFETY: time(NULL) は現在の unix 時刻を返す（引数 NULL で戻り値のみ使用）。
+    let t = unsafe { libc::time(core::ptr::null_mut()) };
+    if t <= 0 {
+        0
+    } else {
+        t as u64
+    }
 }
 
 /// `FetchResponse` → `hal::Response`。Content-Type は**ヘッダ名の大小無視**で取り出し生値のまま渡す
@@ -109,8 +257,9 @@ fn map_err(e: FetchError) -> NetError {
         FetchError::Timeout => NetError::Timeout,
         FetchError::Io => NetError::Io,
         FetchError::UnsupportedScheme => NetError::UnsupportedScheme,
-        // hal-android は httpmin::fetch を egress hook 無しで直呼び（fetchmin 非経由）
-        // ゆえ EgressBlocked は発生しない防御的腕（enforce 配線は roadmap/06 §8 後）。
+        // fetchmin 経由になったが `interactive=false` 固定ゆえ classify は Stop を返さない
+        // （＝EgressBlocked は現状発生しない）。同意 overlay closure で対話 gate を入れる
+        // 時に到達する腕（roadmap/21 §5・implement/34 §1.3）。
         FetchError::EgressBlocked => NetError::EgressBlocked,
     }
 }
@@ -126,14 +275,12 @@ struct LibcTimeProvider;
 
 impl TimeProvider for LibcTimeProvider {
     fn current_time(&self) -> Option<UnixTime> {
-        // SAFETY: time(NULL) は現在の unix 時刻を返す（引数 NULL で戻り値のみ使用）。
-        let t = unsafe { libc::time(core::ptr::null_mut()) };
-        if t <= 0 {
+        // 時刻源は fetchmin へ渡すものと同一（`now_unix`）＝2 箇所で取り方が食い違わない。
+        let t = now_unix();
+        if t == 0 {
             return None;
         }
-        Some(UnixTime::since_unix_epoch(core::time::Duration::from_secs(
-            t as u64,
-        )))
+        Some(UnixTime::since_unix_epoch(core::time::Duration::from_secs(t)))
     }
 }
 
@@ -175,32 +322,6 @@ impl Connector for AndroidConnector {
             Ok(Box::new(tcp))
         }
     }
-}
-
-/// 直近の errno（recv/send のタイムアウト判定）。OS ごとにアクセス方法が違う。
-#[cfg(target_os = "android")]
-fn os_errno() -> i32 {
-    // SAFETY: __errno() は bionic の有効な errno ポインタを返す。
-    unsafe { *libc::__errno() }
-}
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-fn os_errno() -> i32 {
-    // SAFETY: __error() は Darwin の有効な errno ポインタを返す。
-    unsafe { *libc::__error() }
-}
-#[cfg(target_os = "linux")]
-fn os_errno() -> i32 {
-    // SAFETY: __errno_location() は glibc/musl の有効な errno ポインタを返す。
-    unsafe { *libc::__errno_location() }
-}
-#[cfg(not(any(
-    target_os = "android",
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "linux"
-)))]
-fn os_errno() -> i32 {
-    compile_error!("os_errno: 未対応ターゲット（android/darwin/linux のみ）");
 }
 
 /// recv/send が返した非正値を StreamError へ写像する。SO_*TIMEO 起因（EAGAIN/EWOULDBLOCK）は
@@ -681,64 +802,251 @@ mod tests {
         assert!(r.is_err(), "閉じたポートは Err");
     }
 
-    // ---- mock connector で httpmin 統合を決定的に検証（ネット不要）----
+    // ---- HTTP 状態層（closure `android-http-state`）: 実 store（一時 dir）＋記録つき
+    // mock connector で cookie/キャッシュ/egress enforce をホストで決定的に検証する ----
 
-    /// 1 応答を返す固定 Stream（read は canned バイト列を分割で返し、以後 EOF）。
-    struct MockStream {
-        data: Vec<u8>,
-        pos: usize,
+    use alloc::rc::Rc;
+    use core::cell::RefCell as TestRefCell;
+
+    /// 応答列を順に返し、**送出した request バイト列を記録する** connector。
+    struct SeqConnector {
+        responses: Vec<Vec<u8>>,
+        idx: usize,
+        requests: Vec<Rc<TestRefCell<Vec<u8>>>>,
     }
 
-    impl Stream for MockStream {
+    impl SeqConnector {
+        fn new(responses: &[&str]) -> Self {
+            SeqConnector {
+                responses: responses.iter().map(|r| r.as_bytes().to_vec()).collect(),
+                idx: 0,
+                requests: Vec::new(),
+            }
+        }
+        fn request_text(&self, i: usize) -> String {
+            String::from_utf8(self.requests[i].borrow().clone()).unwrap()
+        }
+        fn hits(&self) -> usize {
+            self.requests.len()
+        }
+    }
+
+    struct RecordingStream {
+        data: Vec<u8>,
+        pos: usize,
+        written: Rc<TestRefCell<Vec<u8>>>,
+    }
+
+    impl Stream for RecordingStream {
         fn read(&mut self, buf: &mut [u8]) -> Result<usize, StreamError> {
             let remaining = &self.data[self.pos..];
             let n = buf.len().min(remaining.len());
             buf[..n].copy_from_slice(&remaining[..n]);
             self.pos += n;
-            Ok(n) // remaining が尽きれば n==0＝EOF
+            Ok(n)
         }
-        fn write_all(&mut self, _data: &[u8]) -> Result<(), StreamError> {
-            Ok(()) // リクエストは捨てる
+        fn write_all(&mut self, data: &[u8]) -> Result<(), StreamError> {
+            self.written.borrow_mut().extend_from_slice(data);
+            Ok(())
         }
     }
 
-    struct MockConnector {
-        response: Vec<u8>,
-    }
-
-    impl Connector for MockConnector {
+    impl Connector for SeqConnector {
         fn connect(
             &mut self,
             _host: &str,
             _port: u16,
             _tls: bool,
         ) -> Result<Box<dyn Stream>, StreamError> {
-            Ok(Box::new(MockStream {
-                data: self.response.clone(),
+            if self.idx >= self.responses.len() {
+                return Err(StreamError::Connect); // 想定外のネット接続＝テスト失敗として見える
+            }
+            let data = self.responses[self.idx].clone();
+            self.idx += 1;
+            let written = Rc::new(TestRefCell::new(Vec::new()));
+            self.requests.push(written.clone());
+            Ok(Box::new(RecordingStream {
+                data,
                 pos: 0,
+                written,
             }))
         }
     }
 
+    /// 一時ディレクトリの実 store（テストごとに一意名＝並列実行でも干渉しない）。
+    fn test_store(tag: &str) -> AndroidStorage {
+        let dir = alloc::format!("{}/lb_android_net_{tag}", std::env::temp_dir().display());
+        let _ = std::fs::remove_dir_all(&dir);
+        AndroidStorage::new(&dir).expect("state dir")
+    }
+
+    fn do_fetch(
+        store: &mut AndroidStorage,
+        jar: &mut Jar,
+        egress: &mut EgressGuard,
+        c: &mut SeqConnector,
+        url: &str,
+        mode: fetchmin::Mode,
+    ) -> (Result<FetchResponse, FetchError>, Vec<RequestRecord>, u32) {
+        run_fetch(store, jar, egress, c, url, mode)
+    }
+
     #[test]
-    fn fetch_via_maps_canned_http_response() {
-        // EOF 終端（Connection: close・CL 明示）の素朴な 200 応答。
-        let mut connector = MockConnector {
-            response: b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 11\r\n\r\nhello world".to_vec(),
-        };
-        let res = fetch_via(&mut connector, "http://example.com/").unwrap();
+    fn fetch_with_state_maps_canned_http_response() {
+        // EOF 終端（CL 明示）の素朴な 200 応答が hal::Response へ写ること（旧 fetch_via の後継）。
+        let mut store = test_store("canned");
+        let mut jar = Jar::new();
+        let mut egress = EgressGuard::default();
+        let mut c = SeqConnector::new(&["HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 11\r\n\r\nhello world"]);
+        let res = fetch_with_state(
+            &mut store,
+            &mut jar,
+            &mut egress,
+            &mut c,
+            "http://example.com/",
+            fetchmin::Mode::Normal,
+        )
+        .unwrap();
         assert_eq!(res.body, b"hello world");
         assert_eq!(res.content_type.as_deref(), Some("text/html"));
         assert_eq!(res.final_url, "http://example.com/");
     }
 
     #[test]
-    fn fetch_via_unsupported_scheme() {
-        let mut connector = MockConnector {
-            response: Vec::new(),
-        };
+    fn fetch_with_state_unsupported_scheme() {
+        let mut store = test_store("scheme");
+        let mut jar = Jar::new();
+        let mut egress = EgressGuard::default();
+        let mut c = SeqConnector::new(&[]);
         // httpmin が http(s) 以外を UnsupportedScheme にする→ map_err で NetError::UnsupportedScheme。
-        let err = fetch_via(&mut connector, "gopher://example.com/").unwrap_err();
+        let err = fetch_with_state(
+            &mut store,
+            &mut jar,
+            &mut egress,
+            &mut c,
+            "gopher://example.com/",
+            fetchmin::Mode::Normal,
+        )
+        .unwrap_err();
         assert_eq!(err, NetError::UnsupportedScheme);
+    }
+
+    #[test]
+    fn cookie_is_stored_persisted_and_sent_on_second_fetch() {
+        // Android で「ログインが維持できない」を塞いだことの証明＝Set-Cookie 受理→次 fetch で送出。
+        let mut store = test_store("cookie");
+        let mut jar = Jar::new();
+        let mut egress = EgressGuard::default();
+        let mut c = SeqConnector::new(&[
+            "HTTP/1.1 200 OK\r\nSet-Cookie: sid=abc; Max-Age=1000\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+            "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+        ]);
+        do_fetch(&mut store, &mut jar, &mut egress, &mut c, "http://site.com/a", fetchmin::Mode::Normal).0.unwrap();
+        do_fetch(&mut store, &mut jar, &mut egress, &mut c, "http://site.com/b", fetchmin::Mode::Normal).0.unwrap();
+        assert!(
+            c.request_text(1).contains("Cookie: sid=abc"),
+            "2 回目に Cookie を送る: {}",
+            c.request_text(1)
+        );
+        // 永続層に blob が落ちている＝プロセス kill をまたいで生き残る（実機の再起動検証の根拠）
+        assert!(
+            hal::Storage::get(&store, "cookies").is_some(),
+            "cookies blob が state dir に書かれる"
+        );
+        // 別プロセス相当（同じ dir から load_jar し直す）でも cookie が復元される
+        let dir = alloc::format!("{}/lb_android_net_cookie", std::env::temp_dir().display());
+        let reopened = AndroidStorage::new(&dir).expect("reopen");
+        let jar2 = fetchmin::load_jar(&reopened, now_unix());
+        let mut c2 = SeqConnector::new(&["HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok"]);
+        let mut store2 = reopened;
+        let mut jar2 = jar2;
+        do_fetch(&mut store2, &mut jar2, &mut egress, &mut c2, "http://site.com/c", fetchmin::Mode::Normal).0.unwrap();
+        assert!(
+            c2.request_text(0).contains("Cookie: sid=abc"),
+            "再起動後も永続 cookie を送る: {}",
+            c2.request_text(0)
+        );
+    }
+
+    #[test]
+    fn fresh_cache_entry_is_served_without_network() {
+        // 「再訪で毎回フル取得」を塞いだことの証明＝2 回目はネットへ出ない（CacheHit）。
+        let mut store = test_store("cache");
+        let mut jar = Jar::new();
+        let mut egress = EgressGuard::default();
+        let mut c = SeqConnector::new(&[
+            "HTTP/1.1 200 OK\r\nCache-Control: max-age=1000\r\nContent-Type: text/html\r\nContent-Length: 2\r\n\r\nhi",
+        ]);
+        let (r1, rec1, _) = do_fetch(&mut store, &mut jar, &mut egress, &mut c, "http://site.com/p", fetchmin::Mode::Normal);
+        r1.unwrap();
+        assert_eq!(rec1[0].disposition, Disposition::Network);
+        let (r2, rec2, _) = do_fetch(&mut store, &mut jar, &mut egress, &mut c, "http://site.com/p", fetchmin::Mode::Normal);
+        let r2 = r2.unwrap();
+        assert_eq!(r2.body, b"hi");
+        assert_eq!(rec2[0].disposition, Disposition::CacheHit);
+        assert_eq!(c.hits(), 1, "2 回目は wire へ出ない");
+    }
+
+    #[test]
+    fn reload_mode_revalidates_fresh_entry() {
+        // リロード導線（⟳ ボタン→JNI reload→ForceRevalidate）が fresh でも検証に出ること
+        // ＝キャッシュを掴んだまま直せない罠を塞ぐ回復経路の検証。
+        let mut store = test_store("reload");
+        let mut jar = Jar::new();
+        let mut egress = EgressGuard::default();
+        let mut c = SeqConnector::new(&[
+            "HTTP/1.1 200 OK\r\nCache-Control: max-age=1000\r\nETag: \"v1\"\r\nContent-Length: 2\r\n\r\nhi",
+            "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\n\r\n",
+        ]);
+        do_fetch(&mut store, &mut jar, &mut egress, &mut c, "http://site.com/p", fetchmin::Mode::Normal).0.unwrap();
+        let (r2, rec2, _) = do_fetch(
+            &mut store, &mut jar, &mut egress, &mut c, "http://site.com/p",
+            fetchmin::Mode::ForceRevalidate,
+        );
+        let r2 = r2.unwrap();
+        assert_eq!(r2.body, b"hi", "304 で保存 body を再利用");
+        assert_eq!(rec2[0].disposition, Disposition::NotModified);
+        assert_eq!(c.hits(), 2, "fresh でも検証に出る");
+        assert!(
+            c.request_text(1).contains("If-None-Match: \"v1\""),
+            "条件付き GET を送る: {}",
+            c.request_text(1)
+        );
+    }
+
+    #[test]
+    fn cross_site_tracking_redirect_strips_cookie_and_params() {
+        // Android の privacy enforce（implement/34 §1.3）＝cross-site 追跡 redirect の
+        // cookie/tracking param を silent strip し、その回数が観測できる（設計レビュー M-4）。
+        let mut store = test_store("egress");
+        let mut jar = Jar::new();
+        let mut egress = EgressGuard::default();
+        // 先に tracker.com の cookie を jar へ入れる
+        let mut c0 = SeqConnector::new(&[
+            "HTTP/1.1 200 OK\r\nSet-Cookie: tid=9; Max-Age=1000\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+        ]);
+        do_fetch(&mut store, &mut jar, &mut egress, &mut c0, "http://tracker.com/", fetchmin::Mode::Normal).0.unwrap();
+        // site.com → cross-site tracker.com へ tracking param つき redirect
+        let mut c = SeqConnector::new(&[
+            "HTTP/1.1 302 Found\r\nLocation: http://tracker.com/land?utm_source=ad&keep=1\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+        ]);
+        let (r, _rec, stripped) = do_fetch(
+            &mut store, &mut jar, &mut egress, &mut c, "http://site.com/go", fetchmin::Mode::Normal,
+        );
+        r.unwrap();
+        let hop1 = c.request_text(1);
+        assert!(!hop1.contains("Cookie:"), "cross-site 先へ cookie を運ばない: {hop1}");
+        assert!(!hop1.contains("utm_source"), "tracking param を落とす: {hop1}");
+        assert!(hop1.contains("keep=1"), "非追跡 param は温存: {hop1}");
+        assert_eq!(stripped, 1, "strip 回数が観測できる（logcat の egress_strip）");
+    }
+
+    #[test]
+    fn disposition_str_covers_all_variants() {
+        assert_eq!(disposition_str(Disposition::Network), "network");
+        assert_eq!(disposition_str(Disposition::CacheHit), "cache-hit");
+        assert_eq!(disposition_str(Disposition::NotModified), "not-modified");
+        assert_eq!(disposition_str(Disposition::EgressBlocked), "egress-blocked");
     }
 }

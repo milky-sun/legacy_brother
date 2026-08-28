@@ -20,12 +20,24 @@
         android:largeHeap="true"
         android:extractNativeLibs="true"
         android:allowBackup="false">
+        <!-- singleTop＝既に起動中なら onNewIntent で同一インスタンスへ URL を渡す
+             （Activity を積み上げず、BrowserApp が持つ engine/戻るスタックの唯一性を保つ）。 -->
         <activity
             android:name=".BrowserActivity"
+            android:launchMode="singleTop"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- 他アプリ（および adb am start -d URL）からの URL 起動。ブラウザとして必要な
+                 最小の入口であり、実機検証を「IME で打つ」に頼らず再現可能にする。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
             </intent-filter>
         </activity>
     </application>

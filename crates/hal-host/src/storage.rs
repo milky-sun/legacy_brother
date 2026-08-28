@@ -6,15 +6,11 @@
 //! （hal-android の libc 実装と同じ分界——implement/34 §1.2）。
 //! JSON 化は shell の責務（architecture/02 §trait 契約）。
 
+use std::io::Write as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use hal::Storage;
 use storemin::{KeyStore, RawFs, StoreError, TempTag};
-
-/// temp ファイル名の連番（プロセス内一意化。`pid` と併せ temp 衝突を排除する。
-/// correctness には非依存で並行 writer の temp 相互破壊を避ける安全策——roadmap/16）
-static TEMP_SEQ: AtomicU32 = AtomicU32::new(0);
 
 /// storemin の OS 面（`std::fs`）。ディレクトリを所有し、名前を path へ結合する。
 struct HostFs {
@@ -61,9 +57,13 @@ impl RawFs for HostFs {
         }
     }
 
-    fn write_new(&mut self, name: &str, bytes: &[u8]) -> Result<(), Self::Error> {
+    /// create-or-truncate＋**fsync**（storemin の契約＝遅延割り当て下で rename 後に
+    /// 0 長になる事故を防ぐ。DEVELOPMENT §4.1-4 の durability 側）。
+    fn write_file(&mut self, name: &str, bytes: &[u8]) -> Result<(), Self::Error> {
         let path = self.path_for(name).ok_or_else(|| HostFs::invalid(name))?;
-        std::fs::write(path, bytes)
+        let mut f = std::fs::File::create(path)?;
+        f.write_all(bytes)?;
+        f.sync_all()
     }
 
     fn rename(&mut self, from: &str, to: &str) -> Result<(), Self::Error> {
@@ -124,12 +124,9 @@ impl HostStorage {
         Ok(s)
     }
 
-    /// atomic put の temp タグ（pid＋プロセス内連番）。
+    /// atomic put の temp タグ（pid＋**storemin が持つプロセス内共有連番**）。
     fn temp_tag() -> TempTag {
-        TempTag {
-            pid: std::process::id(),
-            seq: TEMP_SEQ.fetch_add(1, Ordering::Relaxed),
-        }
+        storemin::next_tag(std::process::id())
     }
 
     fn body_path(&self, key: &str) -> String {

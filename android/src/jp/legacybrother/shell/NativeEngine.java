@@ -21,11 +21,18 @@ final class NativeEngine {
 
     private NativeEngine() {}
 
-    /** フォント TTF を渡して Session を確保。失敗はハンドル 0。 */
-    static native long create(byte[] fontTtf);
+    /**
+     * フォント TTF と <b>永続先ディレクトリ</b>（{@code getFilesDir()} の絶対パス・UTF-8）を渡して
+     * Session を確保。失敗はハンドル 0。native 側は {@code <filesDir>/state} を掘り、
+     * Cookie・HTTP キャッシュ・per-site ポリシーの永続先にする（roadmap/06 §8）。
+     */
+    static native long create(byte[] fontTtf, byte[] filesDirUtf8);
 
     /** load＋render。戻り＝エラーコード（0=成功）。エラーでも Frame は有効（エラーページ）。 */
     static native int navigate(long h, byte[] urlUtf8, int cssWidth, float scale);
+
+    /** navigate と同じだが <b>HTTP キャッシュを強制検証</b>する（リロード・roadmap/06 §7）。 */
+    static native int reload(long h, byte[] urlUtf8, int cssWidth, float scale);
 
     /** 再フェッチせず再レイアウト（回転・幅変更）。Document 未保持は -9。 */
     static native int rerender(long h, int cssWidth, float scale);

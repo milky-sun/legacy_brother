@@ -12,13 +12,21 @@
 //! `#![no_std]`＋alloc・**依存ゼロ**・時計もプロセス ID も持たない（temp タグは [`TempTag`] で
 //! 呼び手が注入する＝httpmin が時刻を Stream 側へ置いたのと同じ流儀）。
 //!
-//! ## 保証（crash consistency）
-//! [`KeyStore::put`] は **temp へ書き切ってから同一ディレクトリ内で rename** する。POSIX rename は
-//! atomic ゆえ、プロセス中断（kill/panic）でも本体は「旧完全 or 新完全」のいずれかになる。
-//! **電源断 durability（fsync）は目標外**（ページキャッシュ生存を前提とする＝DEVELOPMENT §4.1-4 の
-//! 「crash consistency と power-loss durability を分離」）。crash で残る temp 残骸は
-//! [`KeyStore::sweep_temp`]（起動時 GC）が掃除し、temp 名は**有効キーになり得ない**ため
-//! [`KeyStore::get`] からは決して読まれない。
+//! ## 保証（crash consistency と durability を分離して宣言する——DEVELOPMENT §4.1-4）
+//! [`KeyStore::put`] は **temp へ書き切ってから同一ディレクトリ内で rename** する。
+//!
+//! - **crash consistency（プロセス死・ページキャッシュ生存）**: POSIX rename は atomic ゆえ、
+//!   kill/panic でも本体は「旧完全 or 新完全」のいずれかになる。**保証する**。
+//! - **power-loss durability（電源断）**: [`RawFs::write_file`] に **fsync 相当までを契約として
+//!   要求する**（実装が守る）。ゆえに電源断でも本体は「旧完全 or 新完全」を保つ
+//!   ——遅延割り当て（ext4/f2fs）下で temp を同期せず rename すると、rename 後の本体が
+//!   0 長になり得る（cookie jar 全損）ため、レガシー端末（電池抜き・電池切れが日常）では
+//!   これを非目標にできない。
+//! - **rename 自体の durability（親 dir の fsync）は目標外**: 電源断で rename が失われても
+//!   本体は「旧完全」のままで、上の保証を破らない（1 世代ぶんの更新が消えるだけ）。
+//!
+//! crash で残る temp 残骸は [`KeyStore::sweep_temp`]（起動時 GC）が掃除し、temp 名は
+//! **有効キーになり得ない**ため [`KeyStore::get`] からは決して読まれない。
 
 #![cfg_attr(not(test), no_std)]
 
@@ -58,13 +66,27 @@ pub fn is_temp_name(name: &str) -> bool {
     name.starts_with('.') && name.contains(TEMP_INFIX)
 }
 
-/// atomic put の中間ファイル名に使う一意タグ（呼び手が OS から取って渡す）。
+/// atomic put の中間ファイル名に使う一意タグ。**生成は [`next_tag`]** を使う
+/// （連番を実装ごとに持つと、同一ディレクトリに 2 インスタンスを作った瞬間に
+/// temp 名が衝突する＝pid+seq 方式の目的が失われる）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TempTag {
-    /// プロセス ID（別プロセスの temp と衝突しないため）。
+    /// プロセス ID（別プロセスの temp と衝突しないため）。呼び手が OS から取って渡す。
     pub pid: u32,
     /// プロセス内の連番（同一プロセスの並行/連続 put が相互破壊しないため）。
     pub seq: u32,
+}
+
+/// temp 連番（**プロセス内で共有**）。同一ディレクトリに複数の store インスタンスが
+/// できても temp 名が衝突しないための一意化（correctness には非依存の安全策）。
+static TEMP_SEQ: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// 次の temp タグを作る（pid は呼び手が OS から取る＝本 crate は OS を知らない）。
+pub fn next_tag(pid: u32) -> TempTag {
+    TempTag {
+        pid,
+        seq: TEMP_SEQ.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
+    }
 }
 
 /// put/remove の失敗。呼び手（`hal::Storage` 実装）が OS の作法で報告する
@@ -92,8 +114,11 @@ pub trait RawFs {
 
     /// 読む。不在は `Ok(None)`。
     fn read(&self, name: &str) -> Result<Option<Vec<u8>>, Self::Error>;
-    /// 新規作成 or 切り詰めて書く（内容を全部書き切る）。
-    fn write_new(&mut self, name: &str, bytes: &[u8]) -> Result<(), Self::Error>;
+    /// 新規作成 or 切り詰めて書く（create-or-truncate。内容を全部書き切る）。
+    ///
+    /// **契約**: 戻る時点で内容がストレージまで届いていること（fsync 相当）。
+    /// 遅延割り当て下で「rename 後に 0 長」になる事故を防ぐための要求（§保証）。
+    fn write_file(&mut self, name: &str, bytes: &[u8]) -> Result<(), Self::Error>;
     /// 同一ディレクトリ内で置換 rename（atomic であること）。
     fn rename(&mut self, from: &str, to: &str) -> Result<(), Self::Error>;
     /// 削除。**不在は `Ok(())`**（冪等）。
@@ -140,7 +165,7 @@ impl<F: RawFs> KeyStore<F> {
             return Err(StoreError::InvalidKey);
         }
         let tmp = temp_name(key, tag);
-        if let Err(e) = self.fs.write_new(&tmp, value) {
+        if let Err(e) = self.fs.write_file(&tmp, value) {
             let _ = self.fs.unlink(&tmp);
             return Err(StoreError::TempWrite { name: tmp, source: e });
         }
@@ -199,7 +224,7 @@ mod tests {
         fn read(&self, name: &str) -> Result<Option<Vec<u8>>, Self::Error> {
             Ok(self.files.get(name).cloned())
         }
-        fn write_new(&mut self, name: &str, bytes: &[u8]) -> Result<(), Self::Error> {
+        fn write_file(&mut self, name: &str, bytes: &[u8]) -> Result<(), Self::Error> {
             if self.fail_write {
                 return Err("write");
             }
@@ -316,6 +341,16 @@ mod tests {
         for key in ["cookies", "cache_index", "a", "Z-9_"] {
             assert!(!is_temp_name(key), "{key}");
         }
+    }
+
+    /// next_tag はプロセス内で単調＝別インスタンス間でも temp 名が衝突しない
+    #[test]
+    fn next_tag_is_process_wide_unique() {
+        let a = next_tag(7);
+        let b = next_tag(7);
+        assert_eq!(a.pid, 7);
+        assert_ne!(a.seq, b.seq, "同一 pid でも seq が進む");
+        assert_ne!(temp_name("cookies", a), temp_name("cookies", b));
     }
 
     /// pid/seq が違えば temp 名は衝突しない（並行 writer の相互破壊回避）

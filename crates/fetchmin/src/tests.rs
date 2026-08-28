@@ -995,6 +995,30 @@ fn fetch_spec_cross_site_redirect_strips_cookie() {
 }
 
 #[test]
+fn take_stripped_counts_silent_strips_and_resets() {
+    // silent strip は「黙って剥がす」ゆえ観測点が無いと enforce の有無を確認できない
+    // （implement/34 §1.5・M-4）。EgressGuard の strip カウンタが唯一の観測点。
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut guard = EgressGuard::default(); // interactive=false（サブリソース扱い）
+    // same-site redirect は良性＝strip しない（カウント 0）
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 302 Found\r\nLocation: http://site.com/next\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    fetch(&mut store, &mut jar, &mut c, NOW, "http://site.com/go", Mode::Normal, None, Some(&mut guard)).unwrap();
+    assert_eq!(guard.take_stripped(), 0, "same-site は strip しない");
+    // cross-site かつ tracking param あり＝strip 1 回
+    let mut c2 = MockConnector::new(vec![
+        "HTTP/1.1 302 Found\r\nLocation: http://tracker.com/land?utm_source=ad\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    fetch(&mut store, &mut jar, &mut c2, NOW, "http://site.com/go", Mode::Normal, None, Some(&mut guard)).unwrap();
+    assert_eq!(guard.take_stripped(), 1, "cross-site 追跡 hop で strip 1");
+    assert_eq!(guard.take_stripped(), 0, "take でリセットされる");
+}
+
+#[test]
 fn fetch_spec_cross_site_redirect_strips_tracking_param() {
     // cross-site redirect 先の tracking param（utm_source）を除去し非追跡 param は温存
     // （Major-1 の「param」半分・設計レビュー Minor-2）。

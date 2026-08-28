@@ -17,8 +17,10 @@ extern crate alloc;
 
 mod net;
 mod session;
+mod storage;
 pub use net::AndroidNet;
 pub use session::Session;
+pub use storage::AndroidStorage;
 
 // JNI 境界は android 限定（JVM 前提・jni-sys 使用）。ロジックは session.rs（host テスト済み）に委譲。
 #[cfg(target_os = "android")]
@@ -31,6 +33,35 @@ use log::{Level, Record};
 /// android の write_log_raw 専用。ホストの非テストビルドでは未使用（no-op logger）。
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 const TAG: &[u8] = b"legacy_brother\0";
+
+// ---- OS 面の共有ヘルパ（net.rs / storage.rs が共有）----
+
+/// 直近の errno。OS ごとにアクセス方法が違う（libc 直叩きの唯一の窓口＝実装間で
+/// 取り方が食い違わないよう 1 箇所に置く）。
+#[cfg(target_os = "android")]
+pub(crate) fn os_errno() -> i32 {
+    // SAFETY: __errno() は bionic の有効な errno ポインタを返す。
+    unsafe { *libc::__errno() }
+}
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub(crate) fn os_errno() -> i32 {
+    // SAFETY: __error() は Darwin の有効な errno ポインタを返す。
+    unsafe { *libc::__error() }
+}
+#[cfg(target_os = "linux")]
+pub(crate) fn os_errno() -> i32 {
+    // SAFETY: __errno_location() は glibc/musl の有効な errno ポインタを返す。
+    unsafe { *libc::__errno_location() }
+}
+#[cfg(not(any(
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "linux"
+)))]
+pub(crate) fn os_errno() -> i32 {
+    compile_error!("os_errno: 未対応ターゲット（android/darwin/linux のみ）");
+}
 
 // ---- 純粋ロジック（全ターゲット共通・ホスト単体テスト対象）----
 
@@ -253,12 +284,16 @@ mod tests {
 
     #[test]
     fn format_message_is_nul_terminated_with_target_and_body() {
-        let msg = Record::builder()
-            .args(format_args!("hello {}", 42))
-            .level(Level::Info)
-            .target("engine")
-            .build();
-        let bytes = format_message(&msg);
+        // Record は format_args! の一時値を借用するので、build→format_message を
+        // **1 文に閉じる**（文をまたぐと一時値が先に落ちる＝E0716。clippy がこれを
+        // 拾って hal-android のテスト target を compile 不能にしていた既存 doc-debt）。
+        let bytes = format_message(
+            &Record::builder()
+                .args(format_args!("hello {}", 42))
+                .level(Level::Info)
+                .target("engine")
+                .build(),
+        );
         // 末尾 NUL 1 個。
         assert_eq!(*bytes.last().unwrap(), 0);
         // 本文（NUL を除く）は "engine: hello 42"。

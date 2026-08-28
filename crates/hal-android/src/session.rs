@@ -3,7 +3,7 @@
 //! JNI 境界（`jni.rs`）はこの `Session` を生ポインタ(`long`)で持ち回り、全メソッドを
 //! **単一 engine thread** から呼ぶ（roadmap/02 §スレッド契約）。Session は Send/Sync でなく
 //! Rust 側は同期プリミティブを持たない。ここ（session.rs）は JNI 型に依存しない純ロジックで、
-//! `Box<dyn Net>` 注入によりホストで mock net＋実フォントで決定的にテストする。
+//! `Box<dyn SessionNet>` 注入によりホストで mock net＋実フォントで決定的にテストする。
 //!
 //! エラーもコンテンツ: load 失敗でもエラーページを内部生成して Frame は常に有効にする
 //! （hal-host/shell-host と同じ契約）。戻り値のエラーコードはログ・トースト用。
@@ -13,7 +13,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use engine::{Document, Engine, Frame, LoadError, ResourceCandidate, VideoArea};
-use hal::{FontProvider, Net, NetError};
+use hal::{FontProvider, NetError};
+
+use crate::net::SessionNet;
 
 /// navigate/rerender のエラーコード表（roadmap/02:164-167）。0=成功・負=失敗種別。
 pub const CODE_OK: i32 = 0;
@@ -26,8 +28,8 @@ pub const CODE_UNSUPPORTED_SCHEME: i32 = -6;
 pub const CODE_UNSUPPORTED_CONTENT: i32 = -7;
 pub const CODE_INVALID_URL: i32 = -8;
 pub const CODE_INTERNAL: i32 = -9;
-/// egress gate 停止（roadmap/21 §5）。hal-android は fetchmin 非経由ゆえ現状発生しない
-/// が、共有 enum `NetError::EgressBlocked` の網羅 match を塞ぐ（enforce は roadmap/06 §8 後）。
+/// egress gate 停止（roadmap/21 §5）。hal-android は fetchmin 経由になったが
+/// `interactive=false` 固定ゆえ Stop は発生しない（同意 overlay closure で到達する）。
 pub const CODE_EGRESS_BLOCKED: i32 = -10;
 
 /// フォントバイト列を貸すだけの FontProvider（create で受けた TTF を ensure_font に渡す用）。
@@ -41,7 +43,8 @@ impl FontProvider for FontBytes<'_> {
 /// セッション本体。Engine は FontCtx をナビゲーションを跨いで保持する。
 pub struct Session {
     engine: Engine,
-    net: Box<dyn Net>,
+    /// `hal::Net`＋リロードの強制検証スイッチ（`crate::net::SessionNet`）。
+    net: Box<dyn SessionNet>,
     doc: Option<Document>,
     frame: Option<Frame>,
     /// 現在 doc の画像候補 manifest（roadmap/22 §3・`loading-panel`）。doc を差し替える
@@ -55,7 +58,7 @@ impl Session {
     /// フォント TTF を parse し（初回のみ）、Net を束ねて Session を作る。
     /// フォント parse 不能なら `Err`（JNI 側はハンドル 0 を返す）。TTF は fontdue が所有するため
     /// 呼び出し後に破棄してよい。
-    pub fn new(font_ttf: &[u8], net: Box<dyn Net>) -> Result<Self, &'static str> {
+    pub fn new(font_ttf: &[u8], net: Box<dyn SessionNet>) -> Result<Self, &'static str> {
         let mut engine = Engine::new();
         engine.ensure_font(&FontBytes(font_ttf))?;
         Ok(Session {
@@ -95,6 +98,18 @@ impl Session {
                 code
             }
         }
+    }
+
+    /// リロード＝**キャッシュの強制検証つき** navigate（roadmap/06 §7 の `ForceRevalidate`）。
+    ///
+    /// フラグの寿命を**このメソッド内に閉じる**（Java へ setter を露出しない）——ナビ 1 回は
+    /// ページ＋サブリソースの複数 fetch から成るため one-shot では効かず、逆に Java 側で
+    /// 立てて戻す設計にすると「戻し忘れ＝以後ずっと no-cache」の漏れが起き得る。
+    pub fn navigate_reload(&mut self, url: &str, css_width: u32, scale: f32) -> i32 {
+        self.net.set_force_revalidate(true);
+        let code = self.navigate(url, css_width, scale);
+        self.net.set_force_revalidate(false);
+        code
     }
 
     /// 再フェッチせず現在の Document を再レイアウト（回転・幅変更）。Document 未保持なら内部状態エラー。
@@ -286,7 +301,7 @@ fn error_page_html(url: &str, msg: &str) -> String {
 mod tests {
     use super::*;
     use alloc::vec::Vec;
-    use hal::Response;
+    use hal::{Net, Response};
 
     fn load_font_bytes() -> Option<Vec<u8>> {
         for p in [
@@ -304,6 +319,12 @@ mod tests {
     struct MockNet {
         result: Result<Response, NetError>,
     }
+
+    // リロードの強制検証は既定 no-op（mock は cache を持たない）。
+    impl SessionNet for MockNet {}
+
+    // 同上（複数ページ mock）。
+    impl SessionNet for PagesNet {}
     impl Net for MockNet {
         fn fetch(&self, _url: &str) -> Result<Response, NetError> {
             match &self.result {
@@ -317,7 +338,7 @@ mod tests {
         }
     }
 
-    fn html_net(body: &str, url: &str) -> Box<dyn Net> {
+    fn html_net(body: &str, url: &str) -> Box<dyn SessionNet> {
         Box::new(MockNet {
             result: Ok(Response {
                 body: body.as_bytes().to_vec(),
@@ -452,7 +473,7 @@ mod tests {
         let Some(font) = load_font_bytes() else {
             return;
         };
-        let net: Box<dyn Net> = Box::new(MockNet {
+        let net: Box<dyn SessionNet> = Box::new(MockNet {
             result: Err(NetError::Dns),
         });
         let mut s = Session::new(&font, net).unwrap();
@@ -618,7 +639,7 @@ mod tests {
             return;
         };
         // 2 枚の <img>。片方だけ load_image → その placeholder だけが image_areas から外れる。
-        let net: Box<dyn Net> = Box::new(PagesNet {
+        let net: Box<dyn SessionNet> = Box::new(PagesNet {
             pages: vec![
                 (
                     "http://e/",
@@ -699,7 +720,7 @@ mod tests {
         let Some(font) = load_font_bytes() else {
             return;
         };
-        let net: Box<dyn Net> = Box::new(PagesNet {
+        let net: Box<dyn SessionNet> = Box::new(PagesNet {
             pages: vec![
                 (
                     "http://e/",

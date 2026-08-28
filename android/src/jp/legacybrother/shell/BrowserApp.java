@@ -8,6 +8,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 
 /**
@@ -37,8 +38,10 @@ public final class BrowserApp extends Application {
         super.onCreate();
         engine = new EngineThread();
         byte[] font = loadSystemFont();
-        Log.i(TAG, "onCreate: font bytes=" + font.length);
-        engine.createSession(font);
+        // 永続先＝アプリ内部ストレージ（native が <filesDir>/state を掘る・roadmap/06 §8）。
+        byte[] filesDir = getFilesDir().getAbsolutePath().getBytes(StandardCharsets.UTF_8);
+        Log.i(TAG, "onCreate: font bytes=" + font.length + " filesDir=" + getFilesDir());
+        engine.createSession(font, filesDir);
     }
 
     EngineThread engine() {

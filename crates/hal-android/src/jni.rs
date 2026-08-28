@@ -23,9 +23,9 @@ use jni_sys::{
     jbyte, jbyteArray, jboolean, jclass, jfloat, jint, jintArray, jlong, jobject, jsize, JNIEnv,
 };
 
+use crate::net::SessionNet;
 use crate::session::{CODE_INTERNAL, CODE_INVALID_URL};
-use crate::{AndroidNet, Session};
-use hal::Net;
+use crate::{AndroidNet, AndroidStorage, Session};
 
 /// framePixels 用の追加コード（roadmap/02:158-159）: dst が direct でない / 容量不足。
 const CODE_BUFFER_NOT_DIRECT: jint = -10;
@@ -133,12 +133,18 @@ fn css_width_u32(css_width: jint) -> u32 {
 
 // ---- native メソッド（クラス jp.legacybrother.shell.NativeEngine）----
 
-/// `long create(byte[] fontTtf)` — フォントを parse して Session を確保。失敗はハンドル 0。
+/// `long create(byte[] fontTtf, byte[] filesDirUtf8)` — フォントを parse し、
+/// **HTTP 状態層の永続先**（`<filesDir>/state`）を開いて Session を確保。失敗はハンドル 0。
+///
+/// filesDir は Java の `getFilesDir().getAbsolutePath()`（Android では常に有効）。空・非 UTF-8・
+/// 掘れない/書けないは異常事態ゆえ **fail-fast**（`Option<Store>` の二経路を作らない
+/// ——implement/34 §1.6）。Java は既存のフォント不在時と同じくエラー表示へ落ちる。
 #[no_mangle]
 pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_create(
     env: *mut JNIEnv,
     _class: jclass,
     font_ttf: jbyteArray,
+    files_dir_utf8: jbyteArray,
 ) -> jlong {
     // SAFETY: env/font_ttf は JVM が渡す有効値。
     let ttf = match unsafe { read_byte_array(env, font_ttf) } {
@@ -148,11 +154,26 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_create(
             return 0;
         }
     };
-    let net: Box<dyn Net> = Box::new(AndroidNet::new());
+    // SAFETY: env/files_dir_utf8 は JVM が渡す有効値。
+    let Some(dir_bytes) = (unsafe { read_byte_array(env, files_dir_utf8) }) else {
+        log::error!("create: filesDir が null");
+        return 0;
+    };
+    let Ok(files_dir) = core::str::from_utf8(&dir_bytes) else {
+        log::error!("create: filesDir が非 UTF-8");
+        return 0;
+    };
+    // state は filesDir 直下でなく 1 段掘る（Java 用途と名前空間を分離＝implement/34 §1.7）
+    let state_dir = alloc::format!("{}/state", files_dir.trim_end_matches('/'));
+    let Some(store) = AndroidStorage::new(&state_dir) else {
+        log::error!("create: state ディレクトリを開けない: {}", state_dir);
+        return 0;
+    };
+    let net: Box<dyn SessionNet> = Box::new(AndroidNet::new(store));
     match Session::new(&ttf, net) {
         Ok(s) => {
             let ptr = Box::into_raw(Box::new(s));
-            log::info!("create: session={:p}", ptr);
+            log::info!("create: session={:p} state={}", ptr, state_dir);
             ptr as jlong
         }
         Err(e) => {
@@ -186,6 +207,36 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_navigate(
         return CODE_INVALID_URL;
     };
     session.navigate(url, css_width_u32(css_width), scale)
+}
+
+/// `int reload(long h, byte[] urlUtf8, int cssWidth, float scale)` — **キャッシュを強制検証**して
+/// load＋render（roadmap/06 §7 の ForceRevalidate）。navigate と同じ戻り値表。
+///
+/// フラグの寿命は native 側の 1 コールに閉じる（Java へ setter を出さない＝戻し忘れで
+/// 以後ずっと no-cache になる漏れを構造的に排除——implement/34 §1.4）。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_reload(
+    env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+    url_utf8: jbyteArray,
+    css_width: jint,
+    scale: jfloat,
+) -> jint {
+    // SAFETY: h は create 由来のハンドル、単一 engine thread 契約で排他不要。
+    let Some(session) = (unsafe { session_mut(h) }) else {
+        log::error!("reload: 無効なハンドル");
+        return CODE_INTERNAL;
+    };
+    // SAFETY: env/url_utf8 は JVM が渡す有効値。
+    let Some(bytes) = (unsafe { read_byte_array(env, url_utf8) }) else {
+        return CODE_INVALID_URL;
+    };
+    let Ok(url) = core::str::from_utf8(&bytes) else {
+        log::error!("reload: URL が非 UTF-8");
+        return CODE_INVALID_URL;
+    };
+    session.navigate_reload(url, css_width_u32(css_width), scale)
 }
 
 /// `int loadImage(long h, int node, int cssWidth, float scale)` — 未取得画像プレースホルダの

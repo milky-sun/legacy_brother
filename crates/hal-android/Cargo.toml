@@ -23,6 +23,10 @@ log = { version = "0.4", default-features = false }
 # --- 増分2: AndroidNet(hal::Net) の依存 ---
 hal = { path = "../hal" }
 httpmin = { path = "../httpmin" }
+# --- android-http-state: HTTP 状態層（Cookie/キャッシュ/egress）と永続化の共有機構 ---
+# ロジックは host と同一コード（no_std 純粋計算）を呼ぶだけ＝移植性最上位の実践（implement/34）。
+fetchmin = { path = "../fetchmin" }
+storemin = { path = "../storemin" }
 # --- 増分3: JNI 境界（Session が Engine を保持）---
 engine = { path = "../engine" }
 # JNI 型・vtable の定義のみ（no_std・vetted FFI bindings）。自前 extern 関数は静的解決のまま

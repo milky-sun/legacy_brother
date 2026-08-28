@@ -1,6 +1,7 @@
 package jp.legacybrother.shell;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.os.Bundle;
 import android.text.InputType;
 import android.util.Log;
@@ -93,6 +94,12 @@ public final class BrowserActivity extends Activity
         appIcon.setText("≡");
         appIcon.setOnClickListener(v -> togglePanel());
 
+        // リロード（HTTP キャッシュを強制検証）＝キャッシュ導入で必要になった回復導線
+        // （fresh な誤エントリを掴んだとき、これが無いとアプリのデータ削除しか手が無い）。
+        Button reloadButton = new Button(this);
+        reloadButton.setText("⟳");
+        reloadButton.setOnClickListener(v -> reloadCurrent());
+
         addressBar = new EditText(this);
         addressBar.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
         addressBar.setSingleLine(true);
@@ -110,6 +117,7 @@ public final class BrowserActivity extends Activity
         });
 
         bar.addView(appIcon);
+        bar.addView(reloadButton);
         bar.addView(addressBar);
 
         // content 領域は FrameLayout（第1子＝描画 SurfaceView・以降に動画オーバーレイを重ねる）。
@@ -139,6 +147,23 @@ public final class BrowserActivity extends Activity
         if (!url.isEmpty()) {
             loadUrl(url, true);
         }
+    }
+
+    /**
+     * リロード＝現在ページを HTTP キャッシュの強制検証つきで再取得（roadmap/06 §7）。
+     * 履歴には積まない（同じページ）。現在 URL 未確定ならアドレスバーの値を使う。
+     */
+    private void reloadCurrent() {
+        String url = app.currentUrl();
+        if (url == null || url.isEmpty()) {
+            url = addressBar.getText().toString().trim();
+        }
+        if (url.isEmpty() || navInFlight) {
+            return;
+        }
+        loadingPanel.hide();
+        navInFlight = true;
+        engine.reload(url, cssWidth, scale);
     }
 
     /** app_icon タップ＝読み込みパネルの開閉。開く時に現ページの画像 manifest を要求する。 */
@@ -199,6 +224,36 @@ public final class BrowserActivity extends Activity
 
     // ---- SurfaceHolder.Callback ----
 
+    /**
+     * インテントの URL（{@code ACTION_VIEW} の data）を取り出す。無ければ {@code fallback}。
+     * http/https 以外はマニフェストの filter で来ないが、直接起動もあり得るので scheme を確認する。
+     */
+    private static String urlFromIntent(Intent intent, String fallback) {
+        if (intent == null || intent.getData() == null) {
+            return fallback;
+        }
+        String url = intent.getData().toString();
+        if (url.startsWith("http://") || url.startsWith("https://")) {
+            return url;
+        }
+        return fallback;
+    }
+
+    /**
+     * 起動中に別の URL インテントを受けたとき（singleTop）＝そのページへ遷移する。
+     * 履歴には積む（他アプリからの遷移も「戻る」で戻れる）。
+     */
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String url = urlFromIntent(intent, null);
+        if (url != null) {
+            addressBar.setText(url);
+            loadUrl(url, true);
+        }
+    }
+
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
         engine.attachSurface(holder);
@@ -210,7 +265,7 @@ public final class BrowserActivity extends Activity
         // cssWidth = round(surfaceWidth / density)・scale = density（roadmap/02:152）。
         cssWidth = Math.max(1, Math.round(width / scale));
         if (app.currentUrl() == null) {
-            loadUrl(INITIAL_URL, true); // 初回ロード
+            loadUrl(urlFromIntent(getIntent(), INITIAL_URL), true); // 初回ロード
         } else {
             engine.rerender(cssWidth, scale); // 回転・幅変更＝再レイアウトのみ
         }

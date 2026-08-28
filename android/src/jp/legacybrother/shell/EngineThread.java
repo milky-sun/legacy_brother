@@ -105,11 +105,14 @@ final class EngineThread {
         }
     }
 
-    /** フォント TTF を渡して Session を確保（engine thread 上で一度だけ）。 */
-    void createSession(final byte[] fontTtf) {
+    /**
+     * フォント TTF と永続先ディレクトリを渡して Session を確保（engine thread 上で一度だけ）。
+     * filesDir 配下に Cookie/キャッシュ/ポリシーの state が置かれる（roadmap/06 §8）。
+     */
+    void createSession(final byte[] fontTtf, final byte[] filesDirUtf8) {
         engineHandler.post(() -> {
             if (handle == 0) {
-                handle = NativeEngine.create(fontTtf);
+                handle = NativeEngine.create(fontTtf, filesDirUtf8);
                 Log.i(TAG, "createSession handle=" + handle);
             }
         });
@@ -141,15 +144,28 @@ final class EngineThread {
 
     /** load＋render（失敗でもエラーページを描画）。完了後に blit＋onNavigated を通知。 */
     void navigate(final String url, final int cssWidth, final float scale) {
+        postNavigate(url, cssWidth, scale, false);
+    }
+
+    /** リロード（HTTP キャッシュを強制検証して再取得・roadmap/06 §7）。 */
+    void reload(final String url, final int cssWidth, final float scale) {
+        postNavigate(url, cssWidth, scale, true);
+    }
+
+    /** navigate/reload の共通本体（差は native 呼び先だけ＝分岐を 1 行に閉じる）。 */
+    private void postNavigate(
+            final String url, final int cssWidth, final float scale, final boolean forceRevalidate) {
         engineHandler.post(() -> {
             if (handle == 0) {
                 notifyEngineUnavailable();
                 return;
             }
             byte[] u = url.getBytes(StandardCharsets.UTF_8);
-            int code = NativeEngine.navigate(handle, u, cssWidth, scale);
+            int code = forceRevalidate
+                    ? NativeEngine.reload(handle, u, cssWidth, scale)
+                    : NativeEngine.navigate(handle, u, cssWidth, scale);
             if (code < 0) {
-                Log.e(TAG, "navigate code=" + code + " url=" + url);
+                Log.e(TAG, (forceRevalidate ? "reload" : "navigate") + " code=" + code + " url=" + url);
             }
             scrollY = 0;
             refreshBitmap();
