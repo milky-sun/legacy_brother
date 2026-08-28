@@ -1,6 +1,6 @@
 # implement/35 — Android の egress 同意（内部ページ機構の修理＋pagemin 共有化）
 
-> 状態: 実1 Plan済（改訂 4・独立設計レビュー Round1〜4 の REQUEST_CHANGES を反映。engine 修理＝ステップ 1 は実装済 commit `3906604`・`pagemin`＝ステップ 2 は作業中） · 最終更新: 2026-08-29 · SoT: [`roadmap/21 §5`](../design/roadmap/21_site_policy.md)（egress gate の確定契約・Android 逸脱の起票）＋[`roadmap/24`](../design/roadmap/24_internal_pages.md)（内部ページ機構＝本 closure で起票）
+> 状態: 実1 Plan済（改訂 5・独立設計レビュー Round1〜5 の REQUEST_CHANGES を反映。engine 修理＝ステップ 1 は実装済 commit `3906604`・`pagemin`＝ステップ 2 は作業中） · 最終更新: 2026-08-29 · SoT: [`roadmap/21 §5`](../design/roadmap/21_site_policy.md)（egress gate の確定契約・Android 逸脱の起票）＋[`roadmap/24`](../design/roadmap/24_internal_pages.md)（内部ページ機構＝本 closure で起票）
 > **これは何か**: closure **`egress-consent-android`** の実装計画。`android-http-state`（[`implement/34`](34_android_http_state_plan.md) §1.4）で Android の egress を **常時非対話 silent strip** に固定した platform 逸脱を解消する。
 > **⚠️ 着手前の実測で、より深い欠陥が見つかった**（§1.0）——`about:` 内部ページのリンクは **engine で解決されず消える**ため、host 側の `about:egress`／`about:network`／`about:cookies` の**決定リンクは元からクリック不能**だった。本 closure はまずそこを直す。
 > 実機＝KYV43 / Android 7.1.2 / API25（serial `179609313184`）。
@@ -54,7 +54,8 @@ hal-android で同意ページを組むと `shell-host` の `egress_consent_page
   `hint` 引数で両者の出力を保存し、**host=`Some("Cmd+R で再試行・Cmd+[ で戻る")`／
   Android=`Some("⟳ で再試行")`** を**宣言済みの意図的変更**として記録する（Android は従来 hint 行なし→
   ⟳ ボタンが実在するので案内を足すのは改善）
-- `EGRESS_PAGE_URL: &str = "about:egress"`（同意ページの基底＝`parse_html` に渡す唯一の綴り。**host の `parse_html(…, "about:egress")` もこの定数へ置換**）
+- `EGRESS_PAGE_URL: &str = "about:egress"`（同意ページの基底＝`parse_html` に渡す唯一の綴り。**host の `parse_html(…, "about:egress")` もこの定数へ置換**。
+  併せて **host の傍受リテラル `"about:egress/"` も `EGRESS_PREFIX` へ置換**する＝生成側だけ定数化しても傍受側が残れば drift 面は残る）
 - `HINT_DESKTOP`/`HINT_TOUCH`（エラーページの操作案内。呼び手側リテラルにすると drift するので定数化）
 - `EGRESS_PREFIX: &str = "about:egress/"` と `EgressDecision{Allow,Strip,AllowAlways,StripAlways,Cancel}`＋
   `EgressDecision::parse_suffix(&str) -> EgressDecision`（**未知は `Cancel`**＝安全側・host の現挙動を保存）
@@ -96,7 +97,14 @@ hal-android で同意ページを組むと `shell-host` の `egress_consent_page
     アドレスバー／⟳／別リンク／BACK で離脱したときの stale を落とす） 3. `navigate_inner` へ。
   - **`navigate_inner`（決定後の再ナビもここへ来る）**: `arm_egress_gate(url)`＋`clear_pending()` →
     `engine.load` → 完了時に **`armed = None`**（arm の寿命を 1 ナビに閉じる）。gate 停止なら §1.4。
-    **pending をクリアしない**ので、再 gate しても「gate 前ページ」の意味が壊れない。### 1.4 gate 停止時は Session が同意ページを描く。**「やめる」は Java が前ページを再取得する**
+    **pending をクリアしない**ので、再 gate しても「gate 前ページ」の意味が壊れない。
+  - ⚠️ **クリアを外部起点側に置くことが BACK-cancel の安全性の前提**（レビュー Round5）: BACK による
+    cancel は Java が「gate 前 URL を再取得」する＝**外部起点 `navigate`** を通るので pending が落ちる。
+    クリアを `navigate_inner` へ移すと BACK-cancel だけ stale が残る。
+  - `armed = None`・`egress_shown = false` は **gate 以外の全 return path**（成功着地・エラーページ着地・
+    決定処理）で行う（Nit-I）。
+
+### 1.4 gate 停止時は Session が同意ページを描く。**「やめる」は Java が前ページを再取得する**
 
 `Session::navigate_inner` が `Err(LoadError::Net(NetError::EgressBlocked))` を検知したら、error ページでなく
 **同意ページ**（`pagemin::egress_consent_page`・基底は `pagemin::EGRESS_PAGE_URL`）を描画し、次の 2 つを保持する:
@@ -132,6 +140,7 @@ Java 側は `onNavigated` の code から `egressShown` を**毎回導出**す�
 画像ストアを持つ**ので「Frame を持たないから軽い」は誤り——の 3 点で筋が悪い。∴ **退避しない**:
 
 - cancel は Session では**画面を触らず** `CODE_EGRESS_CANCELLED`（-12・新設）を返すだけ（pending は take）。
+  **「揃わない」決定（stale リンク・二重クリック）も同じ `CODE_EGRESS_CANCELLED`** ＝Java は必ず脱出できる。
 - **Java が `app.currentUrl()`（＝gate 前ページ）を push 無しで再ロード**する。Android の確定契約
   「**戻る＝再フェッチ**」と同じ流儀で、HTTP キャッシュ（`android-http-state` で配線済）が fresh なら
   wire へ出ないので体感コストは小さい。
@@ -140,7 +149,9 @@ Java 側は `onNavigated` の code から `egressShown` を**毎回導出**す�
   ⚠️ 初回 gate では `currentUrl` が null のままなので、同意ページ表示中に surface が再生成されると
   `surfaceChanged` の「`currentUrl == null` なら初回ロード」枝が `INITIAL_URL` を撃って**同意ページから
   勝手に離脱**する（レビュー Round4 Minor-7）。害は小さい（gate 対象へは行かない＝安全側）が、
-  実装時に `egressShown` なら初回ロード枝を撃たない 1 条件を足して挙動を一意にする。
+  実装時に **`currentUrl == null && egressShown` なら初回ロード枝でなく `engine.rerender(...)` へ振る**
+  （「撃たない」だけにすると再生成された surface に blit が来ず**白画面**になる＝レビュー Round5 Minor-C）。
+  `egressShown` が Application scope なので回転後の新 Activity でも正しく判定できる。
 
 **⚠️ スクロール位置（レビュー 新-2）**: `EngineThread.postNavigate` は navigate ごとに `scrollY = 0` にするので、
 **同意ページを描いた時点で既に 0**。∴ 「cancel の navigate だけ scroll を保持」は**原理的に何も保存しない**
@@ -158,9 +169,16 @@ cancel の再ロード完了後に `engine.scrollTo(saved)` する（`scrollTo` 
 `egress_shown`）:
 
 - **`CODE_EGRESS_BLOCKED`（-10）＝同意ページを表示中**: `setCurrentUrl`/`addressBar.setText` を**しない**
-  （アドレスバーは gate 前の URL を保つ）。**履歴も積まない**。**`egressShown = true`** を導出。
-  **ここで `scrollY` を退避する**（下記 ⚠️）。
-- **`CODE_EGRESS_CANCELLED`（-12）＝やめる**: `app.currentUrl()`（null/空なら `INITIAL_URL`）を **push 無しで**
+  （アドレスバーは gate 前の URL を保つ）。**履歴も積まない**。**`egressShown = true`**。
+  **`egressShown` が false→true に遷移するときだけ `scrollY` を退避する**（下記 ⚠️）。
+- **`CODE_EGRESS_CANCELLED`（-12）＝やめる**: **BLOCKED と同じく `setCurrentUrl`/`addressBar` を更新せず、
+  履歴も積まない**（レビュー Round5 Major-B）——cancel 後も Session の doc は同意ページのままなので
+  `onNavigated` の url は `about:egress` で届く。無条件に反映すると `app.currentUrl()` が `about:egress` に
+  なり、直後の再取得が `engine.load("about:egress")`→InvalidUrl で**行き止まり**になる。
+  ∴ **`app.currentUrl()` は URL 反映より前に読む**（実装は「URL 反映と push を code 分岐の内側へ移す」）。
+  ⚠️ push の非対称: Allow/Strip/*-Always は「P を積んで T へ着地」なので**積むのが正しい**。
+  CANCELLED だけ積まない（積むと直後に P へ戻るので BACK が空振りする）。
+  `app.currentUrl()`（null/空なら `INITIAL_URL`）を **push 無しで**
   再ロードし、`loadUrl` が**受理されたときだけ**（`navInFlight` 中は false を返す＝他ページを誤スクロール
   しない）完了後に退避 `scrollY` を `engine.scrollTo` で戻す（`scrollTo` は engine thread の FIFO で
   navigate の後に走るので完了待ちフラグは不要）。
@@ -173,6 +191,12 @@ cancel の再ロード完了後に `engine.scrollTo(saved)` する（`scrollTo` 
 ③「やめる」tap→`loadUrl`→**退避が 0 に上書き** ④`scrollTo(0)`＝何も復元しない。
 `notifyNavigated` は `notifyScroll` より**先に** post される（同一 `mainHandler` の FIFO）ので、
 **BLOCKED 枝の時点の `lastScrollY` はまだ gate 前の値**＝ここで退避すれば決定 tap の影響を受けない。
+
+⚠️ **ただし「BLOCKED 枝に入るたび」に退避してはいけない（レビュー Round5 Major-A）**: gate ナビ自身が
+`scrollY=0` にした後 `notifyScroll(0)` が届くので `lastScrollY` は 0 になり、その後の回転・HOME 復帰で
+`rerender` が**再び BLOCKED を返す**と退避が 0 に上書きされて復元が無意味になる。∴ 退避は
+**`egressShown` が false→true に遷移した瞬間だけ**。この遷移判定のため **`egressShown` も
+`BrowserApp`（Application scope）に置く**（回転で Activity が作り直されても遷移が偽陽性にならない）。
 
 **⚠️ 同意ページでの BACK は「やめる」と同義にする（レビュー Round4 Major-2）**:
 push 遅延により gate ナビは履歴を積まないので、同意ページで BACK すると `popBack()` が
@@ -282,8 +306,12 @@ scroll 復元）を行う。Android のダイアログの作法（BACK＝取り�
      同じ確認を「同意ページからアドレスバーで別 URL へ」「同意ページで ⟳」でも行う（幽霊が残らないこと）
   7. **再 gate**: `/track2` へナビ → 同意ページ →「このまま行く」→ 2 hop 目で**再び同意ページ**が出る
      （`once` は 1 回で消費される）→「やめる」→ **gate 前ページ**へ戻る（同意ページに固着しない）
-  8. **回転**: 同意ページ表示中に端末を回す → レイアウトが追従する → その後「やめる」→ 復元ページが**新しい幅**で正しい
-  9. **同意ページで BACK** → 「やめる」と同じ挙動（gate 前ページへ戻る・O へ飛ばない・履歴も失わない）
+  8. **回転**: 同意ページ表示中に端末を回す → レイアウトが追従する → その後「やめる」→ 復元ページが
+     **新しい幅**で正しく、**スクロール位置も復元される**（Major-A の回帰＝回転で退避が 0 に潰れていれば落ちる）
+  8-b. **初回 gate**: `am force-stop` → **VIEW インテントで直接 `/track`**（＝`currentUrl` が null の gate）→
+     同意ページ →「やめる」→ `INITIAL_URL` へ。同じ状態で回転して**白画面にならない**（Minor-C）
+  9. **同意ページで BACK** → 「やめる」と同じ挙動（gate 前ページへ戻る・O へ飛ばない・履歴も失わない・
+     **スクロール位置も復元**）
   10. 回帰: same-site ナビ・サブリソース（画像タップ取得）が gate に掛からない／⟳ が壊れていない／
      **実 Web ページ相当（LAN fixture）の相対リンクが従来どおり辿れる**（engine 修理の非退行）
 
@@ -305,6 +333,8 @@ scroll 復元）を行う。Android のダイアログの作法（BACK＝取り�
 - 同意ページの体裁（CSS・ボタン風の見た目）——host と同じ素の HTML。
 - `EgressPolicy` を `Prompt` へ戻す UI（host にも無い・backlog）。
 - **cancel での動画再生状態の復元**（gate 時点で overlay が破壊的 rebuild される・§1.4）。
+- **`navInFlight` の Application scope 化**（`pendingPush` を上げた理由は `navInFlight` にも当てはまるが、
+  既存挙動の変更になるので本 closure では触らない・backlog）。
 - **cancel の再フェッチを避ける最適化**（Document 退避）——architecture/01 §8 の Android 契約
   「Document を保持せず再フェッチ」に沿って**採らない**判断（§1.4）。
 - architecture/01 のリンク契約の昇格（検証後・[`roadmap/24`](../design/roadmap/24_internal_pages.md) の昇格予約）。
