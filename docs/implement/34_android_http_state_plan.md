@@ -1,5 +1,6 @@
 # implement/34 — Android の HTTP 状態層配線（storemin＋AndroidStorage＋fetchmin 経由化）
 
+> 状態: 実3 検証済（実機 KYV43/API25・2026-08-29） · 最終更新: 2026-08-29 · SoT: [`roadmap/06`](../design/roadmap/06_http_state.md)（本 doc は実装記録）
 > **これは何か**: closure **`android-http-state`** の実装計画と as-built。[`roadmap/06 §8`](../design/roadmap/06_http_state.md)（HAL への波及）に残っていた **hal-android 配線**を実装し、Android 実機で Cookie・HTTP キャッシュ・egress enforce・net ログを host と同一ロジックで通す。
 > SoT: [`roadmap/06`](../design/roadmap/06_http_state.md)（HTTP 状態層・§8 が本 closure の契約）・[`roadmap/02`](../design/roadmap/02_android_port.md)（Android 側の HAL 実装形・JNI 境界・スレッド契約・ライフサイクル）・[`roadmap/21 §5`](../design/roadmap/21_site_policy.md)（egress gate/strip）・[`DEVELOPMENT §4.1-4`](../design/DEVELOPMENT.md)（非 atomic 永続化のバグ族）。
 > commit＝`b211ea0`（storemin 切り出し＋hal-host 移設）・`c738fac`（Android 配線本体）。
@@ -67,10 +68,16 @@ FS 抽象を混ぜると境界 doc（[`architecture/02`](../design/architecture/
 定めている。本 closure の選択（`storemin` の doc に契約として明記）:
 
 - **crash consistency（プロセス死・ページキャッシュ生存）＝保証する**: temp+rename（POSIX rename は atomic）。
-- **power-loss durability（電源断）＝保証する**: `RawFs::write_file` の契約に **fsync 相当**を含め、
-  hal-host は `File::sync_all`・hal-android は `libc::fsync` で満たす。理由＝ターゲットはレガシー端末で
-  電池抜き/電池切れが日常であり、遅延割り当て（ext4/f2fs）下で temp を同期せず rename すると
-  **rename 後の本体が 0 長**になり得る（cookie jar 全損）。ここを非目標にはできない。
+- **power-loss durability（電源断）＝cookie/policy については保証する**: `RawFs::write_file` の契約に
+  **fsync 相当**を含め、hal-host は `File::sync_all`・hal-android は `libc::fsync` で満たす。理由＝
+  ターゲットはレガシー端末で電池抜き/電池切れが日常であり、遅延割り当て（ext4/f2fs）下で temp を
+  同期せず rename すると **rename 後の本体が 0 長**になり得る（cookie jar 全損）。
+- **再生成可能なデータ（HTTP キャッシュの本体と index）は fsync しない**（コードレビュー M-2）:
+  `KeyStore::put_fast`／`RawFs::write_file_fast`／`StateStore::put_volatile`（いずれも**既定は安全側へ
+  委譲**するので実装は必要なときだけ上書きする）。理由＝cache の put は 1 ナビゲーションで
+  サブリソースぶん走り、**blit も担う単一 engine スレッド**を直列に塞ぐ。失っても再取得できる
+  （キャッシュは「速くする」だけで結果を変えない）。∴ **fsync は cookie/policy 変更時のみ＝
+  1 ナビゲーションあたり実質 0〜1 回**。頻度が構造的に上限を持つので実測に頼らず判断できる。
 - **rename 自体の durability（親 dir の fsync）＝非目標**: 電源断で rename が失われても本体は「旧完全」
   のままで「旧完全 or 新完全」の保証を破らない（1 世代ぶんの更新が消えるだけ）。
 
@@ -124,9 +131,16 @@ writer-only skew になるので入れない」としていた。**これを撤�
 作らず、`create` は 0 を返して Java がエラー表示する（フォント不在時と同じ作法）。
 
 - **⚠️ 書き込みプローブ（設計レビュー M-2 の回収）**: `mkdir` が成功（or EEXIST）でも書けない dir
-  （ストレージ枯渇・権限・SELinux）なら以後の get/put が黙って失敗し **cookie/cache が silently
-  ineffective** になる。∴ `AndroidStorage::new` で `put→get→remove`（キー `probe`）を 1 往復して
-  **実際に書けること**を確かめ、駄目なら `None`。「best-effort mkdir」だけでは fail-fast にならない。
+  （資源枯渇・権限・SELinux）なら以後の get/put が黙って失敗し **cookie/cache が silently
+  ineffective** になる。∴ `AndroidStorage::new` で `storemin::KeyStore::probe`（write→read→unlink・
+  **temp 名**で行うので残骸は起動時 GC が回収する）を 1 往復して**実際に書けること**を確かめる。
+  「best-effort mkdir」だけでは fail-fast にならない。
+- **⚠️ 検出と fail-fast は別判断（コードレビュー M-3）**: プローブ失敗を一律 `None` にすると、
+  **ストレージ枯渇（ENOSPC/EDQUOT）でブラウザが起動すらしなくなる**——レガシー端末では日常的な
+  一過性条件で、privacy/性能の劣化より重い故障になる。∴ errno で分ける: 資源枯渇は
+  **store を返して継続**（jar はメモリ上で機能し put だけ失敗＝空きが戻れば永続が自然復帰・
+  `log::error!` で観測可能）／設定・権限起因（EACCES/EROFS 等）は**直さない限り回復しない**ので
+  従来どおり `None` で fail-fast。
 
 ### 1.8 state は `<filesDir>/state/` に隔離する
 
@@ -197,15 +211,16 @@ filesDir 直下は Java が将来別用途で使う。キー字種（`.` 不可�
 |---|---|---|
 | state dir | `<filesDir>/state` | Java 用途との名前空間分離（§1.8） |
 | ファイル mode | `0o600` / dir `0o700` | アプリ専用領域・他アプリから読ませない |
-| read/write の 1 回のバッファ | 64 KiB | **syscall 回数**の削減（読み出し全量は Vec に積むので瞬間メモリはバッファ幅と独立） |
-| プローブキー | `probe` | 書き込み可否の実検出（§1.7）。他キーと衝突しない |
+| write の 1 回ぶんのバッファ | 64 KiB（`IO_CHUNK`） | **syscall 回数**の削減（書き出しは呼び手の借用をそのまま渡す） |
+| read のバッファ幅 | `fstat` サイズを 4 KiB〜64 KiB にクランプ | 小 blob（cookies/index）に毎回 64 KiB を確保しない・大 blob では syscall 回数を抑える（コードレビュー n-2） |
+| プローブの書き込み名 | `temp_name("probe", tag)` | 書き込み可否の実検出（§1.7）。**temp 書式**ゆえ残骸は起動時 GC が回収する（n-3） |
 
 ※ Cookie/cache の上限値は fetchmin の既存定数（[`roadmap/06 §9`](../design/roadmap/06_http_state.md)）をそのまま継承。
 
 ## 5. 検証（実施済み）
 
-- `cargo test --workspace -- --test-threads=1` **466 緑**（着手時 442 → storemin 10・hal-android storage 8・
-  hal-android net +5〔既存 2 本を新経路へ差し替え＋7 本追加〕・fetchmin 1）。
+- `cargo test --workspace -- --test-threads=1` **474 緑**（着手時 442 → storemin 12・hal-android storage 11・
+  hal-android net +5〔既存 2 本を新経路へ差し替え＋7 本追加〕・hal-android session 1・hal-host 1・fetchmin 2）。
 - `cargo build -p hal-android --release --target armv7-linux-androideabi` 成功（no_std 純度＋libc の
   `opendir`/`readdir`/`fsync`/`__errno` が bionic 向けに露出することの実証）。
 - `android/build_apk.sh`＝署名済み APK 1.4MB が組み上がる。
@@ -226,7 +241,10 @@ filesDir 直下は Java が将来別用途で使う。キー字種（`.` 不可�
 | 4 | **リロード（⟳）** | タップで `If-None-Match: "v1"` 付き条件付き GET がサーバに届く（`ForceRevalidate` が JNI→Session→AndroidNet を貫通） |
 | 5 | **egress enforce** | `http://127.0.0.1:8347/track` → cross-site `localhost` へ 302。logcat `egress_strip=1`・サーバ受信は `/land?keep=1` で **`utm_source` 消失・`Cookie:` ヘッダ無し**（jar に localhost の cookie があるのに運ばれない） |
 | 6 | **永続（プロセス kill 跨ぎ）** | `am force-stop` → 再起動（新 pid）→ `/echo` に `Cookie: sid=abc123`。`temp GC=0 件`＝orphan temp 無し |
-| 7 | 回帰 | `tests/images.html` が placeholder 込みで描画（load 時の画像 fetch ゼロ）・placeholder タップで**当該 1 枚だけ** fetch（`lazy-resources` の実機挙動を保存） |
+| 7 | 回帰（画像） | `tests/images.html` が placeholder 込みで描画（load 時の画像 fetch ゼロ）・placeholder タップで**当該 1 枚だけ** fetch（`lazy-resources` の実機挙動を保存） |
+| 8 | 回帰（動画） | `tests/video_play.html` で動画オーバーレイが描画・`MediaPlayer: isPlaying: 1`（`video-overlay` の実機挙動を保存） |
+| 10 | **M-1 修正（VIEW インテント）** | 戻るで Activity を破棄（`ps` でプロセス生存を確認）した後に `am start -a VIEW -d .../basic.html` → **新 URL を fetch**（修正前は `currentUrl != null` ゆえ rerender に落ちて古いページが出る経路） |
+| 9 | クリーン初回起動 | `pm clear` 後の起動で state dir を**新規作成**（mkdir 経路）してプローブ通過・cookie は消えている（`/echo` に Cookie 無し）＝`pm clear` が state ごと初期化する回復手段の実証 |
 
 ⚠️ **起動時 temp GC の実機実行は未観測**（orphan temp を仕込むには app private dir への書き込みが必要で、
 `android:debuggable` を付けていないため `run-as` が使えない。**browser に debuggable は付けない**判断）。
@@ -255,6 +273,9 @@ GC は同一 libc コード＋同一述語のホストテスト（`init_sweeps_o
 - **shell 永続（ブックマーク・履歴・resource policy）の Android 配線** → `hal::Storage` スロットは埋まったが
   Java 側 reader は無い。次の closure の最短路になった。
 - **`file://`** → Android では従来どおり非対応（httpmin が `UnsupportedScheme`）。
+- **ストレージ枯渇時は「永続なしで継続」**（§1.7）: cookie/cache が効かないまま閲覧は続く。
+  UI 通知は無い（logcat の error のみ）——**空き容量が戻るまで privacy/性能の設定が保持されない**
+  ことをユーザーに伝える手段は後続（Toast/パネル）。`pm clear` では空き容量は増えない。
 - **API19（Android 4.4）実機検証** → **機体調達不可が確定**（user 2026-08-29「Android 4 は用意できなかった。
   手元の最低は Android 6」）。∴ 下限 API19 の担保は従来どおり**ビルド＋シンボル監査**（bionic スタブ照合）で
   行い、実機検証は API25（KYV43）で行う。API23（Android 6）機体が使える時は、minSdk<23 の非抽出型
@@ -267,7 +288,7 @@ GC は同一 libc コード＋同一述語のホストテスト（`init_sweeps_o
 | 指摘 | 回収 |
 |---|---|
 | **M-1** `RawFs` を `bool` 返しにすると既存 stderr 文言（path＋`io::Error`）を保存できない＝計画の自己矛盾 | `RawFs::Error` を関連型にし `StoreError<E>` が `source` を運ぶ形へ（§1.2）。文言は同一に復元 |
-| **M-2** 「fail-fast」と「mkdir は best-effort」が矛盾し、書けない dir で silently ineffective になる | `new` に**書き込みプローブ**（put→get→remove）を追加（§1.7）。ホストテスト `unwritable_dir_is_none` |
+| **M-2** 「fail-fast」と「mkdir は best-effort」が矛盾し、書けない dir で silently ineffective になる | `new` に**書き込みプローブ**を追加（§1.7）。⚠️当初挙げた回収証拠 `unwritable_dir_is_none` は **mkdir 失敗しか突いていなかった**（コードレビュー m-1）→「mkdir は通るが書けない dir」を突く `existing_but_unwritable_dir_is_none` を追加し、ミューテーションで落ちることを確認 |
 | **M-3** §4.1-4 が要求する crash consistency と durability の**分離宣言**が無く、`force-stop` 検証は落ちない試験 | `write_file` の契約に fsync を入れ、3 段に分けて宣言（§1.3）。検証名も「プロセス kill」に正した（§5.1-6） |
 | **M-4** silent strip は Disposition にも spec ログにも現れず **enforce を観測できない**／§3.4-3 が実行不能／roadmap/21 §5 からの platform 逸脱が未起票 | `EgressGuard` に strip カウンタ＋`take_stripped` を追加し logcat `egress_strip=N` へ（§1.4）。実機検証はローカル echo サーバで受信ヘッダ/クエリを実測（§5.1-5）。逸脱は roadmap/21 §5 に起票 |
 | m-1 既存テストは 8 本でなく 7 本 | 修正（§3.1） |
@@ -283,9 +304,35 @@ GC は同一 libc コード＋同一述語のホストテスト（`init_sweeps_o
 | m-11 SoT doc の更新ステップが計画に無い | roadmap/06・roadmap/02・roadmap/21・roadmap/03・GLOSSARY を更新（§9） |
 | n-1〜n-6 | 引用の正確化・`write_new`→`write_file` 改名・`hal::Storage` reader 不在の declare・`interactive=false` の理由付け訂正・バッファ根拠の訂正・時計依存の明記（§1.2・§3.2・§4・§6-4） |
 
-### 8.2 コードレビュー（実装 2 commit に対して）
+### 8.2 コードレビュー（実装 2 commit＋回収 commit `960dda5`）＝**APPROVE with minor → 全件回収**
 
-→ 結果は §10 に追記（本 doc の作成時点で並行実施）。
+unsafe 面（fd リーク経路の全走査・EINTR/部分 write/進捗ゼロ・errno 取得位置・`d_name` の `addr_of!`）・
+crash consistency（`is_valid_key`×`is_temp_name` の交差不可・sweep が本体を消さない・`join_cpath` の防御）・
+hal-host 移設の挙動保存（stderr 4 文言の逐一一致）・egress enforce の正当性（`interactive=false` で
+`Stop` は構造的に発生しない・classify は hop あたり 1 回）・host 非退行（`hal-host/src/net.rs` 差分ゼロ）・
+JNI シグネチャ一致は**いずれも実コードで裏取り済み**と報告された。以下は指摘と回収。
+
+| 指摘 | 回収 |
+|---|---|
+| **M-1**（実バグ）VIEW インテントの URL が「戻るで Activity 破棄・プロセス生存」後に無視され**古いページが出る**（初回ロード判定が `app.currentUrl() == null` だけ） | `onCreate` で `savedInstanceState == null` のときだけ intent URL を `pendingUrl` に控え、`surfaceChanged` が優先消費（回転では控えない＝再取得しない）。**実機で修正を確認**（§5.1-10） |
+| **M-2** put ごとの fsync が **blit も担う単一 engine スレッド**を塞ぐ／`fetchmin` は cache ヒットでも index を無条件 put する | **再生成可能なデータに durability は不要**という切り分けを入れた（§1.3）。`KeyStore::put_fast`／`RawFs::write_file_fast`／`StateStore::put_volatile`（いずれも既定は安全側へ委譲）を additive 追加し、**HTTP キャッシュの本体と index だけ fsync を省く**。∴ fsync は cookie/policy 変更時のみ＝**1 ナビゲーションあたり実質 0〜1 回**（従来はサブリソース毎に 1〜2 回）。頻度が構造的に上限を持つので、実測に頼らず解消できた |
+| **M-3** プローブ失敗＝**ブラウザが起動不能**（ENOSPC で brick）。検出と fail-fast は別判断 | 資源枯渇（ENOSPC/EDQUOT）は**一過性**ゆえ store を返して継続（jar はメモリで機能し、空きが戻れば永続が自然復帰・`log::error!` で観測可能）。設定/権限起因（EACCES 等）は従来どおり fail-fast（§1.7） |
+| m-1 プローブ（M-2 回収の中核）がテストで踏まれていない（`unwritable_dir_is_none` は mkdir 失敗しか突いていない） | 既存 dir を r-x にする `existing_but_unwritable_dir_is_none` を追加。**プローブを潰すと落ちる**ことをミューテーションで確認（root では skip） |
+| m-2 `navigate_reload` のフラグ寿命（§1.6 の構造的主張）にテストが無い | 記録 mock（`Cell` 共有）で「fetch 中 true・戻り後 false」を固定 |
+| m-3 `egress_strip` が「実際に剥がした数」でなく「Strip と分類した数」（chain 超過は落とすものが無い） | 純関数 `strip_drops_anything`（cookie を実際に落としたか／query が実際に変わったか）で数える。テスト追加 |
+| m-4 `stripped` は host に reader が無く累積する | host も fetch ごとに `take_stripped` で回収（表示は net-inspector の後続 follow-up と明記） |
+| m-5 `onNewIntent` がロードしていない URL をアドレスバーに残す | `loadUrl` を bool 化し、**受理されたときだけ** `setText` |
+| m-6 `sweep_temp` の戻り値が幻の削除を数える | 「unlink を試みた temp 名の数」と doc・戻り値の意味を正した（unlink は不在も成功） |
+| m-7 `RawFs` 層の traversal/NUL 防御が無テスト（`list()` 由来の任意名が unlink へ渡る＝実際の外部入力面） | `AndroidFs`／`HostFs` 直叩きのテストを両側に追加 |
+| m-8 `readdir` の終端とエラーを区別しない（掃除できていないのに `temp GC=0` に見える） | `set_errno(0)`→NULL 時に errno を見て `log::warn`（best-effort は維持） |
+| n-1 `&dyn SessionNet`→`&dyn Net` は **trait upcasting（Rust 1.86+）** 依存＝暗黙の MSRV 床 | `SessionNet::as_net()` を明示に持たせて言語機能依存を除去（移植性最上位） |
+| n-2 read が毎回 64KiB 確保 | `fstat` サイズで幅を決める（`MIN_IO_CHUNK`〜`IO_CHUNK` にクランプ） |
+| n-3 プローブキーが残ると GC 対象外 | プローブを storemin へ移し **temp 名**で行う（残骸は起動時 GC が回収） |
+| n-4 `is_temp_name` が生成書式より広い | doc に明記（store は専用 dir を専有する前提） |
+| n-5 doc の回収証拠が不正確 | m-1 のテスト追加に合わせて §8.1 の記述を訂正（本表） |
+
+⚠️ 回収作業で **clippy が新たに 1 件検出**（`while sync {}` は `while_immutable_condition` で deny）
+→ `if sync { loop { … } }` へ。**本 closure 由来 clippy はゼロ**を維持。
 
 ## 9. 更新した設計 doc（SoT 追従）
 

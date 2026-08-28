@@ -47,3 +47,23 @@ target 下限 Android 4.4/API19 の**エミュレータ検証は、この端末�
 - **arm64-v8a の API19 イメージは存在しない**（arm64 は API21 から）。∴ arm64 ホストに合致する API19 イメージが無い。
 - 導入済みイメージ（armeabi-v7a/x86・各 ~200MB）は `~/Library/Android/sdk/system-images/android-19/` に残置（使えないので削除可）。sdkmanager/avdmanager は JBR 必須（`JAVA_HOME=Android Studio JBR`）。
 - **API19 検証の現実的経路＝実機 Android 4.4 端末 or Intel Mac/Linux（x86）ホスト or クラウド device farm**。手元の実機は KYV43=Android 7.1.2/API25 のみ。
+- ⚠️ **API19 機体の調達は不可が確定（user 2026-08-29）**: 「Android 4 は用意できなかった。手元の最低は Android 6（API23）」。∴ **API19 実機検証は恒久的に行えない**——下限の担保はビルド（API19 clang）＋bionic シンボル照合のみで、**実機検証は API25 が下限**（Android 6 機体が使える時は minSdk<23 の非抽出型 .so 境界の確認先として価値がある）。正典＝docs/design/roadmap/02 冒頭。
+
+## 実機駆動は VIEW インテントで（2026-08-29・closure android-http-state 以降）
+
+- **アドレスバーへの `input text` は不要になった**（日本語 IME 下の GO はリトライ前提だった）。
+  APK に VIEW インテント filter＋`singleTop`/`onNewIntent` を入れたので:
+  `$ADB shell am start -a android.intent.action.VIEW -d "<url>" jp.legacybrother.shell/.BrowserActivity`
+  で任意 URL へ**確実に**遷移できる（起動中なら同一インスタンスへ）。連続ナビも同じコマンドで。
+- **送出ヘッダまで実測したいとき**（cookie/egress のような目に見えない挙動）: `adb reverse` の先に
+  **受信内容を本文へ echo する自作サーバ**を置く（`http.server` の静的配信では送出ヘッダが見えない）。
+  受信 `Cookie:`・query を HTML に描けば **screencap でも** サーバログでも二重に確認できる。
+  cross-site を作るには `127.0.0.1` と `localhost` を使い分ける（`fetchmin::policy` は IP を完全一致のみ
+  same-site とするので、この 2 つは cross-site 扱い＝egress strip が発火する）。
+- ⚠️ **ポート衝突**: この端末は 8000 番に別サービス（uvicorn）が常駐している。検証ポートは 8347/8348 等の
+  空きを `lsof -nP -iTCP:<port> -sTCP:LISTEN` で確認してから使う。
+- **状態の初期化**: `$ADB shell pm clear jp.legacybrother.shell`（`<filesDir>/state` ごと消える＝cookie/cache/
+  policy をリセット）。`am force-stop` はプロセス kill のみ（永続は残る＝kill 跨ぎ永続の検証に使う）。
+- `run-as` は使えない（APK に `android:debuggable` を付けていない＝**browser に debuggable は付けない**判断）。
+  ∴ app private dir の中身を直接覗く検証は不可。代替は logcat（`AndroidStorage:`・`net ... disp=...
+  egress_strip=N`）と、上記 echo サーバ。

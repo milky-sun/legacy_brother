@@ -145,13 +145,18 @@ freshness・egress 分類はすべて既に no_std 純粋計算（fetchmin）で
   （temp write→rename）・起動時 temp GC の述語・temp 名採番を**一箇所**に置き、`RawFs` trait（read/
   write_file/rename/unlink/list）だけを OS 実装（hal-host=`std::fs` / hal-android=libc）に残す。
   §4.1-4 のバグ族は「壊れ方が OS に依らない」ため、実装ごとに書くと必ず分岐・退行する。
-- **durability の宣言**: `RawFs::write_file` の契約に **fsync 相当**を含める（遅延割り当て下で rename 後に
-  本体が 0 長＝cookie jar 全損を防ぐ）。crash consistency は rename atomicity・**親 dir の fsync は非目標**
-  （rename が失われても「旧完全」で保証を破らない）。
+- **durability の宣言（3 段）**: `RawFs::write_file` の契約に **fsync 相当**を含める（遅延割り当て下で
+  rename 後に本体が 0 長＝cookie jar 全損を防ぐ）。crash consistency は rename atomicity・**親 dir の
+  fsync は非目標**（rename が失われても「旧完全」で保証を破らない）。**再生成可能なデータ
+  （キャッシュ本体と index）は fsync しない**（`StateStore::put_volatile`／`KeyStore::put_fast`＝
+  いずれも既定は安全側へ委譲）——cache の put は 1 ナビゲーションでサブリソースぶん走り、
+  blit も担う単一 engine スレッドを直列に塞ぐため。∴ fsync は **cookie/policy 変更時のみ**。
 - **`AndroidStorage`**（`crates/hal-android/src/storage.rs`）: libc で `RawFs` を実装し
   `hal::Storage`＋`fetchmin::StateStore` の 2 面を提供。state は `<filesDir>/state`。
-  `new` は mkdir 後に **書き込みプローブ**（put→get→remove）を行い、書けない dir なら `None`
-  ——mkdir 成功でも書けなければ cookie/cache が silently ineffective になるため。
+  `new` は mkdir 後に **書き込みプローブ**（`KeyStore::probe`＝write→read→unlink・temp 名で行う）を
+  行う——mkdir 成功でも書けなければ cookie/cache が silently ineffective になるため。失敗の扱いは
+  errno で分ける: **資源枯渇（ENOSPC/EDQUOT）は継続**（永続なしで閲覧は可・空きが戻れば復帰）・
+  設定/権限起因は `None` で fail-fast（ブラウザが起動しない方が重い故障になるケースを避ける）。
   libc は macOS/Linux でも同一 API ゆえ**全ターゲットでコンパイルし、ホストで実ファイル I/O を単体テスト**する。
 - **`AndroidNet`**: 状態層（jar・cache・egress policy・force_revalidate）を内包し `fetchmin::fetch` 経由。
   永続先は構築時注入（`create(fontTtf, filesDirUtf8)`・不正は fail-fast でハンドル 0）。
