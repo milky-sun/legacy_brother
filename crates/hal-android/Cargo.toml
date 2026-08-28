@@ -27,6 +27,8 @@ httpmin = { path = "../httpmin" }
 # ロジックは host と同一コード（no_std 純粋計算）を呼ぶだけ＝移植性最上位の実践（implement/34）。
 fetchmin = { path = "../fetchmin" }
 storemin = { path = "../storemin" }
+# 内部ページ（エラー/egress 同意）の HTML と決定リンクの解釈＝host shell と共有（roadmap/24）
+pagemin = { path = "../pagemin" }
 # --- 増分3: JNI 境界（Session が Engine を保持）---
 engine = { path = "../engine" }
 # JNI 型・vtable の定義のみ（no_std・vetted FFI bindings）。自前 extern 関数は静的解決のまま
@@ -42,3 +44,7 @@ webpki-roots = "0.26"
 # NOTE: panic=abort は workspace member では [profile.*] に書けない（ルートで一括になり host を巻き込む）。
 # android target 限定で必要なため .cargo/config.toml の rustflags(-C panic=abort) に寄せている
 # （no_std cdylib は unwind を持ち込めない＝experiments 実測の流儀）。
+
+[dev-dependencies]
+# ホストテストで RequestSpec を組む（urlmin は httpmin 経由の型なので直接依存させる）
+urlmin = { path = "../urlmin" }

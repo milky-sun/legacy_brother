@@ -13,6 +13,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use engine::{Document, Engine, Frame, LoadError, ResourceCandidate, VideoArea};
+use fetchmin::{EgressPolicy, OnceDecision};
 use hal::{FontProvider, NetError};
 
 use crate::net::SessionNet;
@@ -28,9 +29,12 @@ pub const CODE_UNSUPPORTED_SCHEME: i32 = -6;
 pub const CODE_UNSUPPORTED_CONTENT: i32 = -7;
 pub const CODE_INVALID_URL: i32 = -8;
 pub const CODE_INTERNAL: i32 = -9;
-/// egress gate 停止（roadmap/21 §5）。hal-android は fetchmin 経由になったが
-/// `interactive=false` 固定ゆえ Stop は発生しない（同意 overlay closure で到達する）。
+/// egress gate 停止（roadmap/21 §5）＝**同意ページを表示中**。`navigate` だけでなく
+/// `rerender` もこの状態では本コードを返す（Java が状態を code から導出できるように）。
 pub const CODE_EGRESS_BLOCKED: i32 = -10;
+/// egress 同意で「やめる」（または stale な決定リンク）＝**画面は同意ページのまま**。
+/// Java が gate 前ページを push 無しで再取得する（implement/35 §1.4）。
+pub const CODE_EGRESS_CANCELLED: i32 = -12;
 
 /// フォントバイト列を貸すだけの FontProvider（create で受けた TTF を ensure_font に渡す用）。
 struct FontBytes<'a>(&'a [u8]);
@@ -52,6 +56,16 @@ pub struct Session {
     /// `image_manifest` は doc の純関数ゆえ再計算は決定的で、count→index の 2 コールに
     /// 安定したスナップショットを与える（video の `frame.videos` と同型）。navigate 前は空。
     manifest: Vec<ResourceCandidate>,
+    /// **今の Document が egress 同意ページか**（implement/35 §1.4）。`rerender` もこの間は
+    /// `CODE_EGRESS_BLOCKED` を返す——回転・HOME 復帰で `notifyNavigated` が走ったとき Java が
+    /// 「それ以外」枝に落ちて `currentUrl` を `about:egress` で塗り潰すのを防ぐ（塗り潰されると
+    /// 「やめる」が `about:egress` をロードして行き止まりになる）。状態は「文書の事実」なので
+    /// Java に複製せず文書の在処に置く。
+    egress_shown: bool,
+    /// gate で停止した元 URL（決定後の再ナビ起点）。
+    pending_top: Option<String>,
+    /// gate hop の宛先 host（`allow-always`/`strip-always` の per-site policy キー）。
+    pending_host: Option<String>,
 }
 
 impl Session {
@@ -67,6 +81,9 @@ impl Session {
             doc: None,
             frame: None,
             manifest: Vec::new(),
+            egress_shown: false,
+            pending_top: None,
+            pending_host: None,
         })
     }
 
@@ -79,25 +96,102 @@ impl Session {
         };
     }
 
-    /// load＋render。失敗でもエラーページを描画して Frame を有効に保つ。戻り＝エラーコード。
+    /// load＋render（**外部起点**＝JNI/Java からの入口）。失敗でもページを描画して Frame を有効に保つ。
+    ///
+    /// 順序は固定（implement/35 §1.3）:
+    /// 1. `about:egress/*` の傍受→決定処理（ここで pending を `take`）
+    /// 2. 実 URL のナビなら **pending をクリア**——同意ページからアドレスバー／⟳／別リンク／BACK で
+    ///    離脱したときの stale を落とす。⚠️ **このクリアが外部起点側にあることが BACK-cancel の
+    ///    安全性の前提**（BACK による cancel は Java が「gate 前 URL の再取得」を外部起点で行う）。
+    /// 3. `navigate_inner` へ（arm→load）。
     pub fn navigate(&mut self, url: &str, css_width: u32, scale: f32) -> i32 {
-        match self.engine.load(url, self.net.as_net()) {
+        if let Some(suffix) = url.strip_prefix(pagemin::EGRESS_PREFIX) {
+            // 綴り→決定の解釈は pagemin が唯一の正（生成側と同じ 1 箇所・未知は Cancel）
+            let decision = pagemin::EgressDecision::parse_suffix(suffix);
+            return self.handle_egress_decision(decision, css_width, scale);
+        }
+        self.pending_top = None;
+        self.pending_host = None;
+        self.navigate_inner(url, css_width, scale)
+    }
+
+    /// load＋render の実体（**決定後の内部再ナビもここへ来る**＝pending をクリアしない）。
+    fn navigate_inner(&mut self, url: &str, css_width: u32, scale: f32) -> i32 {
+        // 対話 gate をこの URL にアンカーする（`engine.load` へ渡すのと byte 同一＝配線不変条件）。
+        self.net.arm_egress_gate(Some(url));
+        let result = self.engine.load(url, self.net.as_net());
+        // arm の寿命は 1 ナビゲーション（サブリソースの `load_image` は arm しないので、
+        // 残しておくと URL が偶然一致した時に gate が立ち画像だけ黙って落ちる）。
+        self.net.arm_egress_gate(None);
+        match result {
             Ok(doc) => {
                 self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
                 self.doc = Some(doc);
                 self.refresh_manifest();
+                self.egress_shown = false;
                 CODE_OK
+            }
+            Err(LoadError::Net(NetError::EgressBlocked)) => {
+                // 停止した hop の送出記述子を回収して同意ページを描く（host と同一 HTML＝pagemin）。
+                let spec = self.net.take_pending_request();
+                self.pending_host = spec.as_ref().map(|s| String::from(s.url.host.as_str()));
+                self.pending_top = Some(String::from(url));
+                let html = pagemin::egress_consent_page(spec.as_ref());
+                let doc = self.engine.parse_html(html.as_bytes(), pagemin::EGRESS_PAGE_URL);
+                self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
+                self.doc = Some(doc);
+                self.refresh_manifest();
+                self.egress_shown = true;
+                CODE_EGRESS_BLOCKED
             }
             Err(e) => {
                 let code = load_error_code(&e);
-                let html = error_page_html(url, &error_message(&e));
+                let html =
+                    pagemin::error_page_html(url, &error_message(&e), Some(pagemin::HINT_TOUCH));
                 let doc = self.engine.parse_html(html.as_bytes(), url);
                 self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
                 self.doc = Some(doc);
                 self.refresh_manifest();
+                self.egress_shown = false;
                 code
             }
         }
+    }
+
+    /// egress 同意の決定（`about:egress/<suffix>` リンク由来・roadmap/21 §5）。
+    ///
+    /// 全決定で pending を `take` する。allow/strip 系は元 top_url へ**内部再ナビ**（chain を
+    /// 再実行し gate hop で once/policy が効く）。cancel と「揃わない」（stale リンク・二重クリック）は
+    /// **画面を触らず** `CODE_EGRESS_CANCELLED` を返し、Java が gate 前ページを再取得する
+    /// （Session に Document を退避しない＝architecture/01 §8 の Android 契約と整合・implement/35 §1.4）。
+    fn handle_egress_decision(
+        &mut self,
+        decision: pagemin::EgressDecision,
+        css_width: u32,
+        scale: f32,
+    ) -> i32 {
+        let top = self.pending_top.take();
+        let host = self.pending_host.take();
+        let (Some(top), Some(host)) = (top, host) else {
+            // 揃わない＝安全側で cancel 扱い（CODE_OK だと Java が about:egress を焼き付ける）
+            self.egress_shown = false;
+            return CODE_EGRESS_CANCELLED;
+        };
+        match decision {
+            pagemin::EgressDecision::Allow => self.net.set_egress_once(OnceDecision::Allow),
+            pagemin::EgressDecision::Strip => self.net.set_egress_once(OnceDecision::Strip),
+            pagemin::EgressDecision::AllowAlways => {
+                self.net.set_egress_policy(&host, EgressPolicy::AlwaysAllow)
+            }
+            pagemin::EgressDecision::StripAlways => {
+                self.net.set_egress_policy(&host, EgressPolicy::AlwaysStrip)
+            }
+            pagemin::EgressDecision::Cancel => {
+                self.egress_shown = false;
+                return CODE_EGRESS_CANCELLED;
+            }
+        }
+        self.navigate_inner(&top, css_width, scale)
     }
 
     /// リロード＝**キャッシュの強制検証つき** navigate（roadmap/06 §7 の `ForceRevalidate`）。
@@ -113,13 +207,22 @@ impl Session {
     }
 
     /// 再フェッチせず現在の Document を再レイアウト（回転・幅変更）。Document 未保持なら内部状態エラー。
+    ///
+    /// **同意ページ表示中は `CODE_EGRESS_BLOCKED` を返す**（implement/35 §1.4）。回転で Java の
+    /// `onNavigated` が走るため、ここで `CODE_OK` を返すと Java が「それ以外」枝で `currentUrl` を
+    /// `about:egress` に塗り替えてしまう。code に状態を載せることで、Java は Activity 再生成後も
+    /// 自動的に `egressShown` を復元できる。
     pub fn rerender(&mut self, css_width: u32, scale: f32) -> i32 {
         match self.doc.take() {
             Some(doc) => {
                 self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
                 self.doc = Some(doc);
                 self.refresh_manifest(); // doc 内容は不変だが frame と対に更新（冪等）
-                CODE_OK
+                if self.egress_shown {
+                    CODE_EGRESS_BLOCKED
+                } else {
+                    CODE_OK
+                }
             }
             None => CODE_INTERNAL,
         }
@@ -287,20 +390,15 @@ fn error_message(e: &LoadError) -> String {
     }
 }
 
-/// エラーページ HTML（自前生成の UTF-8。engine.parse_html で描画・shell-host と同型）。
-fn error_page_html(url: &str, msg: &str) -> String {
-    alloc::format!(
-        "<html><head><title>読み込みエラー</title></head><body>\
-         <h1>読み込みエラー</h1><p>{}</p><p>URL: {}</p></body></html>",
-        engine::escape_html(msg),
-        engine::escape_html(url)
-    )
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::rc::Rc;
+    use alloc::string::ToString;
     use alloc::vec::Vec;
+    use core::cell::Cell;
+    use core::cell::RefCell as TestRefCell;
     use hal::{Net, Response};
 
     fn load_font_bytes() -> Option<Vec<u8>> {
@@ -378,12 +476,235 @@ mod tests {
         assert_eq!(load_error_code(&LoadError::InvalidUrl), CODE_INVALID_URL);
     }
 
+    /// エラーページは pagemin 共通実装（hint は**タッチ shell 用**＝host の Cmd 案内は出さない）。
     #[test]
     fn error_page_escapes_url_and_msg() {
-        let html = error_page_html("http://x/<a>", "通信エラー: Dns");
+        let html = pagemin::error_page_html(
+            "http://x/<a>",
+            "通信エラー: Dns",
+            Some(pagemin::HINT_TOUCH),
+        );
         assert!(html.contains("&lt;a&gt;"));
         assert!(html.contains("通信エラー: Dns"));
         assert!(html.contains("読み込みエラー"));
+        assert!(html.contains("⟳ で再試行"), "タッチ shell の案内");
+        assert!(!html.contains("Cmd+R"), "desktop 用の案内は出さない");
+    }
+
+    // ---- egress 同意フロー（closure `egress-consent-android`・implement/35 §3-3）----
+
+    /// gate を模す mock net: 最初の fetch だけ `EgressBlocked` を返し、決定後の再ナビは成功させる。
+    /// `arm_egress_gate` の引数と各 setter の呼び出しを記録する（配線の不変条件を assert するため）。
+    struct GateNet {
+        blocked_once: Rc<Cell<bool>>,
+        armed_urls: Rc<TestRefCell<Vec<String>>>,
+        once_calls: Rc<Cell<usize>>,
+        policy_calls: Rc<TestRefCell<Vec<(String, EgressPolicy)>>>,
+        /// gate hop の送出記述子。**実 `EgressGuard` と同じ意味論**を模す——`on_gate` で入り、
+        /// `take_pending` で 1 回だけ出て、**arm 時に clear_pending で消える**。
+        /// 単に「常に Some を返す」mock にすると、arm 解除が pending を消す欠陥
+        /// （同意ページが「確認対象がありません」になり 5 択が消える）を検知できない
+        /// ——実機検証 2026-08-29 で実際に取り逃がした。
+        pending: Rc<TestRefCell<Option<httpmin::spec::RequestSpec>>>,
+    }
+
+    fn gate_spec() -> httpmin::spec::RequestSpec {
+        let url = urlmin::Url::parse("http://tracker.test/land?utm_source=ad").unwrap();
+        httpmin::spec::build_spec(&url, 80, 80, Some("sid=abc"), &[])
+    }
+
+    impl Net for GateNet {
+        fn fetch(&self, _url: &str) -> Result<Response, NetError> {
+            if self.blocked_once.get() {
+                self.blocked_once.set(false);
+                // 実装と同じく gate 時に pending を積む（EgressHook::on_gate 相当）
+                *self.pending.borrow_mut() = Some(gate_spec());
+                return Err(NetError::EgressBlocked);
+            }
+            Ok(Response {
+                body: "<html><body><p>着地</p></body></html>".as_bytes().to_vec(),
+                final_url: String::from("http://site.test/land"),
+                content_type: Some(String::from("text/html")),
+            })
+        }
+    }
+
+    impl SessionNet for GateNet {
+        fn as_net(&self) -> &dyn Net {
+            self
+        }
+        fn arm_egress_gate(&self, top_url: Option<&str>) {
+            if let Some(u) = top_url {
+                self.armed_urls.borrow_mut().push(String::from(u));
+                // arm 時だけ stale pending の窓を閉じる（実装と同じ意味論）
+                *self.pending.borrow_mut() = None;
+            }
+        }
+        fn take_pending_request(&self) -> Option<httpmin::spec::RequestSpec> {
+            self.pending.borrow_mut().take()
+        }
+        fn set_egress_once(&self, _once: OnceDecision) {
+            self.once_calls.set(self.once_calls.get() + 1);
+        }
+        fn set_egress_policy(&self, host: &str, policy: EgressPolicy) {
+            self.policy_calls
+                .borrow_mut()
+                .push((String::from(host), policy));
+        }
+    }
+
+    struct GateHandles {
+        armed_urls: Rc<TestRefCell<Vec<String>>>,
+        once_calls: Rc<Cell<usize>>,
+        policy_calls: Rc<TestRefCell<Vec<(String, EgressPolicy)>>>,
+    }
+
+    fn gate_session(font: &[u8]) -> (Session, GateHandles) {
+        let armed_urls = Rc::new(TestRefCell::new(Vec::new()));
+        let once_calls = Rc::new(Cell::new(0));
+        let policy_calls = Rc::new(TestRefCell::new(Vec::new()));
+        let net: Box<dyn SessionNet> = Box::new(GateNet {
+            blocked_once: Rc::new(Cell::new(true)),
+            armed_urls: armed_urls.clone(),
+            once_calls: once_calls.clone(),
+            policy_calls: policy_calls.clone(),
+            pending: Rc::new(TestRefCell::new(None)),
+        });
+        (
+            Session::new(font, net).unwrap(),
+            GateHandles {
+                armed_urls,
+                once_calls,
+                policy_calls,
+            },
+        )
+    }
+
+    /// gate で停止したら**同意ページが描かれ、5 択が実際に hit できる**（roadmap/24 の
+    /// 「描ける」ではなく「押せる」を固定。engine の about: リンク修理が壊れたらここで落ちる）。
+    #[test]
+    fn gate_renders_consent_page_with_tappable_decisions() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let (mut s, _h) = gate_session(&font);
+        let code = s.navigate("http://site.test/track", 320, 1.0);
+        assert_eq!(code, CODE_EGRESS_BLOCKED);
+        let hrefs: Vec<String> = s
+            .frame()
+            .expect("同意ページの Frame")
+            .links
+            .iter()
+            .map(|l| l.href.clone())
+            .collect();
+        // 5 択がすべて hit できる＝`take_pending_request` の spec が生きて届いている
+        // （arm 解除が pending を消すと「確認対象がありません」になり 5 択が全部消える
+        //  ＝実機検証 2026-08-29 で検出した欠陥の回帰ネット）
+        for d in pagemin::EGRESS_DECISIONS {
+            let want = alloc::format!("{}{}", pagemin::EGRESS_PREFIX, d.suffix());
+            assert!(hrefs.iter().any(|h| h == &want), "{want} が hit できない: {hrefs:?}");
+        }
+        // 同意ページ表示中は rerender も BLOCKED（回転で Java が currentUrl を塗り潰さない）
+        assert_eq!(s.rerender(480, 1.0), CODE_EGRESS_BLOCKED);
+    }
+
+    /// `arm_egress_gate` に渡す URL は `engine.load` に渡す URL と **byte 一致**（ずれると
+    /// gate が一切立たずテストは緑のまま＝silently ineffective になる）。
+    #[test]
+    fn arm_url_is_byte_identical_to_navigated_url() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let (mut s, h) = gate_session(&font);
+        let url = "http://site.test/track?a=1";
+        s.navigate(url, 320, 1.0);
+        assert_eq!(h.armed_urls.borrow().first().map(|s| s.as_str()), Some(url));
+    }
+
+    /// 「このまま行く」＝once を設定して元 URL へ内部再ナビ（着地する）。
+    #[test]
+    fn allow_decision_sets_once_and_renavigates() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let (mut s, h) = gate_session(&font);
+        assert_eq!(s.navigate("http://site.test/track", 320, 1.0), CODE_EGRESS_BLOCKED);
+        let code = s.navigate("about:egress/allow", 320, 1.0);
+        assert_eq!(code, CODE_OK, "決定後に着地する");
+        assert_eq!(h.once_calls.get(), 1, "once を 1 回設定");
+        assert_eq!(s.current_url(), "http://site.test/land");
+        // 再ナビは元 URL で arm し直す（armed は navigate ごとに張り替え）
+        assert_eq!(h.armed_urls.borrow().len(), 2);
+        assert_eq!(h.armed_urls.borrow()[1], "http://site.test/track");
+    }
+
+    /// 「この宛先を常に許可」＝gate hop の **宛先 host** をキーに policy を永続する。
+    #[test]
+    fn allow_always_sets_policy_for_destination_host() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let (mut s, h) = gate_session(&font);
+        s.navigate("http://site.test/track", 320, 1.0);
+        assert_eq!(s.navigate("about:egress/allow-always", 320, 1.0), CODE_OK);
+        let calls = h.policy_calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "tracker.test", "宛先 host がキー");
+        assert_eq!(calls[0].1, EgressPolicy::AlwaysAllow);
+    }
+
+    /// 「やめる」＝画面を触らず CANCELLED を返す（Java が gate 前ページを再取得する）。
+    #[test]
+    fn cancel_returns_cancelled_without_touching_screen() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let (mut s, h) = gate_session(&font);
+        s.navigate("http://site.test/track", 320, 1.0);
+        let before = s.current_url().to_string();
+        let code = s.navigate("about:egress/cancel", 320, 1.0);
+        assert_eq!(code, CODE_EGRESS_CANCELLED);
+        assert_eq!(s.current_url(), before, "画面（doc）は触らない");
+        assert_eq!(h.once_calls.get(), 0);
+        assert!(h.policy_calls.borrow().is_empty());
+        // 以後 rerender は通常コード（同意ページ状態は解除済み）
+        assert_eq!(s.rerender(320, 1.0), CODE_OK);
+    }
+
+    /// stale な決定リンク（pending 無し・二重クリック）も CANCELLED＝Java は必ず脱出できる。
+    #[test]
+    fn stale_decision_is_cancelled_not_ok() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let (mut s, _h) = gate_session(&font);
+        // gate していない状態で決定リンクを踏む
+        assert_eq!(
+            s.navigate("about:egress/allow", 320, 1.0),
+            CODE_EGRESS_CANCELLED
+        );
+        // 二重クリック（1 回目で pending を消費）
+        s.navigate("http://site.test/track", 320, 1.0);
+        assert_eq!(s.navigate("about:egress/allow", 320, 1.0), CODE_OK);
+        assert_eq!(
+            s.navigate("about:egress/allow", 320, 1.0),
+            CODE_EGRESS_CANCELLED
+        );
+    }
+
+    /// 未知の綴りは Cancel 扱い（pagemin の `parse_suffix` と同じ安全側）。
+    #[test]
+    fn unknown_decision_suffix_is_cancel() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let (mut s, h) = gate_session(&font);
+        s.navigate("http://site.test/track", 320, 1.0);
+        assert_eq!(
+            s.navigate("about:egress/allow2", 320, 1.0),
+            CODE_EGRESS_CANCELLED
+        );
+        assert_eq!(h.once_calls.get(), 0, "未知の綴りで許可してはいけない");
     }
 
     /// `navigate_reload` のフラグ寿命（§1.6 の「戻し忘れを構造的に排除」）を実測で固定する。

@@ -47,6 +47,15 @@ public final class BrowserActivity extends Activity
     // 発行〜onNavigated 到達までの二重ナビゲーション（重複 push・二重初回ロード）を抑止する。
     private boolean navInFlight;
 
+    /** egress gate 停止＝同意ページ表示中（native の session.rs と対の値）。 */
+    private static final int CODE_EGRESS_BLOCKED = -10;
+
+    /** egress 同意で「やめる」＝画面は同意ページのまま（gate 前ページを再取得する）。 */
+    private static final int CODE_EGRESS_CANCELLED = -12;
+
+    /** cancel の再取得が着地したら退避スクロールを復元する（1 回だけ）。 */
+    private boolean restoreScrollPending;
+
     /**
      * この Activity インスタンスがまだロードしていない起動 URL（VIEW インテント由来）。
      * surfaceChanged が消費する（Surface が出来るまでロードできないため）。
@@ -119,7 +128,11 @@ public final class BrowserActivity extends Activity
         addressBar.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
         addressBar.setSingleLine(true);
         addressBar.setImeOptions(EditorInfo.IME_ACTION_GO);
-        addressBar.setText(INITIAL_URL);
+        // Activity 再生成（回転）でも現在 URL を保つ。`app.currentUrl()` は Application scope なので
+        // 生き残る。⚠️ 同意ページ表示中は `onNavigated` が URL を反映しない（BLOCKED 枝）ため、
+        // ここで初期化しないとアドレスバーだけ INITIAL_URL に戻る（実機検証 2026-08-29 で検出）。
+        String initial = app.currentUrl();
+        addressBar.setText(initial == null || initial.isEmpty() ? INITIAL_URL : initial);
         LinearLayout.LayoutParams addrLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         addressBar.setLayoutParams(addrLp);
@@ -201,9 +214,9 @@ public final class BrowserActivity extends Activity
             return false; // ロード中の二重発行は無視（重複 push・二重初回ロード防止）
         }
         loadingPanel.hide(); // 新ナビゲーション開始でパネルを閉じる（古い候補の表示を残さない）
-        if (pushHistory) {
-            app.pushForNavigation();
-        }
+        // **着地してから積む**（implement/35 §1.5）: gate で着地しなかったナビが戻るスタックに
+        // 幽霊エントリを残さないよう、push は onNavigated へ遅延する。
+        app.setPendingPush(pushHistory);
         navInFlight = true;
         engine.navigate(url, cssWidth, scale);
         return true;
@@ -213,6 +226,20 @@ public final class BrowserActivity extends Activity
     public void onBackPressed() {
         if (navInFlight) {
             return; // ロード中は戻る操作を無視（back スタックを消費しない）
+        }
+        if (app.isEgressShown()) {
+            // 同意ページでの BACK は「やめる」と同義（Android のダイアログ作法）。
+            // pop しない——gate ナビは履歴を積んでいないので、pop すると gate 前ページを飛ばして
+            // その 1 つ前へ行き、gate 前ページが履歴からも消える。
+            app.setEgressShown(false);
+            String back = app.currentUrl();
+            if (back == null || back.isEmpty()) {
+                back = INITIAL_URL;
+            }
+            if (loadUrl(back, false)) {
+                restoreScrollPending = true;
+            }
+            return;
         }
         String url = app.popBack();
         if (url != null) {
@@ -290,9 +317,11 @@ public final class BrowserActivity extends Activity
             pendingUrl = null; // 1 回だけ消費（回転で再ロードしない）
             addressBar.setText(url);
             loadUrl(url, true); // 他アプリからの遷移も履歴に積む（戻るで前ページへ）
-        } else if (app.currentUrl() == null) {
+        } else if (app.currentUrl() == null && !app.isEgressShown()) {
             loadUrl(INITIAL_URL, true); // 初回ロード（ランチャー起動）
         } else {
+            // ⚠️ 初回ナビが gate された状態（currentUrl == null かつ同意ページ表示中）でも
+            // ここへ来る＝再生成された surface へ blit するため rerender が必要（撃たないと白画面）。
             engine.rerender(cssWidth, scale); // 回転・幅変更＝再レイアウトのみ
         }
     }
@@ -308,9 +337,44 @@ public final class BrowserActivity extends Activity
     @Override
     public void onNavigated(String url, String title, int code, boolean truncated) {
         navInFlight = false;
+        // pendingPush は必ず先頭で消費する（cancel 経路で持ち越すと再取得先自身を積んでしまう）。
+        boolean push = app.takePendingPush();
+        if (code == CODE_EGRESS_BLOCKED) {
+            // 同意ページ表示中: URL 反映も履歴も**しない**（アドレスバーは gate 前 URL のまま）。
+            // scroll 退避は false→true の遷移のときだけ（回転で rerender が再び BLOCKED を返すため、
+            // 毎回退避すると gate 後の scrollY=0 で上書きされて復元が無意味になる）。
+            if (!app.isEgressShown()) {
+                app.setSavedScrollY(lastScrollY);
+            }
+            app.setEgressShown(true);
+            setTitle(title.isEmpty() ? "legacy_brother" : title);
+            return;
+        }
+        if (code == CODE_EGRESS_CANCELLED) {
+            // 「やめる」＝画面は同意ページのまま native から戻る。**URL 反映も push もせず**
+            // gate 前ページを再取得する（app.currentUrl() は URL 反映より前に読む）。
+            app.setEgressShown(false);
+            String back = app.currentUrl();
+            if (back == null || back.isEmpty()) {
+                back = INITIAL_URL; // 初回ナビが gate された場合の脱出先
+            }
+            if (loadUrl(back, false)) {
+                restoreScrollPending = true; // 受理されたときだけ復元する
+            }
+            return;
+        }
+        app.setEgressShown(false);
         if (!url.isEmpty()) {
+            // push は setCurrentUrl より**前**（pushForNavigation は「現在 URL」を積むため）。
+            if (push) {
+                app.pushForNavigation();
+            }
             app.setCurrentUrl(url);
             addressBar.setText(url);
+        }
+        if (restoreScrollPending) {
+            restoreScrollPending = false;
+            engine.scrollTo(app.savedScrollY()); // 再 render せず blit のみ
         }
         String shown = title.isEmpty() ? "legacy_brother" : title;
         if (truncated) {

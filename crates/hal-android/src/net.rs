@@ -31,7 +31,8 @@ use hal::{Net, NetError, Response};
 
 use crate::os_errno;
 use crate::storage::AndroidStorage;
-use fetchmin::{Disposition, EgressGuard, Jar, RequestRecord};
+use fetchmin::{Disposition, EgressGuard, EgressPolicy, Jar, OnceDecision, RequestRecord};
+use httpmin::spec::RequestSpec;
 use httpmin::{Connector, FetchError, FetchResponse, Stream, StreamError};
 
 use rustls::client::UnbufferedClientConnection;
@@ -60,8 +61,12 @@ pub struct AndroidNet {
     state: RefCell<AndroidStorage>,
     /// Cookie jar（起動時に blob から復元）。
     jar: RefCell<Jar>,
-    /// egress ポリシー hook（per-destination policy＋分類）。Android は常に非対話。
+    /// egress ポリシー hook（per-destination policy＋分類）。
     egress: RefCell<EgressGuard>,
+    /// 対話 gate 対象の top-level URL（arm 済み）。fetch チェーンの起点がこれと **byte 一致**
+    /// する時だけ interactive gate を有効にする（host の `HostNet` と同じ URL アンカー方式・
+    /// roadmap/21 §5）。`Session::navigate_inner` が `engine.load` へ渡すのと同一文字列で arm する。
+    armed: RefCell<Option<String>>,
     /// リロード（fresh でもキャッシュ検証を強制）。寿命は 1 ナビゲーション＝
     /// `Session::navigate_reload` が立てて必ず戻す（フラグが Java 側に漏れない形）。
     force_revalidate: Cell<bool>,
@@ -78,6 +83,7 @@ impl AndroidNet {
             state: RefCell::new(store),
             jar: RefCell::new(jar),
             egress: RefCell::new(egress),
+            armed: RefCell::new(None),
             force_revalidate: Cell::new(false),
         }
     }
@@ -86,6 +92,40 @@ impl AndroidNet {
     /// 1 ナビゲーションの間だけ true にする（`crate::session::Session::navigate_reload`）。
     pub fn set_force_revalidate(&self, on: bool) {
         self.force_revalidate.set(on);
+    }
+
+    /// egress gate: 対話 gate 対象の top-level URL をアンカーする（roadmap/21 §5）。
+    /// `Session` が `engine.load` へ渡すのと **byte 同一**の URL で呼ぶ（配線不変条件）。
+    /// `None` で解除（arm の寿命は 1 ナビゲーション）。
+    ///
+    /// ⚠️ **`clear_pending` は arm 時だけ**行う（stale pending の窓を閉じる）。解除時に消すと、
+    /// `engine.load` が `EgressBlocked` を返した直後の解除で **gate hop の spec を消してしまい**、
+    /// 同意ページが「確認対象がありません」になって**決定リンクが 1 本も出ない**
+    /// （実機検証 2026-08-29 で検出）。
+    pub fn arm_egress_gate(&self, top_url: Option<&str>) {
+        *self.armed.borrow_mut() = top_url.map(String::from);
+        if top_url.is_some() {
+            self.egress.borrow_mut().clear_pending();
+        }
+    }
+
+    /// egress gate: 停止した hop の送出記述子を回収（1 回・以降 None）。
+    pub fn take_pending_request(&self) -> Option<RequestSpec> {
+        self.egress.borrow_mut().take_pending()
+    }
+
+    /// egress gate: consent 決定の 1-fetch オーバーライドを set（再ナビ前に呼ぶ）。
+    pub fn set_egress_once(&self, once: OnceDecision) {
+        self.egress.borrow_mut().set_once(once);
+    }
+
+    /// egress gate: per-destination policy を設定して**永続**する（AlwaysAllow/AlwaysStrip）。
+    /// 永続まで行わないと「常に許可」がアプリ再起動で消える（host の `HostNet` と同型）。
+    /// `state` と `egress` は別 RefCell ゆえ同時 borrow_mut で panic しない。
+    pub fn set_egress_policy(&self, host: &str, policy: EgressPolicy) {
+        self.egress.borrow_mut().set_policy(host, policy);
+        let mut state = self.state.borrow_mut();
+        self.egress.borrow_mut().persist(&mut *state);
     }
 }
 
@@ -106,6 +146,20 @@ pub trait SessionNet: Net {
 
     /// リロード時のキャッシュ強制検証（既定 no-op）。
     fn set_force_revalidate(&self, _on: bool) {}
+
+    /// 対話 gate 対象の top-level URL をアンカー／解除する（既定 no-op）。
+    fn arm_egress_gate(&self, _top_url: Option<&str>) {}
+
+    /// gate 停止した hop の送出記述子を回収する（既定 None＝同意ページは「確認対象がありません」）。
+    fn take_pending_request(&self) -> Option<RequestSpec> {
+        None
+    }
+
+    /// consent 決定の 1-fetch オーバーライド（既定 no-op）。
+    fn set_egress_once(&self, _once: OnceDecision) {}
+
+    /// per-destination policy を設定して永続（既定 no-op）。
+    fn set_egress_policy(&self, _host: &str, _policy: EgressPolicy) {}
 }
 
 impl SessionNet for AndroidNet {
@@ -114,6 +168,18 @@ impl SessionNet for AndroidNet {
     }
     fn set_force_revalidate(&self, on: bool) {
         AndroidNet::set_force_revalidate(self, on);
+    }
+    fn arm_egress_gate(&self, top_url: Option<&str>) {
+        AndroidNet::arm_egress_gate(self, top_url);
+    }
+    fn take_pending_request(&self) -> Option<RequestSpec> {
+        AndroidNet::take_pending_request(self)
+    }
+    fn set_egress_once(&self, once: OnceDecision) {
+        AndroidNet::set_egress_once(self, once);
+    }
+    fn set_egress_policy(&self, host: &str, policy: EgressPolicy) {
+        AndroidNet::set_egress_policy(self, host, policy);
     }
 }
 
@@ -124,6 +190,12 @@ impl Net for AndroidNet {
         let mut connector = AndroidConnector {
             tls_config: self.tls_config.clone(),
         };
+        // このチェーンの起点 URL が arm 済み top_url と **byte 一致**するときだけ対話 gate を
+        // 有効化する（roadmap/21 §5）。`engine.load` は同じ url を `net.fetch` へ素通しするので
+        // top-level のみに効き、サブリソース（CSS/画像・`load_image`）は非対話 strip になる。
+        // ここが唯一の choke point（テストが直接呼ぶ `run_fetch` に置くと引数が全テストへ波及する）。
+        let interactive = self.armed.borrow().as_deref() == Some(url);
+        self.egress.borrow_mut().interactive = interactive;
         // state / jar / egress は別 RefCell ゆえ同時 borrow_mut で衝突しない。
         let mode = if self.force_revalidate.get() {
             fetchmin::Mode::ForceRevalidate
@@ -146,6 +218,8 @@ impl Net for AndroidNet {
             ),
             Err(e) => log::warn!("AndroidNet::fetch error={:?}", e),
         }
+        // once は 1-fetch 限定（消費有無に関わらずリセット・単一 engine thread で race なし）。
+        self.egress.borrow_mut().once = None;
         r
     }
 }
@@ -153,11 +227,10 @@ impl Net for AndroidNet {
 /// connector と状態層を注入して合成 fetch する内部関数
 /// （ホストは mock connector＋一時ディレクトリの**実** store で決定的にテストする）。
 ///
-/// `interactive` は **この 1 箇所で常に false に固定**する（Android は同意 overlay を持たない
-/// ため `Stop` を発生させない＝ナビが詰まらない。true にする経路は存在しないので「bleed 防止」
-/// ではなく**唯一の choke point で不変条件を明示する**ことが目的——implement/34 §1.3）。
-/// cross-site 追跡 hop は silent strip され、その回数を `take_stripped` で回収して logcat へ出す
-/// （strip は黙って起きるので、これが enforce の唯一の観測点＝設計レビュー M-4）。
+/// `interactive` は**呼び手（`AndroidNet::fetch`）が fetch ごとに設定**する（top-level のみ対話＝
+/// URL アンカー方式・implement/35 §1.3）。`interactive=false` の hop は cross-site 追跡でも
+/// 停止せず silent strip され、その回数を `take_stripped` で回収して logcat へ出す
+/// （strip は黙って起きるので、これが enforce の唯一の観測点）。
 fn fetch_with_state(
     state: &mut AndroidStorage,
     jar: &mut Jar,
@@ -188,7 +261,6 @@ fn run_fetch(
     Vec<RequestRecord>,
     u32,
 ) {
-    egress.interactive = false;
     let mut records: Vec<RequestRecord> = Vec::new();
     let res = fetchmin::fetch(
         state,
@@ -269,9 +341,8 @@ fn map_err(e: FetchError) -> NetError {
         FetchError::Timeout => NetError::Timeout,
         FetchError::Io => NetError::Io,
         FetchError::UnsupportedScheme => NetError::UnsupportedScheme,
-        // fetchmin 経由になったが `interactive=false` 固定ゆえ classify は Stop を返さない
-        // （＝EgressBlocked は現状発生しない）。同意 overlay closure で対話 gate を入れる
-        // 時に到達する腕（roadmap/21 §5・implement/34 §1.3）。
+        // top-level ナビ（arm 済み）で cross-site 追跡 hop が Stop したときに到達する。
+        // `Session::navigate_inner` がこれを見て同意ページを描く（implement/35 §1.4）。
         FetchError::EgressBlocked => NetError::EgressBlocked,
     }
 }
@@ -1052,6 +1123,64 @@ mod tests {
         assert!(!hop1.contains("utm_source"), "tracking param を落とす: {hop1}");
         assert!(hop1.contains("keep=1"), "非追跡 param は温存: {hop1}");
         assert_eq!(stripped, 1, "strip 回数が観測できる（logcat の egress_strip）");
+    }
+
+    // ---- 対話 gate（closure `egress-consent-android`）: **分類器を実際に通す**層で固定する。
+    // session 層に置くと mock net が EgressBlocked を返すか否かを決めるだけで
+    // `fetchmin::policy::classify` を 1 度も通らず「尋ねすぎ退行」を検知できない ----
+
+    #[test]
+    fn interactive_gate_stops_cross_site_tracking_and_captures_spec() {
+        let mut store = test_store("gate_stop");
+        let mut jar = Jar::new();
+        let mut egress = EgressGuard::default();
+        // jar に localhost 相当（tracker.com）の cookie を入れておく
+        let mut c0 = SeqConnector::new(&[
+            "HTTP/1.1 200 OK\r\nSet-Cookie: tid=9; Max-Age=1000\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+        ]);
+        egress.interactive = false;
+        do_fetch(&mut store, &mut jar, &mut egress, &mut c0, "http://tracker.com/", fetchmin::Mode::Normal).0.unwrap();
+        // top-level（arm 済み）＝interactive: cross-site 追跡 hop で停止する
+        let mut c = SeqConnector::new(&[
+            "HTTP/1.1 302 Found\r\nLocation: http://tracker.com/land?utm_source=ad\r\nContent-Length: 0\r\n\r\n",
+        ]);
+        egress.interactive = true;
+        let (r, _rec, _stripped) = run_fetch(
+            &mut store, &mut jar, &mut egress, &mut c, "http://site.com/go", fetchmin::Mode::Normal,
+        );
+        assert_eq!(r.unwrap_err(), FetchError::EgressBlocked, "top-level は停止する");
+        let spec = egress.take_pending().expect("gate hop の spec を回収できる");
+        assert_eq!(spec.url.host, "tracker.com", "同意ページに出す宛先");
+        assert_eq!(c.hits(), 1, "gate hop は wire へ出さない（302 のみ）");
+    }
+
+    #[test]
+    fn interactive_gate_does_not_ask_for_benign_transitions() {
+        // 「尋ねすぎ退行」の負テスト: same-site redirect と、cookie も tracking param も無い
+        // cross-site redirect は **gate しない**（roadmap/21 §5 の Auto）。
+        let mut store = test_store("gate_benign");
+        let mut jar = Jar::new();
+        let mut egress = EgressGuard::default();
+        egress.interactive = true;
+        // same-site
+        let mut c1 = SeqConnector::new(&[
+            "HTTP/1.1 302 Found\r\nLocation: http://site.com/next\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+        ]);
+        run_fetch(&mut store, &mut jar, &mut egress, &mut c1, "http://site.com/go", fetchmin::Mode::Normal)
+            .0
+            .expect("same-site は gate しない");
+        assert!(egress.take_pending().is_none());
+        // cross-site だが cookie 無し・tracking param 無し
+        egress.interactive = true;
+        let mut c2 = SeqConnector::new(&[
+            "HTTP/1.1 302 Found\r\nLocation: http://other.com/plain?keep=1\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+        ]);
+        run_fetch(&mut store, &mut jar, &mut egress, &mut c2, "http://site.com/go", fetchmin::Mode::Normal)
+            .0
+            .expect("良性 cross-site は gate しない");
+        assert!(egress.take_pending().is_none());
     }
 
     #[test]

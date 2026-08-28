@@ -576,8 +576,10 @@ dependencies = [
  "jni-sys 0.4.1",
  "libc",
  "log",
+ "pagemin",
  "rustls",
  "storemin",
+ "urlmin",
  "webpki-roots 0.26.11",
 ]
 

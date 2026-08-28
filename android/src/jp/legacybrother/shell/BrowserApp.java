@@ -33,6 +33,46 @@ public final class BrowserApp extends Application {
     private final ArrayDeque<String> backStack = new ArrayDeque<>();
     private String currentUrl;
 
+    // ---- egress 同意（closure `egress-consent-android`・implement/35 §1.5）----
+    // ⚠️ これらは **Application scope** に置く。Activity フィールドにすると、ナビ発行〜着地の間の
+    // 回転（Activity 再生成）で値が失われ、履歴 push が落ちたり scroll 退避が壊れる。
+
+    /** 発行済みナビゲーションが「着地したら履歴に積む」ものか（着地してから積む＝幽霊エントリ防止）。 */
+    private boolean pendingPush;
+
+    /** 同意ページ表示中か（native の CODE_EGRESS_BLOCKED から導出＝独立した状態は持たない）。 */
+    private boolean egressShown;
+
+    /** gate 直前のスクロール位置（「やめる」で復元する）。 */
+    private int savedScrollY;
+
+    void setPendingPush(boolean v) {
+        pendingPush = v;
+    }
+
+    /** 消費（1 回だけ有効）。 */
+    boolean takePendingPush() {
+        boolean v = pendingPush;
+        pendingPush = false;
+        return v;
+    }
+
+    boolean isEgressShown() {
+        return egressShown;
+    }
+
+    void setEgressShown(boolean v) {
+        egressShown = v;
+    }
+
+    int savedScrollY() {
+        return savedScrollY;
+    }
+
+    void setSavedScrollY(int y) {
+        savedScrollY = y;
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
