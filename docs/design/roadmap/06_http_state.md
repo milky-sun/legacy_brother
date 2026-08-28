@@ -1,7 +1,7 @@
 # Cookie と HTTP キャッシュ — HTTP 状態層 [2026-7-17-http-state]
 
-> 状態: 実2b 実装済・検証要 · 最終更新: 2026-07-18 · SoT: このdoc（設計レビュー APPROVE→ホスト側は実装・検証・コードレビュー回収まで完了＝[`implement/14`](../../implement/14_http_state_plan.md)。**残＝hal-android 配線（§8）と実機**——Android 本実装フェーズに合流。昇格は冒頭予約どおり全検証後）
-> **昇格予約**: 設計確定・実装・検証済で [`architecture/02`](../architecture/02_hal_contract.md) へ吸収する——①§trait 契約の表へ `Storage::remove` 追記 ②§ホスト実装の Net 行を httpmin 経路へ書き換え ③新節「HTTP 状態層（Cookie・キャッシュ）」を追加。crate 一覧（[`architecture/00 §クレート構成`](../architecture/00_overview.md)）へ `fetchmin` を追記し、本 doc を撤去。
+> 状態: 実3 検証済 · 最終更新: 2026-08-29 · SoT: このdoc（設計レビュー APPROVE→ホスト側は [`implement/14`](../../implement/14_http_state_plan.md)、**Android 配線（§8）は [`implement/34`](../../implement/34_android_http_state_plan.md)＝実装・独立レビュー回収・実機（KYV43/API25）検証まで完了**〔closure `android-http-state`・2026-08-29〕。残＝architecture 昇格 ratify のみ）
+> **昇格予約**: 設計確定・実装・検証済で [`architecture/02`](../architecture/02_hal_contract.md) へ吸収する——①§trait 契約の表へ `Storage::remove` 追記 ②§ホスト実装の Net 行を httpmin 経路へ書き換え ③新節「HTTP 状態層（Cookie・キャッシュ）」を追加 ④§Android 実装に `AndroidStorage`（libc・storemin 共有）と「Android は egress 常時非対話」を記録。crate 一覧（[`architecture/00 §クレート構成`](../architecture/00_overview.md)）へ **`fetchmin` と `storemin`** を追記し、本 doc を撤去。
 > **核心**: Cookie と HTTP キャッシュは「fetch の前後に挟まる HTTP の状態」であり、**エンジン外・`hal::Net` 実装の内側**に置く（trait 面・エンジンは無改変）。ロジックは新 core crate **`fetchmin`**（no_std 純粋計算）に一度だけ実装し、**hal-host の HTTP 経路を ureq から httpmin へ一本化**してホスト/Android が同一経路で同じ状態層を通る。
 > 前提 doc: [`roadmap/02 §no_std HTTP クライアント層`](02_android_port.md)（httpmin の契約）・[`architecture/02`](../architecture/02_hal_contract.md)（HAL 契約）。
 
@@ -132,7 +132,39 @@ fetchmin を分離せず httpmin に統合する案は却下: httpmin は「OS �
 - **Storage・Clock の呼び手が「shell のみ」から「shell＋Net 実装」に広がる**——architecture/02 §二層の区別の記述を昇格時に更新する（Net 実装は HAL 実装層そのものなので、hal-host 内で std::fs / SystemTime を直接使うのは従来どおり逆流でない。rustls TimeProvider の先例＝[`roadmap/02 §JNI 境界`](02_android_port.md)）。
 - **Net 実装は内部可変性を持つ**: `Net::fetch(&self)` の面を変えないため、jar・キャッシュ index・dirty フラグは `core::cell::RefCell` で包む。ホストは単一イベントループ・Android は単一 engine thread の契約（[`roadmap/02 §JNI 境界`](02_android_port.md)）で、並行アクセスは構造的に無い。
 - **hal-host の構築時注入**: `HostNet` は構築時に StateStore（プロファイルディレクトリ由来の `hal::Storage` adapter）を受け取る——現行の引数なしコンストラクタ（`crates/hal-host/src/net.rs`）からのシグネチャ変更で、shell-host が起動時に渡す（Android 側の `create` 引数追加と対称）。
-- **hal-android への波及**（正準は [`roadmap/02`](02_android_port.md)・実装前に反映）: ①AndroidNet の fetch が `fetchmin::fetch` 経由になる ②Storage 実装（アプリ内部ストレージのファイル・libc open/read/write/unlink）が前倒しで必要になり、`create` にプロファイルディレクトリパス（UTF-8 byte[]・Java の `getFilesDir()` から）を渡す引数が増える ③jar 最悪 2.4MiB＋キャッシュは読み時 1 エントリぶんのみで、メモリ試算への影響は軽微。
+- **hal-android への波及**（正準は [`roadmap/02`](02_android_port.md)）: ①AndroidNet の fetch が `fetchmin::fetch` 経由になる ②Storage 実装（アプリ内部ストレージのファイル・libc open/read/write/unlink）が前倒しで必要になり、`create` にプロファイルディレクトリパス（UTF-8 byte[]・Java の `getFilesDir()` から）を渡す引数が増える ③jar 最悪 2.4MiB＋キャッシュは読み時 1 エントリぶんのみで、メモリ試算への影響は軽微。
+
+### 8.1 as-built（closure `android-http-state`・2026-08-29・実機検証済） [2026-8-29-android-http-state]
+
+実装記録は [`implement/34`](../../implement/34_android_http_state_plan.md)。**当初 follow-up 名 `policy-store-android` が想定した
+「Java(SharedPreferences) 永続層＋per-site マッチングの Java 移植」は採らなかった**——cookie 受理規則・cache
+freshness・egress 分類はすべて既に no_std 純粋計算（fetchmin）で存在し、移植すべきは byte 読み書きだけだから
+（鉄律の実践。Java は UI だけを持つ）。
+
+- **永続化の共有機構＝新 core crate `storemin`**（no_std・依存ゼロ）: キー字種契約・atomic 置換
+  （temp write→rename）・起動時 temp GC の述語・temp 名採番を**一箇所**に置き、`RawFs` trait（read/
+  write_file/rename/unlink/list）だけを OS 実装（hal-host=`std::fs` / hal-android=libc）に残す。
+  §4.1-4 のバグ族は「壊れ方が OS に依らない」ため、実装ごとに書くと必ず分岐・退行する。
+- **durability の宣言**: `RawFs::write_file` の契約に **fsync 相当**を含める（遅延割り当て下で rename 後に
+  本体が 0 長＝cookie jar 全損を防ぐ）。crash consistency は rename atomicity・**親 dir の fsync は非目標**
+  （rename が失われても「旧完全」で保証を破らない）。
+- **`AndroidStorage`**（`crates/hal-android/src/storage.rs`）: libc で `RawFs` を実装し
+  `hal::Storage`＋`fetchmin::StateStore` の 2 面を提供。state は `<filesDir>/state`。
+  `new` は mkdir 後に **書き込みプローブ**（put→get→remove）を行い、書けない dir なら `None`
+  ——mkdir 成功でも書けなければ cookie/cache が silently ineffective になるため。
+  libc は macOS/Linux でも同一 API ゆえ**全ターゲットでコンパイルし、ホストで実ファイル I/O を単体テスト**する。
+- **`AndroidNet`**: 状態層（jar・cache・egress policy・force_revalidate）を内包し `fetchmin::fetch` 経由。
+  永続先は構築時注入（`create(fontTtf, filesDirUtf8)`・不正は fail-fast でハンドル 0）。
+- **Android の egress は常時 `interactive=false`**（同意 overlay 不在＝`Stop` させずナビを詰まらせない・
+  cross-site 追跡 hop は silent strip）。silent strip は観測点が無いと enforce の有無を確認できないため、
+  `EgressGuard` に **strip カウンタ＋`take_stripped`** を additive に足し logcat `egress_strip=N` に出す。
+  platform 逸脱は [`roadmap/21 §5`](21_site_policy.md) に起票。
+- **リロード導線（⟳）を同 closure に含めた**: キャッシュを入れてリロードが無いと、fresh な誤エントリを
+  掴んだときアプリのデータ削除しか回復手段が無い。JNI `reload` はフラグの寿命を native 1 コールに閉じる
+  （`Session::navigate_reload`）＝Java に setter を出さないので「戻し忘れで以後ずっと no-cache」が起きない。
+- **net ログは保持せず logcat 1 行**（Network タブ＝reader は後続 closure ゆえ writer-only skew を作らない）。
+- 実機（KYV43/API25）で cookie 送出・`disp=cache-hit`（wire 不発）・条件付き GET・`egress_strip=1` かつ
+  cross-site 先で cookie/`utm_source` 消失・**プロセス kill 跨ぎの cookie 永続**を実測（[`implement/34 §5.1`](../../implement/34_android_http_state_plan.md)）。
 
 ## 9. 稼働に効く値（定数・一元宣言） [2026-7-17-http-state]
 
@@ -152,7 +184,7 @@ fetchmin を分離せず httpmin に統合する案は却下: httpmin は「OS �
 2. **httpmin 拡張の単体**: redirect hop ごとの jar 送出・回収（ログイン 302 型のシナリオ）／`first_hop_headers` が redirect 先に付かないこと／`Set-Cookie` を fold しないこと／既存 fetch の挙動保存（既存 37 件が無改変で通る）。
 3. **一本化の回帰**（状態層を載せる前に単独で）: `render_fixture` で example.com・letsencrypt.org・Wikipedia を新旧経路比較（status・Content-Type・本文・final_url のスポット一致）。
 4. **実サイト E2E**: httpbin.org（`/cookies/set` → `/cookies` で往復確認・redirect 込み）と、Cache-Control を返す実サイトの再訪でヒット（2 回目がネット不発）をログで確認。
-5. Android 実機は hal-android 本実装フェーズに合流（実機テスト保留の user 方針・handoff 記載どおり）。
+5. Android 実機＝**実施済み**（2026-08-29・KYV43/API25・[`implement/34 §5.1`](../../implement/34_android_http_state_plan.md)）。⚠️API19 実機は機体調達不可が確定（user 2026-08-29）＝下限の担保はビルド＋シンボル監査で行う。
 
 ## 11. backlog との差分 [2026-7-17-index]
 

@@ -1,9 +1,10 @@
 # Android 4 移植 [2026-7-17-android-port]
 
-> 状態: 実装中（2026-07-18）· **増分1〜4＝実装/検証/独立レビュー回収済**（ログ機構・AndroidNet・JNI 境界(NativeEngine 11)・Java シェル層＋署名済み APK ビルド）· **増分5＝決定/文書（独立レビュー APPROVE→回収済）**（戻る＝再フェッチを確定契約に）。**インストール可能な署名済み APK（1.3MB・完全なエンジン+net 同梱）が armv7/API19 で組み上がる**まで到達（native `.so` は 1.27MB）。残=実機スモーク（人間）＋fetchmin の hal-android 配線（[`06`](06_http_state.md) 残）＋architecture 昇格 ratify · 設計＝確定済 · SoT: このdoc（実装記録は [`implement/18`](../../implement/18_hal_android_plan.md)）
+> 状態: 実装中（2026-07-18）· **増分1〜4＝実装/検証/独立レビュー回収済**（ログ機構・AndroidNet・JNI 境界(NativeEngine 11)・Java シェル層＋署名済み APK ビルド）· **増分5＝決定/文書（独立レビュー APPROVE→回収済）**（戻る＝再フェッチを確定契約に）。**インストール可能な署名済み APK（1.3MB・完全なエンジン+net 同梱）が armv7/API19 で組み上がる**まで到達（native `.so` は 1.27MB）。**fetchmin（Cookie/HTTP キャッシュ/egress）の hal-android 配線＋`AndroidStorage`（永続層）＋リロード導線＋VIEW インテントも実装・実機検証済**（2026-08-29・closure `android-http-state`＝[`implement/34`](../../implement/34_android_http_state_plan.md)・[`06 §8.1`](06_http_state.md)）。残=shell 永続（ブックマーク/履歴/policy）の Java 配線＋policy UI＋architecture 昇格 ratify · 設計＝確定済 · SoT: このdoc（実装記録は [`implement/18`](../../implement/18_hal_android_plan.md)）
 > **昇格予約**: 設計確定・実装・検証済で [`architecture/02 §Android 実装`](../architecture/02_hal_contract.md) へ吸収し、本 doc を撤去。
 > **確定事項**: 実装層は **Java(Android SDK)+JNI**（C/NDK は却下——[`却下案`](../却下案.md)）。エンジン層・HAL trait は **OS 非依存のまま**載せる（鉄律の検証。唯一の変更＝no_std の log facade 計装で、logger 実体は hal-android 側注入＝一方向依存を保つ）。
 > **対象 OS 下限＝Android 4.4+（API19）に確定**（user ratify 2026-07-17）: NDK r25 の下限が API19 であり、全実測（リンク・シンボル監査・実機）がこの前提。4.0〜4.3 は対象外（ring の getauxval 制約調査も不要になった）。
+> ⚠️ **API19 実機の調達は不可が確定**（user 2026-08-29「Android 4 は用意できなかった。手元の最低は Android 6」）。∴ 下限 API19 の担保は **①API19 clang でのビルド ②未解決シンボルの bionic スタブ照合** に限られ、**実機検証は API25（KYV43/Android 7.1.2）が下限**になる。API19〜24 固有の劣化（bionic 差・非抽出型 .so の読み込み境界〔minSdk<23〕）は実機で裏取りできない残余リスク。Android 6（API23）機体が使える時は、この境界を跨ぐ確認先として価値がある。
 
 ## 確定している方針 [2026-7-16-android-port]
 
@@ -222,7 +223,10 @@ Content-Encoding ＝ いずれも `Io`（redirect 上限超過を `Io` にする
   キャッシュしない（[`roadmap/06 §7`](06_http_state.md)）ため、配線後も back でフルネットワーク再フェッチが残る
   ——モダンサイトは no-store/private を常用するのでこの層は無視できない。また fetchmin が縮めるのは**ネットワークのみ**で、
   back のたびの再パース→再レイアウト→**画像再デコード**の CPU コスト（レガシー機は CPU も遅い）は残る。
-  内容鮮度の意味論差も生じる: desktop は**スナップショット再表示**・Android は**ライブ再取得**。
+  内容鮮度の意味論差も生じる: desktop は**スナップショット再表示**・Android は**再 load**——ただし
+  **hal-android 配線後（2026-08-29・[`06 §8.1`](06_http_state.md)）は fresh なキャッシュエントリがあれば wire へ出ない**
+  ため「常にライブ再取得」ではない（RFC 9111 の freshness に従って必ず失効する私的 UA キャッシュ経由）。
+  古いエントリを掴んだ場合の回復導線が**リロード（⟳）**。
   境界付き Document キャッシュ（last-N／メモリ上限付き）は、これら（キャッシュ不可クラス・CPU コスト）が
   なお重い場合の **backlog**（[`04`](04_backlog.md) 起票済み・主対象はこの層）。
   この分岐は architecture 昇格時に [`architecture/02`](../architecture/02_hal_contract.md) へ「意図的差」として記録する

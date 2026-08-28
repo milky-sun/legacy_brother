@@ -90,6 +90,26 @@ cookie 可否と自動取得は既存フックへの gate 追加で素直に済�
 
 **サブリソースは prompt しない**（scope）: 画像・CSS の redirect が Gate 該当なら silent に Strip（既定）または deny。全画像の egress を尋ねると使い物にならないため。top-level のみ対話。
 
+### ⚠️ Android の platform 逸脱（起票・closure `egress-consent-android` 待ち） [2026-8-29-android-http-state]
+
+🔗依存: android-http-state（Android を fetchmin 経路へ載せた＝[`roadmap/06 §8.1`](06_http_state.md)）
+
+Android（hal-android）は fetchmin 経由になった（2026-08-29）が、**同意 overlay をまだ持たない**ため
+`EgressGuard.interactive` を **常に false に固定**している。∴ 上記の確定契約に対して次の逸脱がある:
+
+- **top-level でも Gate（停止して尋ねる）が起きない**——cross-site 追跡 hop は top-level でも silent Strip。
+  ナビゲーションが詰まらない代わりに、**ユーザーは「今回だけ許可」も「常に許可」も選べない**
+  （host には Stop＋同意＋`AlwaysAllow`/`AlwaysStrip` がある）。
+- 機能面の帰結: リンク短縮・クリック計測を経由する cross-site redirect の着地で**セッション cookie が
+  黙って落ち、回避手段が無い**（そのサイトへログイン状態で入れない）。fail-closed（privacy 側）ではあるが、
+  [`DEVELOPMENT §1.2`](../DEVELOPMENT.md)「何を運ぶかを site 単位でユーザーが選べる」は Android では未成立。
+- **観測は可能**: strip が起きた回数は logcat の `egress_strip=N` に出る（`EgressGuard::take_stripped`）。
+  「黙って剥がしたことすら分からない」状態は避けてある。
+
+解消＝**同意 overlay（Android）closure**で `arm_egress_gate`／`take_pending_request`／`set_egress_once`／
+`set_egress_policy` を JNI＋Java overlay へ配線し、host と同じ 5 択（go/strip/常に許可/常に strip/やめる）を出す。
+`policy-panel` 系の Android UI（cookie/network タブ）と同じ increment に載せるのが自然。
+
 ## 6. auto-fetch の per-site 記憶 [2026-7-22-site-policy]
 
 A2 の「全取得トグル」を per-site 永続化する。**engine 無改変・fetchmin 非依存・shell 完結**:
