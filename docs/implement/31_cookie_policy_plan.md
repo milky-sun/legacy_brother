@@ -1,5 +1,6 @@
 # implement/31 — cookie-policy 実装計画（per-origin cookie 可否・host 完結）
 
+> 状態: 実3 検証済（host＝独立設計/コードレビュー APPROVE→回収済・422 緑。**Android enforce は closure `android-http-state` で配線済**〔2026-08-29・既定 Allow のみ＝per-site 操作 UI は後続〕） · 最終更新: 2026-08-29 · SoT: [`roadmap/21 §4`](../design/roadmap/21_site_policy.md)（本 doc は実装配線）
 > 正典: [`roadmap/21 §4`](../design/roadmap/21_site_policy.md)（cookie 細粒度ポリシー）。
 > site-policy phasing ②（`autofetch-policy`③済・`egress-consent`③済に続く中規模）。
 > user 方針＝「実機なし、設計実装可能の限り進む」∴ 実機必須の `policy-store-android` を保留し host 完結の本 closure を実施。
