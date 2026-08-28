@@ -123,10 +123,15 @@ pub struct EgressGuard {
     pub once: Option<OnceDecision>,
     /// gate（Stop）した hop の送出記述子（take で回収）。
     pending: Option<RequestSpec>,
-    /// **silent strip した hop の数**（[`EgressGuard::take_stripped`] で回収してリセット）。
-    /// strip は「黙って剥がす」ゆえ、これが唯一の観測点になる——enforce が効いたかを
+    /// **実際に cookie/param を剥がした hop の数**（[`EgressGuard::take_stripped`] で回収して
+    /// リセット）。strip は「黙って剥がす」ゆえ、これが唯一の観測点になる——enforce が効いたかを
     /// 呼び手（hal-android の logcat・将来の UI）が確認できないと、silently ineffective に
-    /// 退行しても誰も気付けない（roadmap/21 §5・implement/34 §1.5）。
+    /// 退行しても誰も気付けない（roadmap/21 §5・implement/34 §1.4）。
+    ///
+    /// **Strip と分類した数ではない**: `chain_depth` 超過や `AlwaysStrip`×same-site では
+    /// 「Strip 判定だが落とすものが無い」hop があり、それを数えると「追跡データを止めた」の
+    /// 証拠として読めなくなる（コードレビュー m-3）。∴ **cookie を実際に落としたか、
+    /// query が実際に変わったか**だけを数える。
     stripped: u32,
     /// policy 変更の永続フラグ。
     dirty: bool,
@@ -194,7 +199,7 @@ impl EgressGuard {
         self.pending.take()
     }
 
-    /// 直近の fetch で silent strip した hop 数を回収してリセットする（0 なら strip 無し）。
+    /// 直近の fetch で **実際に cookie/param を剥がした** hop 数を回収してリセットする。
     /// 呼び手は 1 fetch ごとに読む（読まなければ累積する＝取りこぼしを黙って捨てない）。
     pub fn take_stripped(&mut self) -> u32 {
         core::mem::replace(&mut self.stripped, 0)
@@ -218,6 +223,21 @@ impl EgressGuard {
     }
 }
 
+/// この verdict が **実際に何かを落とすか**（cookie を落とした／query が変わった）。
+/// 「Strip と分類した」と「実際に剥がした」を区別するための述語（コードレビュー m-3）。
+fn strip_drops_anything(v: &EgressVerdict, to: &Url, cookie: Option<&str>) -> bool {
+    match v {
+        EgressVerdict::Strip {
+            rewritten_query,
+            drop_cookie,
+        } => {
+            let had_cookie = cookie.map(|c| !c.is_empty()).unwrap_or(false);
+            (*drop_cookie && had_cookie) || rewritten_query.as_deref() != to.query.as_deref()
+        }
+        _ => false,
+    }
+}
+
 impl EgressHook for EgressGuard {
     fn classify(
         &mut self,
@@ -233,16 +253,19 @@ impl EgressHook for EgressGuard {
             match self.once.take() {
                 Some(OnceDecision::Allow) => return EgressVerdict::Auto,
                 Some(OnceDecision::Strip) => {
-                    self.stripped = self.stripped.saturating_add(1);
-                    return EgressVerdict::Strip {
+                    let v = EgressVerdict::Strip {
                         rewritten_query: policy::strip_tracking(to.query.as_deref()),
                         drop_cookie: !policy::same_site(from, to),
                     };
+                    if strip_drops_anything(&v, to, cookie) {
+                        self.stripped = self.stripped.saturating_add(1);
+                    }
+                    return v;
                 }
                 None => {}
             }
         }
-        if matches!(base, EgressVerdict::Strip { .. }) {
+        if strip_drops_anything(&base, to, cookie) {
             self.stripped = self.stripped.saturating_add(1);
         }
         base
@@ -281,7 +304,16 @@ fn log_push(
 /// 永続化の注入面（hal 実装が hal::Storage を adapter する——roadmap/06 §4）
 pub trait StateStore {
     fn get(&self, key: &str) -> Option<Vec<u8>>;
+    /// 永続する（実装は durable＝fsync 相当まで行う契約——storemin §保証）。
     fn put(&mut self, key: &str, value: &[u8]);
+    /// **再生成可能なデータ**の put（HTTP キャッシュの本体とインデックス）。
+    /// 実装は fsync を省いてよい——1 ナビゲーションでサブリソースぶん呼ばれるため、
+    /// ここに fsync を課すと単一 UI/engine スレッドを直列に塞ぐ。失っても再取得できる
+    /// （キャッシュは「速くする」だけで結果を変えない＝roadmap/06 §7）。
+    /// 既定は安全側で [`StateStore::put`] へ委譲。
+    fn put_volatile(&mut self, key: &str, value: &[u8]) {
+        self.put(key, value);
+    }
     fn remove(&mut self, key: &str);
 }
 
@@ -332,7 +364,7 @@ pub fn fetch(
         if let (Some((key, _)), Some(e)) = (&keyed, &entry) {
             if e.is_fresh(now_unix) {
                 touch_index(&mut index, key, e.body.len() as u64, now_unix);
-                store.put(CACHE_INDEX_KEY, &cache::encode_index(&index));
+                store.put_volatile(CACHE_INDEX_KEY, &cache::encode_index(&index));
                 let res = entry_to_response(e);
                 // ネット不発の fresh ヒット＝wire request 無し（spec=None）・redirect 応答は
                 // そもそもキャッシュされないゆえ redirected=false
@@ -439,9 +471,9 @@ pub fn fetch(
             if let Some(lm) = res.header("last-modified") {
                 e.last_modified = Some(String::from(lm));
             }
-            store.put(key, &e.encode());
+            store.put_volatile(key, &e.encode());
             touch_index(&mut index, key, e.body.len() as u64, now_unix);
-            store.put(CACHE_INDEX_KEY, &cache::encode_index(&index));
+            store.put_volatile(CACHE_INDEX_KEY, &cache::encode_index(&index));
             persist_jar(store, jar);
             let out = entry_to_response(&e);
             // 保存エントリありの 304 マージ＝ユーザーには status:200・保存 body が返る
@@ -515,7 +547,7 @@ pub fn fetch(
                 // 再利用手段が無いエントリ（lifetime 0・検証子なし・no-cache でもない）
                 // は保存しない——次回も素の GET になるだけでディスクの無駄
                 if e.lifetime > 0 || e.no_cache || e.has_validators() {
-                    store.put(key, &e.encode());
+                    store.put_volatile(key, &e.encode());
                     touch_index(&mut index, key, e.body.len() as u64, now_unix);
                     for victim in cache::evict_lru(&mut index, MAX_CACHE_TOTAL_BYTES) {
                         store.remove(&victim);
@@ -532,7 +564,7 @@ pub fn fetch(
         }
     }
     if index_dirty {
-        store.put(CACHE_INDEX_KEY, &cache::encode_index(&index));
+        store.put_volatile(CACHE_INDEX_KEY, &cache::encode_index(&index));
     }
     persist_jar(store, jar);
     // 通常応答（redirect は正規化 URL 比較で判別＝末尾スラッシュ偽陽性を排除）。

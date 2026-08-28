@@ -81,7 +81,7 @@ impl Session {
 
     /// load＋render。失敗でもエラーページを描画して Frame を有効に保つ。戻り＝エラーコード。
     pub fn navigate(&mut self, url: &str, css_width: u32, scale: f32) -> i32 {
-        match self.engine.load(url, &*self.net) {
+        match self.engine.load(url, self.net.as_net()) {
             Ok(doc) => {
                 self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
                 self.doc = Some(doc);
@@ -184,7 +184,7 @@ impl Session {
     pub fn load_image(&mut self, node_index: usize, css_width: u32, scale: f32) -> i32 {
         match self.doc.take() {
             Some(mut doc) => {
-                self.engine.load_image(&mut doc, node_index, &*self.net);
+                self.engine.load_image(&mut doc, node_index, self.net.as_net());
                 self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
                 self.doc = Some(doc);
                 self.refresh_manifest();
@@ -204,7 +204,7 @@ impl Session {
         match self.doc.take() {
             Some(mut doc) => {
                 for &node in nodes {
-                    self.engine.load_image(&mut doc, node, &*self.net);
+                    self.engine.load_image(&mut doc, node, self.net.as_net());
                 }
                 self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
                 self.doc = Some(doc);
@@ -321,10 +321,18 @@ mod tests {
     }
 
     // リロードの強制検証は既定 no-op（mock は cache を持たない）。
-    impl SessionNet for MockNet {}
+    impl SessionNet for MockNet {
+        fn as_net(&self) -> &dyn Net {
+            self
+        }
+    }
 
     // 同上（複数ページ mock）。
-    impl SessionNet for PagesNet {}
+    impl SessionNet for PagesNet {
+        fn as_net(&self) -> &dyn Net {
+            self
+        }
+    }
     impl Net for MockNet {
         fn fetch(&self, _url: &str) -> Result<Response, NetError> {
             match &self.result {
@@ -376,6 +384,60 @@ mod tests {
         assert!(html.contains("&lt;a&gt;"));
         assert!(html.contains("通信エラー: Dns"));
         assert!(html.contains("読み込みエラー"));
+    }
+
+    /// `navigate_reload` のフラグ寿命（§1.6 の「戻し忘れを構造的に排除」）を実測で固定する。
+    /// fetch の**最中**に true で、戻った**後**は false——どちらかを崩すと落ちる
+    /// （コードレビュー m-2＝既定 no-op の mock では観測されていなかった）。
+    #[test]
+    fn navigate_reload_sets_force_only_during_fetch() {
+        use alloc::rc::Rc;
+        use core::cell::Cell;
+
+        struct FlagNet {
+            force: Rc<Cell<bool>>,
+            seen_during_fetch: Rc<Cell<Option<bool>>>,
+        }
+        impl Net for FlagNet {
+            fn fetch(&self, _url: &str) -> Result<Response, NetError> {
+                self.seen_during_fetch.set(Some(self.force.get()));
+                Ok(Response {
+                    body: b"<html><body><p>x</p></body></html>".to_vec(),
+                    final_url: String::from("http://example.com/"),
+                    content_type: Some(String::from("text/html")),
+                })
+            }
+        }
+        impl SessionNet for FlagNet {
+            fn as_net(&self) -> &dyn Net {
+                self
+            }
+            fn set_force_revalidate(&self, on: bool) {
+                self.force.set(on);
+            }
+        }
+
+        let Some(font) = load_font_bytes() else {
+            return; // フォント不在環境（CI 等）はスキップ
+        };
+        let force = Rc::new(Cell::new(false));
+        let seen = Rc::new(Cell::new(None));
+        let net: Box<dyn SessionNet> = Box::new(FlagNet {
+            force: force.clone(),
+            seen_during_fetch: seen.clone(),
+        });
+        let mut s = Session::new(&font, net).unwrap();
+
+        // 通常 navigate は false のまま
+        assert_eq!(s.navigate("http://example.com/", 320, 1.0), CODE_OK);
+        assert_eq!(seen.get(), Some(false), "navigate は強制検証しない");
+        assert!(!force.get());
+
+        // reload は fetch 中だけ true
+        seen.set(None);
+        assert_eq!(s.navigate_reload("http://example.com/", 320, 1.0), CODE_OK);
+        assert_eq!(seen.get(), Some(true), "reload の fetch 中は強制検証");
+        assert!(!force.get(), "navigate_reload から戻ったら必ず false");
     }
 
     #[test]

@@ -66,6 +66,13 @@ impl RawFs for HostFs {
         f.sync_all()
     }
 
+    /// 再生成可能なデータ用（fsync しない）。HTTP キャッシュの本体/index は 1 ナビゲーションで
+    /// サブリソースぶん put されるため、ここに fsync を課すと単一イベントループを塞ぐ。
+    fn write_file_fast(&mut self, name: &str, bytes: &[u8]) -> Result<(), Self::Error> {
+        let path = self.path_for(name).ok_or_else(|| HostFs::invalid(name))?;
+        std::fs::write(path, bytes)
+    }
+
     fn rename(&mut self, from: &str, to: &str) -> Result<(), Self::Error> {
         let src = self.path_for(from).ok_or_else(|| HostFs::invalid(from))?;
         let dst = self.path_for(to).ok_or_else(|| HostFs::invalid(to))?;
@@ -132,16 +139,17 @@ impl HostStorage {
     fn body_path(&self, key: &str) -> String {
         self.store.fs().display(key)
     }
-}
 
-impl Storage for HostStorage {
-    fn get(&self, key: &str) -> Option<Vec<u8>> {
-        self.store.get(key)
-    }
-
-    fn put(&mut self, key: &str, value: &[u8]) {
+    /// put の実体（`durable=false` は fsync を省く＝再生成可能なデータ用）。
+    fn put_inner(&mut self, key: &str, value: &[u8], durable: bool) {
+        let tag = HostStorage::temp_tag();
+        let r = if durable {
+            self.store.put(key, value, tag)
+        } else {
+            self.store.put_fast(key, value, tag)
+        };
         // 失敗は黙殺せず stderr へ（shell はブラウザ継続）。atomic 置換の詳細は storemin。
-        match self.store.put(key, value, HostStorage::temp_tag()) {
+        match r {
             Ok(()) => {}
             Err(StoreError::InvalidKey) => {
                 eprintln!("storage put rejected: invalid key {key:?}");
@@ -158,7 +166,21 @@ impl Storage for HostStorage {
                 // put 経路では発生しない（防御的）
                 eprintln!("storage put failed (unlink): {name}: {source}");
             }
+            Err(StoreError::ProbeMismatch { name }) => {
+                // put 経路では発生しない（probe 専用）
+                eprintln!("storage put failed (probe): {name}");
+            }
         }
+    }
+}
+
+impl Storage for HostStorage {
+    fn get(&self, key: &str) -> Option<Vec<u8>> {
+        self.store.get(key)
+    }
+
+    fn put(&mut self, key: &str, value: &[u8]) {
+        self.put_inner(key, value, true);
     }
 
     fn remove(&mut self, key: &str) {
@@ -176,6 +198,10 @@ impl fetchmin::StateStore for HostStorage {
     }
     fn put(&mut self, key: &str, value: &[u8]) {
         Storage::put(self, key, value);
+    }
+    /// 再生成可能なデータ（HTTP キャッシュ）は fsync を省く（roadmap/06 §8.1・storemin §保証）
+    fn put_volatile(&mut self, key: &str, value: &[u8]) {
+        self.put_inner(key, value, false);
     }
     fn remove(&mut self, key: &str) {
         Storage::remove(self, key);
@@ -266,6 +292,25 @@ mod tests {
         s.put("a/b", b"y");
         let count = std::fs::read_dir(&dir).unwrap().count();
         assert_eq!(count, 0, "不正キーは本体も temp も作らない");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// RawFs 層の防御（storemin は渡さないが、混入したらディレクトリを飛び出さない）
+    #[test]
+    fn rawfs_rejects_unsafe_names() {
+        let dir = clean_dir("rawfs");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut fs = HostFs { dir: dir.clone() };
+        for bad in ["../evil", "a/b", ""] {
+            assert!(fs.write_file(bad, b"x").is_err(), "write {bad:?}");
+            assert!(fs.write_file_fast(bad, b"x").is_err(), "write_fast {bad:?}");
+            assert!(fs.unlink(bad).is_err(), "unlink {bad:?}");
+            assert!(fs.rename(bad, "ok").is_err(), "rename {bad:?}");
+            assert_eq!(fs.read(bad).unwrap(), None, "read {bad:?}");
+        }
+        // 親ディレクトリを汚していない
+        let parent_junk = dir.parent().unwrap().join("evil");
+        assert!(!parent_junk.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

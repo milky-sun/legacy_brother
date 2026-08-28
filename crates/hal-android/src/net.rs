@@ -94,12 +94,24 @@ impl AndroidNet {
 /// `hal::Net` trait は無改変のまま（エンジンが見る面は変えない）、Android shell が要る
 /// 追加操作だけを hal-android 内部の trait で足す——host が `HostNet` の inherent メソッド
 /// （`set_force_revalidate`）で同じことをしているのと同じ分界（roadmap/06 §7）。
-/// 既定は no-op ゆえ、リロードを持たない Net（テストの mock）はそのまま実装できる。
+/// `set_force_revalidate` の既定は no-op ゆえ、リロードを持たない Net（テストの mock）は
+/// `as_net` だけ書けば実装できる。
+///
+/// **`as_net` を明示に持つ理由**（コードレビュー n-1）: `&dyn SessionNet` → `&dyn Net` の
+/// 暗黙変換（trait upcasting）は **Rust 1.86 以降**の言語機能で、MSRV の暗黙の床になる。
+/// 移植性最上位の方針では言語機能への依存を増やしたくないので、1 行の明示変換で置き換える。
 pub trait SessionNet: Net {
+    /// エンジンへ渡す `hal::Net` 面（実装は `self` を返すだけ）。
+    fn as_net(&self) -> &dyn Net;
+
+    /// リロード時のキャッシュ強制検証（既定 no-op）。
     fn set_force_revalidate(&self, _on: bool) {}
 }
 
 impl SessionNet for AndroidNet {
+    fn as_net(&self) -> &dyn Net {
+        self
+    }
     fn set_force_revalidate(&self, on: bool) {
         AndroidNet::set_force_revalidate(self, on);
     }

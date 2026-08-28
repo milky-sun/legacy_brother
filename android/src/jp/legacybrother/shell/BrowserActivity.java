@@ -47,6 +47,13 @@ public final class BrowserActivity extends Activity
     // 発行〜onNavigated 到達までの二重ナビゲーション（重複 push・二重初回ロード）を抑止する。
     private boolean navInFlight;
 
+    /**
+     * この Activity インスタンスがまだロードしていない起動 URL（VIEW インテント由来）。
+     * surfaceChanged が消費する（Surface が出来るまでロードできないため）。
+     * <p>回転（savedInstanceState != null）では設定しない＝再取得しない。
+     */
+    private String pendingUrl;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -54,6 +61,14 @@ public final class BrowserActivity extends Activity
         engine = app.engine();
         engine.setListener(this);
         scale = getResources().getDisplayMetrics().density;
+        // VIEW インテントの URL は**この時点で控える**。surfaceChanged の
+        // 「currentUrl == null なら初回ロード」だけに頼ると、戻るで Activity を破棄した後
+        // （プロセスはキャッシュ生存で currentUrl が残る）に他アプリのリンクを踏んだとき、
+        // rerender に落ちて**古いページが出る**（コードレビュー M-1）。
+        // 回転は savedInstanceState != null ゆえ控えない＝再取得しない。
+        if (savedInstanceState == null) {
+            pendingUrl = urlFromIntent(getIntent(), null);
+        }
 
         setContentView(buildUi());
 
@@ -176,10 +191,14 @@ public final class BrowserActivity extends Activity
         }
     }
 
-    /** 新規ナビゲーションは pushHistory=true、BACK からの復帰は false（push しない）。 */
-    private void loadUrl(String url, boolean pushHistory) {
+    /**
+     * 新規ナビゲーションは pushHistory=true、BACK からの復帰は false（push しない）。
+     * 戻り＝**受理したか**（ロード中は無視するので false）。呼び手は受理されたときだけ
+     * アドレスバー等の UI を更新する（ロードしていない URL を表示しない）。
+     */
+    private boolean loadUrl(String url, boolean pushHistory) {
         if (navInFlight) {
-            return; // ロード中の二重発行は無視（重複 push・二重初回ロード防止）
+            return false; // ロード中の二重発行は無視（重複 push・二重初回ロード防止）
         }
         loadingPanel.hide(); // 新ナビゲーション開始でパネルを閉じる（古い候補の表示を残さない）
         if (pushHistory) {
@@ -187,6 +206,7 @@ public final class BrowserActivity extends Activity
         }
         navInFlight = true;
         engine.navigate(url, cssWidth, scale);
+        return true;
     }
 
     @Override
@@ -248,9 +268,10 @@ public final class BrowserActivity extends Activity
         super.onNewIntent(intent);
         setIntent(intent);
         String url = urlFromIntent(intent, null);
-        if (url != null) {
+        // ロード中は loadUrl が無視するので、**受理されたときだけ**アドレスバーを更新する
+        // （ロードしていない URL を表示すると嘘になる＝コードレビュー m-5）。
+        if (url != null && loadUrl(url, true)) {
             addressBar.setText(url);
-            loadUrl(url, true);
         }
     }
 
@@ -264,8 +285,13 @@ public final class BrowserActivity extends Activity
         engine.attachSurface(holder);
         // cssWidth = round(surfaceWidth / density)・scale = density（roadmap/02:152）。
         cssWidth = Math.max(1, Math.round(width / scale));
-        if (app.currentUrl() == null) {
-            loadUrl(urlFromIntent(getIntent(), INITIAL_URL), true); // 初回ロード
+        if (pendingUrl != null) {
+            String url = pendingUrl;
+            pendingUrl = null; // 1 回だけ消費（回転で再ロードしない）
+            addressBar.setText(url);
+            loadUrl(url, true); // 他アプリからの遷移も履歴に積む（戻るで前ページへ）
+        } else if (app.currentUrl() == null) {
+            loadUrl(INITIAL_URL, true); // 初回ロード（ランチャー起動）
         } else {
             engine.rerender(cssWidth, scale); // 回転・幅変更＝再レイアウトのみ
         }

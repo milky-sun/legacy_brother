@@ -209,6 +209,11 @@ impl Net for HostNet {
         .map_err(map_err);
         // once は 1-fetch 限定（消費有無に関わらずリセット・単一イベントループで race なし）
         self.egress.borrow_mut().once = None;
+        // strip カウンタも 1-fetch 限定で回収する（読まないと累積する契約——fetchmin
+        // `take_stripped`）。**host は現状これを表示しない**: top-level は Stop→同意 overlay で
+        // ユーザーに見えており、silent strip はサブリソースだけ。about:network に strip 列を
+        // 出すのは net-inspector の後続 follow-up（コードレビュー m-4）。
+        let _stripped = self.egress.borrow_mut().take_stripped();
         self.cap_log();
         let res = res?;
         let content_type = res.header("content-type").map(String::from);

@@ -63,6 +63,26 @@ pub(crate) fn os_errno() -> i32 {
     compile_error!("os_errno: 未対応ターゲット（android/darwin/linux のみ）");
 }
 
+/// errno を書き換える（`readdir` のように「NULL が終端かエラーか」を errno で判別する
+/// API のため、呼び出し前に 0 クリアする用途に限る）。
+pub(crate) fn set_errno(v: i32) {
+    #[cfg(target_os = "android")]
+    // SAFETY: __errno() は thread-local な errno への有効なポインタを返す（bionic）。
+    unsafe {
+        *libc::__errno() = v;
+    }
+    #[cfg(target_os = "linux")]
+    // SAFETY: __errno_location() は thread-local な errno への有効なポインタを返す。
+    unsafe {
+        *libc::__errno_location() = v;
+    }
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    // SAFETY: __error() は thread-local な errno への有効なポインタを返す（Darwin）。
+    unsafe {
+        *libc::__error() = v;
+    }
+}
+
 // ---- 純粋ロジック（全ターゲット共通・ホスト単体テスト対象）----
 
 /// `log::Level` → Android log priority（`android_LogPriority`）への写像。

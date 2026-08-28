@@ -21,20 +21,20 @@ use core::ffi::{c_char, c_int, c_void};
 use storemin::{KeyStore, RawFs, StoreError, TempTag};
 
 use crate::os_errno as errno;
+use crate::set_errno;
 
 /// read/write の 1 回ぶんのバッファ（**syscall 回数**の削減が根拠。読み出し全量は Vec に
 /// 積むので瞬間メモリはバッファ幅と独立——implement/34 §4）。
 const IO_CHUNK: usize = 64 * 1024;
+
+/// read バッファの下限（小 blob でも 1〜2 回の read syscall で読み切れる幅）。
+const MIN_IO_CHUNK: usize = 4 * 1024;
 
 /// 作成するファイルの mode（アプリ専用領域・他アプリから読ませない）。
 const FILE_MODE: c_int = 0o600;
 
 /// state ディレクトリの mode。
 const DIR_MODE: c_int = 0o700;
-
-/// 書き込みプローブのキーと値（`new` で put→get→remove する。他キーと衝突しない名前）。
-const PROBE_KEY: &str = "probe";
-const PROBE_VALUE: &[u8] = b"ok";
 
 /// `dir/name` の NUL 終端バイト列を作る。
 ///
@@ -98,6 +98,67 @@ impl AndroidFs {
             }
         }
     }
+
+    /// write の実体。`sync=true` のときだけ close 前に fsync する（durability 契約）。
+    /// 部分 write はループで詰め、EINTR は再試行、進捗ゼロ（`n == 0`）は EIO で打ち切る。
+    fn write_impl(&mut self, name: &str, bytes: &[u8], sync: bool) -> Result<(), i32> {
+        let fd = self.open_write(name)?;
+        let mut off = 0usize;
+        while off < bytes.len() {
+            let len = core::cmp::min(IO_CHUNK, bytes.len() - off);
+            // SAFETY: bytes[off..off+len] は有効な借用領域。write は読み取りのみ。
+            let n = unsafe { libc::write(fd, bytes[off..].as_ptr() as *const c_void, len) };
+            if n > 0 {
+                off += n as usize; // 部分 write はループで詰める
+                continue;
+            }
+            let e = errno();
+            if n < 0 && e == libc::EINTR {
+                continue;
+            }
+            close_fd(fd);
+            // n == 0（進捗ゼロ）は無限ループを避け EIO 相当として返す
+            return Err(if n < 0 { e } else { libc::EIO });
+        }
+        // 内容をストレージまで届けてから close→rename（durability 契約）。
+        if sync {
+            loop {
+                // SAFETY: fd は open_write 由来の有効な記述子。fsync は書き戻しのみ。
+                let r = unsafe { libc::fsync(fd) };
+                if r == 0 {
+                    break;
+                }
+                let e = errno();
+                if e != libc::EINTR {
+                    close_fd(fd);
+                    return Err(e);
+                }
+            }
+        }
+        close_fd(fd);
+        Ok(())
+    }
+}
+
+/// `StoreError` から errno を取り出す（`ProbeMismatch` は errno を持たない）。
+fn probe_errno(e: &StoreError<i32>) -> Option<i32> {
+    match e {
+        StoreError::TempWrite { source, .. }
+        | StoreError::Rename { source, .. }
+        | StoreError::Remove { source, .. } => Some(*source),
+        StoreError::InvalidKey | StoreError::ProbeMismatch { .. } => None,
+    }
+}
+
+/// fd のファイルサイズ（`fstat`）。失敗・負値は `None`。
+fn fstat_size(fd: c_int) -> Option<usize> {
+    // SAFETY: st は fstat が全フィールドを埋める POD。fd は open 由来の有効な記述子。
+    let mut st: libc::stat = unsafe { core::mem::zeroed() };
+    let r = unsafe { libc::fstat(fd, &mut st) };
+    if r != 0 || st.st_size < 0 {
+        return None;
+    }
+    Some(st.st_size as usize)
 }
 
 /// fd を閉じる（EINTR は再試行しない＝POSIX では close 後の fd 状態が未定義のため）。
@@ -118,11 +179,17 @@ impl RawFs for AndroidFs {
             Err(e) if e == libc::ENOENT => return Ok(None),
             Err(e) => return Err(e),
         };
+        // バッファ幅はファイルサイズから決める（小 blob＝cookies/index に 64KiB を毎回
+        // 確保しない・大 blob では syscall 回数を抑える。fstat 失敗時は IO_CHUNK）。
+        let chunk = match fstat_size(fd) {
+            Some(size) => size.clamp(MIN_IO_CHUNK, IO_CHUNK),
+            None => IO_CHUNK,
+        };
         let mut out: Vec<u8> = Vec::new();
-        let mut buf = vec![0u8; IO_CHUNK];
+        let mut buf = vec![0u8; chunk];
         loop {
-            // SAFETY: buf は IO_CHUNK バイトの有効な可変領域。read は最大 IO_CHUNK だけ書く。
-            let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut c_void, IO_CHUNK) };
+            // SAFETY: buf は chunk バイトの有効な可変領域。read は最大 chunk だけ書く。
+            let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut c_void, chunk) };
             if n > 0 {
                 out.extend_from_slice(&buf[..n as usize]);
                 continue;
@@ -144,41 +211,14 @@ impl RawFs for AndroidFs {
     /// 日常で、遅延割り当て（ext4/f2fs）下に同期せず rename すると本体が 0 長になり得る
     /// （cookie jar 全損）——DEVELOPMENT §4.1-4 の durability 側をここで満たす。
     fn write_file(&mut self, name: &str, bytes: &[u8]) -> Result<(), Self::Error> {
-        let fd = self.open_write(name)?;
-        let mut off = 0usize;
-        while off < bytes.len() {
-            let len = core::cmp::min(IO_CHUNK, bytes.len() - off);
-            // SAFETY: bytes[off..off+len] は有効な借用領域。write は読み取りのみ。
-            let n = unsafe {
-                libc::write(fd, bytes[off..].as_ptr() as *const c_void, len)
-            };
-            if n > 0 {
-                off += n as usize; // 部分 write はループで詰める
-                continue;
-            }
-            let e = errno();
-            if n < 0 && e == libc::EINTR {
-                continue;
-            }
-            close_fd(fd);
-            // n == 0（進捗ゼロ）は無限ループを避け EIO 相当として返す
-            return Err(if n < 0 { e } else { libc::EIO });
-        }
-        // 内容をストレージまで届けてから close→rename（durability 契約）。
-        loop {
-            // SAFETY: fd は open_write 由来の有効な記述子。fsync は書き戻しのみ。
-            let r = unsafe { libc::fsync(fd) };
-            if r == 0 {
-                break;
-            }
-            let e = errno();
-            if e != libc::EINTR {
-                close_fd(fd);
-                return Err(e);
-            }
-        }
-        close_fd(fd);
-        Ok(())
+        self.write_impl(name, bytes, true)
+    }
+
+    /// 再生成可能なデータ用（**fsync しない**）。HTTP キャッシュの本体/index は 1 ナビゲーションで
+    /// サブリソースぶん put されるため、ここに fsync を課すと **blit も担う単一 engine スレッド**を
+    /// 直列に塞ぐ（コードレビュー M-2）。crash consistency は rename atomicity で保たれる。
+    fn write_file_fast(&mut self, name: &str, bytes: &[u8]) -> Result<(), Self::Error> {
+        self.write_impl(name, bytes, false)
     }
 
     fn rename(&mut self, from: &str, to: &str) -> Result<(), Self::Error> {
@@ -220,10 +260,19 @@ impl RawFs for AndroidFs {
         }
         let mut out = Vec::new();
         loop {
+            // readdir は**終端でもエラーでも NULL** を返す。区別するため errno を 0 に
+            // クリアしてから呼び、NULL のとき errno を見る（コードレビュー m-8）。
+            set_errno(0);
             // SAFETY: dp は opendir 由来の有効な DIR*。readdir は同 DIR に紐づく
             // エントリ（次の readdir/closedir まで有効）か、終端/エラーで NULL を返す。
             let ent = unsafe { libc::readdir(dp) };
             if ent.is_null() {
+                let e = errno();
+                if e != 0 {
+                    // 部分リストのまま返すと「掃除できていないのに temp GC=0」に見えるので
+                    // 観測可能にする（best-effort は維持＝Ok で返す）。
+                    log::warn!("storage list: readdir 失敗 errno={} (部分リスト)", e);
+                }
                 break;
             }
             // SAFETY: ent は有効な dirent。d_name は NUL 終端の C 文字列。
@@ -279,17 +328,35 @@ impl AndroidStorage {
             }),
         };
         // **書き込みプローブ**（設計レビュー M-2）: mkdir が成功（or EEXIST）でも、書けない
-        // ディレクトリ（ストレージ枯渇・権限・SELinux）なら以後の get/put が黙って失敗し
-        // cookie/cache が **silently ineffective** になる。put→get→remove を 1 往復して
-        // 実際に書けることを確かめ、駄目なら None（呼び手＝JNI create が fail-fast する）。
+        // ディレクトリ（資源枯渇・権限・SELinux）なら以後の get/put が黙って失敗し
+        // cookie/cache が **silently ineffective** になる。write→read→unlink を 1 往復して
+        // 実際に書けることを確かめる（temp 名で行うので残骸は起動時 GC が回収する）。
+        //
+        // 失敗の扱いは errno で分ける（コードレビュー M-3）:
+        // - **資源枯渇（ENOSPC/EDQUOT）＝一過性**: レガシー端末では日常的に起こる。ここで
+        //   `None`（=ブラウザが起動しない）にすると、privacy/性能の劣化より重い故障になる。
+        //   ∴ **store を返して継続**する（jar はメモリ上で機能し、put が失敗するだけ＝
+        //   空きが戻れば自然に永続が復帰する）。error ログで観測可能にする。
+        // - **それ以外（EACCES/EROFS 等）＝設定・配線の不備**: 直さない限り回復しないので
+        //   `None` で fail-fast（呼び手＝JNI create がハンドル 0 を返し Java がエラー表示）。
         let tag = s.temp_tag();
-        if s.store.put(PROBE_KEY, PROBE_VALUE, tag).is_err()
-            || s.store.get(PROBE_KEY).as_deref() != Some(PROBE_VALUE)
-        {
-            log::error!("AndroidStorage: 書き込みプローブ失敗 dir={}", dir);
-            return None;
+        if let Err(e) = s.store.probe(tag) {
+            let code = probe_errno(&e);
+            if code == Some(libc::ENOSPC) || code == Some(libc::EDQUOT) {
+                log::error!(
+                    "AndroidStorage: 空き容量不足で永続化できない（継続・永続なし） dir={} errno={:?}",
+                    dir,
+                    code
+                );
+            } else {
+                log::error!(
+                    "AndroidStorage: 書き込みプローブ失敗 dir={} errno={:?}",
+                    dir,
+                    code
+                );
+                return None;
+            }
         }
-        let _ = s.store.remove(PROBE_KEY);
         // 起動時 GC: 前回クラッシュ/kill で残った temp 残骸を掃除（本体キー・`.tmp.` 無し
         // dotfile は巻き込まない＝述語は storemin::is_temp_name）。
         let swept = s.store.sweep_temp();
@@ -319,6 +386,25 @@ impl AndroidStorage {
             StoreError::Remove { name, source } => {
                 log::warn!("storage put failed (unlink): {} errno={}", name, source);
             }
+            StoreError::ProbeMismatch { name } => {
+                // put 経路では発生しない（probe 専用）
+                log::warn!("storage put failed (probe): {}", name);
+            }
+        }
+    }
+}
+
+impl AndroidStorage {
+    /// put の実体（`durable=false` は fsync を省く＝再生成可能なデータ用・M-2）。
+    fn put_inner(&mut self, key: &str, value: &[u8], durable: bool) {
+        let tag = self.temp_tag();
+        let r = if durable {
+            self.store.put(key, value, tag)
+        } else {
+            self.store.put_fast(key, value, tag)
+        };
+        if let Err(e) = r {
+            self.report_put(key, e);
         }
     }
 }
@@ -329,10 +415,7 @@ impl hal::Storage for AndroidStorage {
     }
 
     fn put(&mut self, key: &str, value: &[u8]) {
-        let tag = self.temp_tag();
-        if let Err(e) = self.store.put(key, value, tag) {
-            self.report_put(key, e);
-        }
+        self.put_inner(key, value, true);
     }
 
     fn remove(&mut self, key: &str) {
@@ -349,6 +432,10 @@ impl fetchmin::StateStore for AndroidStorage {
     }
     fn put(&mut self, key: &str, value: &[u8]) {
         hal::Storage::put(self, key, value);
+    }
+    /// 再生成可能なデータ（HTTP キャッシュ）は fsync を省く（roadmap/06 §8.1・storemin §保証）
+    fn put_volatile(&mut self, key: &str, value: &[u8]) {
+        self.put_inner(key, value, false);
     }
     fn remove(&mut self, key: &str) {
         hal::Storage::remove(self, key);
@@ -445,6 +532,77 @@ mod tests {
     fn unwritable_dir_is_none() {
         assert!(AndroidStorage::new("/proc/nonexistent/state").is_none());
         assert!(AndroidStorage::new("").is_none());
+    }
+
+    /// **プローブの本来の対象**＝「mkdir は通るが書けない dir」（設計レビュー M-2 の回収機構・
+    /// コードレビュー m-1）。既存 dir を r-x にすると mkdir は EEXIST で通り、書き込みだけ
+    /// EACCES になる——この経路で `None`（fail-fast）になることを固定する。
+    #[test]
+    fn existing_but_unwritable_dir_is_none() {
+        // SAFETY: getuid は現在の uid を返すのみ。
+        if unsafe { libc::getuid() } == 0 {
+            return; // root は permission を無視するので検証にならない
+        }
+        let dir = format!(
+            "{}/lb_android_store_ro",
+            std::env::temp_dir().display()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o500)).unwrap();
+        let opened = AndroidStorage::new(&dir);
+        // 後始末（消せるように書き戻す）
+        let _ = std::fs::set_permissions(
+            &dir,
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            opened.is_none(),
+            "mkdir は通るが書けない dir はプローブで検出して fail-fast する"
+        );
+    }
+
+    /// RawFs 層の防御（storemin は渡さないが、`list()` 由来の任意名が unlink へ渡るので
+    /// ここは実際の外部入力面。混入してもディレクトリを飛び出さない＝コードレビュー m-7）
+    #[test]
+    fn rawfs_rejects_unsafe_names() {
+        let dir = format!("{}/lb_android_store_rawfs", std::env::temp_dir().display());
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut fs = AndroidFs { dir: dir.clone() };
+        for bad in ["../evil", "a/b", "", "a\0b"] {
+            assert_eq!(fs.write_file(bad, b"x"), Err(AndroidFs::UNSAFE_NAME), "write {bad:?}");
+            assert_eq!(
+                fs.write_file_fast(bad, b"x"),
+                Err(AndroidFs::UNSAFE_NAME),
+                "write_fast {bad:?}"
+            );
+            assert_eq!(fs.unlink(bad), Err(AndroidFs::UNSAFE_NAME), "unlink {bad:?}");
+            assert_eq!(fs.rename(bad, "ok"), Err(AndroidFs::UNSAFE_NAME), "rename {bad:?}");
+            assert_eq!(fs.read(bad), Err(AndroidFs::UNSAFE_NAME), "read {bad:?}");
+        }
+        // 親ディレクトリを汚していない
+        assert!(!std::path::Path::new(&format!("{}/evil", std::env::temp_dir().display())).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 再生成可能なデータの put（fsync 省略）も atomic に置換され temp を残さない
+    #[test]
+    fn volatile_put_is_atomic_and_visible() {
+        use fetchmin::StateStore;
+        let mut s = store("volatile");
+        StateStore::put_volatile(&mut s, "cache_index", b"v1");
+        assert_eq!(
+            hal::Storage::get(&s, "cache_index").as_deref(),
+            Some(&b"v1"[..])
+        );
+        StateStore::put_volatile(&mut s, "cache_index", b"v2-longer");
+        assert_eq!(
+            hal::Storage::get(&s, "cache_index").as_deref(),
+            Some(&b"v2-longer"[..])
+        );
+        assert_eq!(names(&s), ["cache_index"], "temp 残骸なし");
     }
 
     /// StateStore 面（fetchmin が使う）が Storage 面と同一の値を見る

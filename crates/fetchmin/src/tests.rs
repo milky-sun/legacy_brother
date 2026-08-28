@@ -995,6 +995,30 @@ fn fetch_spec_cross_site_redirect_strips_cookie() {
 }
 
 #[test]
+fn stripped_counts_only_actual_drops() {
+    // 「Strip と分類した」≠「実際に剥がした」（コードレビュー m-3）。chain_depth 超過は
+    // cookie も tracking param も無くても Strip 判定になるが、落とすものは無い＝数えない。
+    use httpmin::{EgressHook, EgressVerdict};
+    let mut g = EgressGuard::default();
+    let from = url("http://site.com/a");
+    let to = url("http://other.com/b");
+    let v = g.classify(&from, &to, None, 99);
+    assert!(matches!(v, EgressVerdict::Strip { .. }), "chain 超過は Strip 判定");
+    assert_eq!(g.take_stripped(), 0, "落とすものが無い hop は数えない");
+    // cookie を運ぶ hop＝実際に落とす
+    let _ = g.classify(&from, &to, Some("sid=1"), 0);
+    assert_eq!(g.take_stripped(), 1);
+    // tracking param だけでも実際に query が変わる
+    let to_t = url("http://other.com/b?utm_source=ad");
+    let _ = g.classify(&from, &to_t, None, 0);
+    assert_eq!(g.take_stripped(), 1);
+    // same-site は Auto＝そもそも Strip でない
+    let same = url("http://site.com/c");
+    let _ = g.classify(&from, &same, Some("sid=1"), 0);
+    assert_eq!(g.take_stripped(), 0);
+}
+
+#[test]
 fn take_stripped_counts_silent_strips_and_resets() {
     // silent strip は「黙って剥がす」ゆえ観測点が無いと enforce の有無を確認できない
     // （implement/34 §1.5・M-4）。EgressGuard の strip カウンタが唯一の観測点。

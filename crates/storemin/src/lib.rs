@@ -17,11 +17,17 @@
 //!
 //! - **crash consistency（プロセス死・ページキャッシュ生存）**: POSIX rename は atomic ゆえ、
 //!   kill/panic でも本体は「旧完全 or 新完全」のいずれかになる。**保証する**。
-//! - **power-loss durability（電源断）**: [`RawFs::write_file`] に **fsync 相当までを契約として
-//!   要求する**（実装が守る）。ゆえに電源断でも本体は「旧完全 or 新完全」を保つ
-//!   ——遅延割り当て（ext4/f2fs）下で temp を同期せず rename すると、rename 後の本体が
-//!   0 長になり得る（cookie jar 全損）ため、レガシー端末（電池抜き・電池切れが日常）では
-//!   これを非目標にできない。
+//! - **power-loss durability（電源断）**: [`KeyStore::put`] は [`RawFs::write_file`] に
+//!   **fsync 相当までを契約として要求する**（実装が守る）。ゆえに電源断でも本体は
+//!   「旧完全 or 新完全」を保つ——遅延割り当て（ext4/f2fs）下で temp を同期せず rename すると、
+//!   rename 後の本体が 0 長になり得る（cookie jar 全損）ため、レガシー端末（電池抜き・
+//!   電池切れが日常）ではこれを非目標にできない。
+//! - **再生成可能なデータは fsync しない**（[`KeyStore::put_fast`]／[`RawFs::write_file_fast`]）:
+//!   失っても再取得できるだけの blob（HTTP キャッシュの本体とインデックス等）に fsync を課すと、
+//!   put 頻度の高い経路（1 ナビゲーションでサブリソースぶん）で**単一 UI/engine スレッドを
+//!   直列に塞ぐ**。crash consistency（rename atomicity）は `put_fast` でも保たれ、
+//!   壊れるのは「最後の数世代の更新」だけ＝キャッシュは失っても正しさに影響しない
+//!   （呼び手がどちらを使うかを選ぶ。既定は安全側の `put`）。
 //! - **rename 自体の durability（親 dir の fsync）は目標外**: 電源断で rename が失われても
 //!   本体は「旧完全」のままで、上の保証を破らない（1 世代ぶんの更新が消えるだけ）。
 //!
@@ -62,6 +68,10 @@ pub fn temp_name(key: &str, tag: TempTag) -> String {
 ///
 /// [`temp_name`] と**対で**ここに置く（書式と述語が別 crate に散ると GC が本体を消す/掃除しない）。
 /// `.tmp.` を含まない無関係な dotfile は巻き込まない。
+///
+/// ⚠️ 述語は [`temp_name`] の生成物より**わずかに広い**（`.tmp.foo` のような他人の dotfile も
+/// 該当する）。store は専用ディレクトリを専有する前提なので実害は無いが、
+/// 共有ディレクトリで使うなら述語を厳密化すること。
 pub fn is_temp_name(name: &str) -> bool {
     name.starts_with('.') && name.contains(TEMP_INFIX)
 }
@@ -101,6 +111,8 @@ pub enum StoreError<E> {
     Rename { name: String, source: E },
     /// 本体の削除に失敗（不在は成功扱いゆえここには来ない）。
     Remove { name: String, source: E },
+    /// 書き込みプローブが書けたのに読み戻せない/内容が違う（[`KeyStore::probe`]）。
+    ProbeMismatch { name: String },
 }
 
 /// key-value ストアが借りる OS 面——**ファイル名と byte 列だけ**。
@@ -119,6 +131,12 @@ pub trait RawFs {
     /// **契約**: 戻る時点で内容がストレージまで届いていること（fsync 相当）。
     /// 遅延割り当て下で「rename 後に 0 長」になる事故を防ぐための要求（§保証）。
     fn write_file(&mut self, name: &str, bytes: &[u8]) -> Result<(), Self::Error>;
+
+    /// 同上だが **fsync しない**（再生成可能なデータ用）。既定は安全側＝[`RawFs::write_file`]
+    /// へ委譲するので、実装は必要になったときだけ上書きすればよい。
+    fn write_file_fast(&mut self, name: &str, bytes: &[u8]) -> Result<(), Self::Error> {
+        self.write_file(name, bytes)
+    }
     /// 同一ディレクトリ内で置換 rename（atomic であること）。
     fn rename(&mut self, from: &str, to: &str) -> Result<(), Self::Error>;
     /// 削除。**不在は `Ok(())`**（冪等）。
@@ -161,11 +179,37 @@ impl<F: RawFs> KeyStore<F> {
         value: &[u8],
         tag: TempTag,
     ) -> Result<(), StoreError<F::Error>> {
+        self.put_with(key, value, tag, true)
+    }
+
+    /// `put` と同じ atomic 置換だが **fsync しない**（再生成可能なデータ用・§保証）。
+    /// crash consistency（「旧完全 or 新完全」）は保たれ、失うのは最後の数世代だけ。
+    pub fn put_fast(
+        &mut self,
+        key: &str,
+        value: &[u8],
+        tag: TempTag,
+    ) -> Result<(), StoreError<F::Error>> {
+        self.put_with(key, value, tag, false)
+    }
+
+    fn put_with(
+        &mut self,
+        key: &str,
+        value: &[u8],
+        tag: TempTag,
+        durable: bool,
+    ) -> Result<(), StoreError<F::Error>> {
         if !is_valid_key(key) {
             return Err(StoreError::InvalidKey);
         }
         let tmp = temp_name(key, tag);
-        if let Err(e) = self.fs.write_file(&tmp, value) {
+        let written = if durable {
+            self.fs.write_file(&tmp, value)
+        } else {
+            self.fs.write_file_fast(&tmp, value)
+        };
+        if let Err(e) = written {
             let _ = self.fs.unlink(&tmp);
             return Err(StoreError::TempWrite { name: tmp, source: e });
         }
@@ -174,6 +218,28 @@ impl<F: RawFs> KeyStore<F> {
             return Err(StoreError::Rename { name: tmp, source: e });
         }
         Ok(())
+    }
+
+    /// **書き込みプローブ**: 実際に書けるかを 1 往復（write→read→unlink）で確かめる。
+    ///
+    /// `mkdir` が成功（or EEXIST）でも書けないディレクトリ（資源枯渇・権限・SELinux）はあり、
+    /// そこで store を使い始めると**永続に依存する機能が黙って無効**になる。呼び手は初期化時に
+    /// これを呼んで検出する（挙動＝fail-fast か degrade かは呼び手が決める）。
+    /// **temp 名で行う**ので、unlink に失敗して残っても起動時 GC が回収する。
+    pub fn probe(&mut self, tag: TempTag) -> Result<(), StoreError<F::Error>> {
+        const PROBE_BYTES: &[u8] = b"ok";
+        let name = temp_name("probe", tag);
+        if let Err(e) = self.fs.write_file(&name, PROBE_BYTES) {
+            let _ = self.fs.unlink(&name);
+            return Err(StoreError::TempWrite { name, source: e });
+        }
+        let read_back = self.fs.read(&name);
+        let _ = self.fs.unlink(&name);
+        match read_back {
+            Ok(Some(v)) if v == PROBE_BYTES => Ok(()),
+            Ok(_) => Err(StoreError::ProbeMismatch { name }),
+            Err(e) => Err(StoreError::TempWrite { name, source: e }),
+        }
     }
 
     /// 消す。**不正キーは何もしない**（`Ok`）・不在も `Ok`（[`RawFs::unlink`] の契約）。
@@ -189,15 +255,19 @@ impl<F: RawFs> KeyStore<F> {
 
     /// 起動時 GC: 前回クラッシュで残った temp 残骸だけを掃除する（best-effort・
     /// 列挙/削除の失敗は無視）。本体キーや `.tmp.` を含まない dotfile は巻き込まない。
-    /// 戻り＝消した個数（テスト・ログ用）。
+    ///
+    /// 戻り＝**unlink を試みた temp 名の数**（「実際に消えた数」ではない——[`RawFs::unlink`] は
+    /// 不在を成功として扱う契約ゆえ、列挙後に消えた名前も成功に見える。ログ・テストで
+    /// 「掃除対象が幾つ見えたか」を示す値として読む）。
     pub fn sweep_temp(&mut self) -> usize {
         let Ok(names) = self.fs.list() else {
             return 0;
         };
         let mut n = 0;
         for name in names {
-            if is_temp_name(&name) && self.fs.unlink(&name).is_ok() {
+            if is_temp_name(&name) {
                 n += 1;
+                let _ = self.fs.unlink(&name);
             }
         }
         n
@@ -341,6 +411,34 @@ mod tests {
         for key in ["cookies", "cache_index", "a", "Z-9_"] {
             assert!(!is_temp_name(key), "{key}");
         }
+    }
+
+    /// プローブは書けるとき Ok・書けないとき Err（temp 名ゆえ残骸は GC 対象）
+    #[test]
+    fn probe_detects_writability() {
+        let mut s = KeyStore::new(MemFs::default());
+        assert!(s.probe(tag(0)).is_ok());
+        assert!(s.fs().list().unwrap().is_empty(), "プローブは後始末する");
+        s.fs.fail_write = true;
+        assert!(matches!(s.probe(tag(1)), Err(StoreError::TempWrite { .. })));
+        // プローブ名は temp 書式＝unlink 失敗で残っても起動時 GC が回収できる
+        assert!(is_temp_name(&temp_name("probe", tag(2))));
+    }
+
+    /// put_fast も atomic 置換（fsync しないだけ）＝本体は旧完全 or 新完全
+    #[test]
+    fn put_fast_is_atomic_too() {
+        let mut s = KeyStore::new(MemFs::default());
+        s.put("cache_index", b"v1", tag(0)).unwrap();
+        s.put_fast("cache_index", b"v2", tag(1)).unwrap();
+        assert_eq!(s.get("cache_index").as_deref(), Some(&b"v2"[..]));
+        assert_eq!(s.fs().list().unwrap(), ["cache_index"], "temp 残骸なし");
+        s.fs.fail_rename = true;
+        assert!(matches!(
+            s.put_fast("cache_index", b"v3", tag(2)),
+            Err(StoreError::Rename { .. })
+        ));
+        assert_eq!(s.get("cache_index").as_deref(), Some(&b"v2"[..]), "本体は無改変");
     }
 
     /// next_tag はプロセス内で単調＝別インスタンス間でも temp 名が衝突しない
