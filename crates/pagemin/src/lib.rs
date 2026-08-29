@@ -38,12 +38,18 @@ pub mod egress;
 pub mod history;
 pub mod network;
 
-pub use bookmarks::{bookmarks_page, BOOKMARKS_PAGE_URL, HINT_ADD_DESKTOP};
+pub use bookmarks::{
+    bookmarks_page, parse_bookmark_decision, BookmarkAction, BOOKMARKS_PAGE_URL,
+    BOOKMARK_ADD_URL, BOOKMARK_PREFIX, HINT_ADD_DESKTOP, HINT_ADD_TOUCH,
+};
 pub use cookies::{
     cookie_policy_label, cookies_page, merge_policy_hosts, parse_cookie_decision,
     COOKIES_PAGE_URL, COOKIE_POLICY_CHOICES, COOKIE_PREFIX,
 };
-pub use history::{history_page, HISTORY_PAGE_URL};
+pub use history::{
+    history_clear_confirm_page, history_page, parse_history_decision, HistoryAction,
+    HISTORY_CLEAR_CONFIRM_URL, HISTORY_CLEAR_PAGE_URL, HISTORY_PAGE_URL, HISTORY_PREFIX,
+};
 pub use egress::{
     egress_consent_page, EgressDecision, EGRESS_DECISIONS, EGRESS_PAGE_URL, EGRESS_PREFIX,
 };

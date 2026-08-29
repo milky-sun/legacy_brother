@@ -169,8 +169,21 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_create(
         log::error!("create: state ディレクトリを開けない: {}", state_dir);
         return 0;
     };
+    // shell 永続状態（ブックマーク/履歴/リソースポリシー）用に**同じディレクトリ**を
+    // もう 1 つ開く（キー空間は net 状態と分離済み＝host shell も同型）。
+    // ⚠️ 2 つとも **最初の put より前に**開く——`AndroidStorage::new` は毎回起動時 GC
+    // （`sweep_temp`）を走らせるので、後から開くと先発の in-flight temp を掃きかねない。
+    let Some(shell_store) = AndroidStorage::new(&state_dir) else {
+        log::error!("create: shell 状態の state を開けない: {}", state_dir);
+        return 0;
+    };
     let net: Box<dyn SessionNet> = Box::new(AndroidNet::new(store));
-    match Session::new(&ttf, net) {
+    match Session::new(
+        &ttf,
+        net,
+        Box::new(shell_store),
+        Box::new(crate::AndroidClock),
+    ) {
         Ok(s) => {
             let ptr = Box::into_raw(Box::new(s));
             log::info!("create: session={:p} state={}", ptr, state_dir);
@@ -207,6 +220,33 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_navigate(
         return CODE_INVALID_URL;
     };
     session.navigate(url, css_width_u32(css_width), scale)
+}
+
+/// `int navigateRestore(long h, byte[] urlUtf8, int cssWidth, float scale)` — navigate と同じだが
+/// **閲覧履歴に記録しない**（BACK／egress cancel 後の復帰＝新しい訪問ではない）。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_navigateRestore(
+    env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+    url_utf8: jbyteArray,
+    css_width: jint,
+    scale: jfloat,
+) -> jint {
+    // SAFETY: h は create 由来のハンドル、単一スレッド契約で排他不要。
+    let Some(session) = (unsafe { session_mut(h) }) else {
+        log::error!("navigateRestore: 無効なハンドル");
+        return CODE_INTERNAL;
+    };
+    // SAFETY: env/url_utf8 は JVM が渡す有効値。
+    let Some(bytes) = (unsafe { read_byte_array(env, url_utf8) }) else {
+        return CODE_INVALID_URL;
+    };
+    let Ok(url) = core::str::from_utf8(&bytes) else {
+        log::error!("navigateRestore: URL が非 UTF-8");
+        return CODE_INVALID_URL;
+    };
+    session.navigate_restore(url, css_width_u32(css_width), scale)
 }
 
 /// `int reload(long h, byte[] urlUtf8, int cssWidth, float scale)` — **キャッシュを強制検証**して
@@ -607,6 +647,45 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_currentUrlUtf8(
         Some(s) => unsafe { new_byte_array(env, s.current_url().as_bytes()) },
         None => core::ptr::null_mut(),
     }
+}
+
+/// `int imageAlwaysState(long h)` — 表示中ページの site が「常に画像取得」か
+/// （1=ON / 0=OFF / -1=site を持たない＝ボタンを出さない）。パネルのボタン表示用。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_imageAlwaysState(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+) -> jint {
+    // SAFETY: h は create 由来のハンドル、単一スレッド契約。
+    let Some(session) = (unsafe { session_ref(h) }) else {
+        return -1;
+    };
+    match session.image_always_state() {
+        Some(true) => 1,
+        Some(false) => 0,
+        None => -1,
+    }
+}
+
+/// `int toggleImageAlways(long h, int cssWidth, float scale)` — 表示中ページの site の
+/// 「常に画像取得」をトグルして永続し、ON なら即取得＋再 render。戻りはトグル後の状態
+/// （1/0）か負のエラーコード。**ポリシーの判定・掃除・blacklist 尊重は Rust 側**
+/// （`shellmin`）で、Java は真偽 1 個を受け取るだけ（implement/37 §2.5）。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_toggleImageAlways(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+    css_width: jint,
+    scale: jfloat,
+) -> jint {
+    // SAFETY: h は create 由来のハンドル、単一スレッド契約。
+    let Some(session) = (unsafe { session_mut(h) }) else {
+        log::error!("toggleImageAlways: 無効なハンドル");
+        return CODE_INTERNAL;
+    };
+    session.toggle_image_always(css_width_u32(css_width), scale)
 }
 
 /// `void destroy(long h)` — Session を解放（以後そのハンドルは無効）。

@@ -201,6 +201,7 @@ public final class BrowserActivity extends Activity
         } else {
             loadingPanel.show();
             engine.requestImageManifest(); // 応答は onImageManifest（メインスレッド）
+            engine.requestImageAlwaysState(); // 応答は onImageAlwaysState（同上）
         }
     }
 
@@ -218,7 +219,14 @@ public final class BrowserActivity extends Activity
         // 幽霊エントリを残さないよう、push は onNavigated へ遅延する。
         app.setPendingPush(pushHistory);
         navInFlight = true;
-        engine.navigate(url, cssWidth, scale);
+        if (pushHistory) {
+            engine.navigate(url, cssWidth, scale);
+        } else {
+            // BACK／egress cancel 後の復帰は**新しい訪問ではない**ので閲覧履歴に記録しない
+            // （host shell の back()/forward() と同じ意味論・implement/37 §2.2）。
+            // push 性は Java が持っているので、判断を**発火側で確定**して native へ渡す。
+            engine.navigateRestore(url, cssWidth, scale);
+        }
         return true;
     }
 
@@ -407,7 +415,8 @@ public final class BrowserActivity extends Activity
     }
 
     /**
-     * ≡ パネルからの内部ページ遷移（{@code about:network} / {@code about:cookies}）。
+     * ≡ パネルからの内部ページ・決定リンク遷移（{@code about:network} / {@code about:cookies} /
+     * {@code about:bookmarks} / {@code about:history} / {@code about:bookmark/add}）。
      * ページ本体は native が {@code pagemin} で組む（Java 側に表は無い＝host と同じページ）。
      * <p>綴りが native の定数からずれても**エラーページで大きく失敗する**（黙って空にならない）。
      * <p>ロード中（{@code navInFlight}）は {@code loadUrl} が false を返し、パネルも閉じない
@@ -419,6 +428,20 @@ public final class BrowserActivity extends Activity
             return;
         }
         loadUrl(url, true);
+    }
+
+    /**
+     * ≡ パネルの「常に画像取得」トグル（per-site・永続）。判定・掃除・blacklist 尊重は
+     * native 側（`shellmin`）で、Java は真偽 1 個を受け取ってラベルにするだけ。
+     * <p>**ページ遷移を伴わない**——画像を見るための設定でページから離れないため、
+     * 決定リンクでなく狭い JNI 操作にした（implement/37 §2.5）。
+     */
+    @Override
+    public void onToggleImageAlways() {
+        if (destroyed) {
+            return;
+        }
+        engine.toggleImageAlways(cssWidth, scale); // 応答は onImageAlwaysState
     }
 
     @Override
@@ -486,6 +509,14 @@ public final class BrowserActivity extends Activity
         }
         // パネルが閉じられていても差し替えは無害（次回開いた時に見える）。
         loadingPanel.setCandidates(candidates);
+    }
+
+    @Override
+    public void onImageAlwaysState(int state) {
+        if (destroyed) {
+            return;
+        }
+        loadingPanel.setImageAlwaysState(state);
     }
 
     // ---- LoadingPanel.Host（メインスレッド・roadmap/22 §3 loading-panel）----

@@ -436,7 +436,9 @@ fn disposition_str(d: Disposition) -> &'static str {
 }
 
 /// unix 秒（fetchmin へ注入する時刻・rustls の TimeProvider と同一の源）。
-fn now_unix() -> u64 {
+/// **時刻源はこの 1 つ**（`AndroidClock` もこれを ms 化して使う——`libc::time` 以外の
+/// シンボルを増やさない＝下限 API19 の bionic シンボル照合をやり直さない・implement/37 §2.1）。
+pub(crate) fn now_unix() -> u64 {
     // SAFETY: time(NULL) は現在の unix 時刻を返す（引数 NULL で戻り値のみ使用）。
     let t = unsafe { libc::time(core::ptr::null_mut()) };
     if t <= 0 {

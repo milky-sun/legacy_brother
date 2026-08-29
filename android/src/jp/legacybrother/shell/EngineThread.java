@@ -65,6 +65,11 @@ final class EngineThread {
          * の応答で emit。パネル（Loading タブ）がこの一覧を表示し、取得を opt-in させる。
          */
         void onImageManifest(List<ImageCandidate> candidates);
+        /**
+         * 「常に画像取得」の現在状態（1=ON／0=OFF／-1=この site には設定できない）。
+         * パネルを開いた時と、トグル実行後に emit（implement/37 §2.5）。
+         */
+        void onImageAlwaysState(int state);
     }
 
     private final HandlerThread thread;
@@ -144,28 +149,52 @@ final class EngineThread {
 
     /** load＋render（失敗でもエラーページを描画）。完了後に blit＋onNavigated を通知。 */
     void navigate(final String url, final int cssWidth, final float scale) {
-        postNavigate(url, cssWidth, scale, false);
+        postNavigate(url, cssWidth, scale, NAV_VISIT);
+    }
+
+    /**
+     * BACK／復帰のためのナビ（**閲覧履歴に記録しない**）。記録するかどうかは Java が持つ
+     * push 性から**発火側で確定**して native へ渡す（implement/37 §2.2）。
+     */
+    void navigateRestore(final String url, final int cssWidth, final float scale) {
+        postNavigate(url, cssWidth, scale, NAV_RESTORE);
     }
 
     /** リロード（HTTP キャッシュを強制検証して再取得・roadmap/06 §7）。 */
     void reload(final String url, final int cssWidth, final float scale) {
-        postNavigate(url, cssWidth, scale, true);
+        postNavigate(url, cssWidth, scale, NAV_RELOAD);
     }
 
-    /** navigate/reload の共通本体（差は native 呼び先だけ＝分岐を 1 行に閉じる）。 */
+    /** 新しい訪問（履歴に記録する）。 */
+    private static final int NAV_VISIT = 0;
+    /** リロード（HTTP キャッシュ強制検証・履歴に記録しない）。 */
+    private static final int NAV_RELOAD = 1;
+    /** BACK／復帰（履歴に記録しない）。 */
+    private static final int NAV_RESTORE = 2;
+
+    /** navigate/reload/restore の共通本体（差は native 呼び先だけ＝分岐を 1 箇所に閉じる）。 */
     private void postNavigate(
-            final String url, final int cssWidth, final float scale, final boolean forceRevalidate) {
+            final String url, final int cssWidth, final float scale, final int kind) {
         engineHandler.post(() -> {
             if (handle == 0) {
                 notifyEngineUnavailable();
                 return;
             }
             byte[] u = url.getBytes(StandardCharsets.UTF_8);
-            int code = forceRevalidate
-                    ? NativeEngine.reload(handle, u, cssWidth, scale)
-                    : NativeEngine.navigate(handle, u, cssWidth, scale);
+            int code;
+            String what;
+            if (kind == NAV_RELOAD) {
+                code = NativeEngine.reload(handle, u, cssWidth, scale);
+                what = "reload";
+            } else if (kind == NAV_RESTORE) {
+                code = NativeEngine.navigateRestore(handle, u, cssWidth, scale);
+                what = "navigateRestore";
+            } else {
+                code = NativeEngine.navigate(handle, u, cssWidth, scale);
+                what = "navigate";
+            }
             if (code < 0) {
-                Log.e(TAG, (forceRevalidate ? "reload" : "navigate") + " code=" + code + " url=" + url);
+                Log.e(TAG, what + " code=" + code + " url=" + url);
             }
             scrollY = 0;
             refreshBitmap();
@@ -303,6 +332,49 @@ final class EngineThread {
             }
             final List<ImageCandidate> immutable = pullImageManifest();
             mainHandler.post(() -> l.onImageManifest(immutable));
+        });
+    }
+
+    /**
+     * 「常に画像取得」の現在状態を pull して UI へ通知する（パネルを開く時）。
+     * handle 未確保は -1（＝ボタンを出さない）。
+     */
+    void requestImageAlwaysState() {
+        engineHandler.post(() -> {
+            final Listener l = listener;
+            if (l == null) {
+                return;
+            }
+            final int state = handle == 0 ? -1 : NativeEngine.imageAlwaysState(handle);
+            mainHandler.post(() -> l.onImageAlwaysState(state));
+        });
+    }
+
+    /**
+     * 「常に画像取得」をトグルする（永続は Rust 側・ON なら即取得＋再 render）。
+     * 完了後は scrollY を保持したまま再 blit＋動画オーバーレイを**非破壊**更新
+     * （`loadImages` と同型＝取得で reflow するため）。新しい状態を UI へ返す。
+     */
+    void toggleImageAlways(final int cssWidth, final float scale) {
+        engineHandler.post(() -> {
+            final Listener l = listener;
+            if (handle == 0) {
+                notifyEngineUnavailable();
+                return;
+            }
+            int state = NativeEngine.toggleImageAlways(handle, cssWidth, scale);
+            if (state < 0) {
+                Log.e(TAG, "toggleImageAlways code=" + state);
+            }
+            refreshBitmap();
+            clampScroll();
+            blit();
+            notifyScroll();
+            notifyVideoRects();
+            if (l != null) {
+                final int s = state;
+                mainHandler.post(() -> l.onImageAlwaysState(s));
+            }
         });
     }
 

@@ -14,7 +14,11 @@ use alloc::vec::Vec;
 
 use engine::{Document, Engine, Frame, LoadError, ResourceCandidate, VideoArea};
 use fetchmin::{EgressPolicy, OnceDecision};
-use hal::{FontProvider, NetError};
+use hal::{Clock, FontProvider, NetError, Storage};
+use shellmin::{
+    apply_image_policy, site_key, Bookmarks, HistoryLog, ResourcePolicy, BOOKMARKS_KEY,
+    HISTORY_KEY, RESOURCE_POLICY_KEY,
+};
 
 use crate::net::SessionNet;
 
@@ -36,13 +40,18 @@ pub const CODE_EGRESS_BLOCKED: i32 = -10;
 /// Java が gate 前ページを push 無しで再取得する（implement/35 §1.4）。
 pub const CODE_EGRESS_CANCELLED: i32 = -12;
 
-/// `about:cookies` の操作対象として憶える top-level host の上限。一覧の長さ＝タップ対象の数
-/// なので、大きすぎると押せない UI になる（RAM ではなく可読性の上限）。
+/// `about:cookies` の操作対象として**表示する**訪問 host の上限（新しい順）。
+/// 一覧の長さ＝タップ対象の数なので、大きすぎると押せない UI になる
+/// （RAM ではなく可読性の上限＝**寿命ではなく表示予算**）。
 ///
-/// **FIFO（初回訪問順）であって LRU ではない**——再訪しても順序を更新しないので、
-/// 32 件を超えると「よく行くが最初に訪れた host」から落ちる。落ちても **policy を設定済みなら
-/// `Jar::policy_list()` 側に残って一覧に出る**ので、設定の解除ができなくなることは無い。
-const MAX_VISITED_HOSTS: usize = 32;
+/// 母集合は永続履歴（`shellmin::HistoryLog`・上限 500）で host shell と同じだが、
+/// **表示予算は OS 依存の量**ゆえ共有 crate では縛らない——host shell（`shell-host` の
+/// `cookie_policy_hosts`）は予算を設けず履歴全件から採る（デスクトップの画面で押せる）。
+/// ログ上限を host 256 / Android 64 に分けたのと同じ判断（implement/36 §1.1）。
+///
+/// **設定済みの policy host は予算に関わらず全件出る**（`Jar::policy_list()` 由来）ので、
+/// 「設定したのに一覧から消えて解除できない」は起きない。
+const MAX_POLICY_HOSTS: usize = 32;
 
 /// フォントバイト列を貸すだけの FontProvider（create で受けた TTF を ensure_font に渡す用）。
 struct FontBytes<'a>(&'a [u8]);
@@ -74,18 +83,24 @@ pub struct Session {
     pending_top: Option<String>,
     /// gate hop の宛先 host（`allow-always`/`strip-always` の per-site policy キー）。
     pending_host: Option<String>,
-    /// 訪問した top-level の host（`about:cookies` の操作対象・implement/36 §1.4）。
-    /// host shell は永続履歴から採るが Android には履歴の永続層が無いので **in-memory** で持つ。
-    /// プロセス再起動で消えるが、**設定済み policy host は `Jar` 側で永続**しているため
-    /// 「設定したのに一覧から消えて解除できない」は起きない。重複排除・上限 [`MAX_VISITED_HOSTS`]。
-    visited_hosts: Vec<String>,
+    /// shell 永続状態（ブックマーク・履歴・リソースポリシー）の byte 面。
+    /// **net 状態（cookie/キャッシュ/egress）とはキー空間が別**の同一ディレクトリ store
+    /// （host shell も同じプロファイルに 2 インスタンス開く）。
+    store: Box<dyn Storage>,
+    /// 履歴のタイムスタンプ源（UNIX ms）。テストは fake を注入して決定的にする。
+    clock: Box<dyn Clock>,
 }
 
 impl Session {
     /// フォント TTF を parse し（初回のみ）、Net を束ねて Session を作る。
     /// フォント parse 不能なら `Err`（JNI 側はハンドル 0 を返す）。TTF は fontdue が所有するため
     /// 呼び出し後に破棄してよい。
-    pub fn new(font_ttf: &[u8], net: Box<dyn SessionNet>) -> Result<Self, &'static str> {
+    pub fn new(
+        font_ttf: &[u8],
+        net: Box<dyn SessionNet>,
+        store: Box<dyn Storage>,
+        clock: Box<dyn Clock>,
+    ) -> Result<Self, &'static str> {
         let mut engine = Engine::new();
         engine.ensure_font(&FontBytes(font_ttf))?;
         Ok(Session {
@@ -97,8 +112,44 @@ impl Session {
             egress_shown: false,
             pending_top: None,
             pending_host: None,
-            visited_hosts: Vec::new(),
+            store,
+            clock,
         })
+    }
+
+    // ---- shell 永続状態（値の形は `shellmin`＝host shell と同一コード）----
+
+    fn load_bookmarks(&self) -> Bookmarks {
+        self.store
+            .get(BOOKMARKS_KEY)
+            .map(|b| Bookmarks::deserialize(&b))
+            .unwrap_or_default()
+    }
+
+    fn save_bookmarks(&mut self, list: &Bookmarks) {
+        self.store.put(BOOKMARKS_KEY, &list.serialize());
+    }
+
+    fn load_history(&self) -> HistoryLog {
+        self.store
+            .get(HISTORY_KEY)
+            .map(|b| HistoryLog::deserialize(&b))
+            .unwrap_or_default()
+    }
+
+    fn save_history(&mut self, log: &HistoryLog) {
+        self.store.put(HISTORY_KEY, &log.serialize());
+    }
+
+    fn load_policy(&self) -> ResourcePolicy {
+        self.store
+            .get(RESOURCE_POLICY_KEY)
+            .map(|b| ResourcePolicy::deserialize(&b))
+            .unwrap_or_default()
+    }
+
+    fn save_policy(&mut self, p: &ResourcePolicy) {
+        self.store.put(RESOURCE_POLICY_KEY, &p.serialize());
     }
 
     /// 保持中 doc から画像候補 manifest を再計算する（engine 無改変の read-only getter を呼ぶだけ）。
@@ -119,6 +170,19 @@ impl Session {
     ///    安全性の前提**（BACK による cancel は Java が「gate 前 URL の再取得」を外部起点で行う）。
     /// 3. `navigate_inner` へ（arm→load）。
     pub fn navigate(&mut self, url: &str, css_width: u32, scale: f32) -> i32 {
+        self.navigate_common(url, css_width, scale, true)
+    }
+
+    /// **戻る・復帰のためのナビ**（BACK／egress cancel 後の gate 前ページ再取得）。
+    /// `navigate` と同一だが**閲覧履歴に記録しない**——「戻った」は新しい訪問ではない
+    /// （host shell の `back()`/`forward()` が `record_history` を呼ばないのと同じ意味論）。
+    /// Java は既に push 性（`pushHistory`）を知っているので、そこから振り分ける
+    /// ＝**記録するかどうかを発火側で確定して渡す**（implement/36 §1.7 と同じ形）。
+    pub fn navigate_restore(&mut self, url: &str, css_width: u32, scale: f32) -> i32 {
+        self.navigate_common(url, css_width, scale, false)
+    }
+
+    fn navigate_common(&mut self, url: &str, css_width: u32, scale: f32, record: bool) -> i32 {
         if let Some(suffix) = url.strip_prefix(pagemin::EGRESS_PREFIX) {
             // 綴り→決定の解釈は pagemin が唯一の正（生成側と同じ 1 箇所・未知は Cancel）
             let decision = pagemin::EgressDecision::parse_suffix(suffix);
@@ -135,7 +199,64 @@ impl Session {
         if let Some(rest) = url.strip_prefix(pagemin::REQUEST_PREFIX) {
             return self.handle_resend(rest, css_width, scale);
         }
-        self.navigate_inner(url, css_width, scale)
+        // ブックマーク/履歴の決定リンク（implement/37 §2.3）。**一覧ページより後**に判定する
+        // ——`about:history` は `about:history/` の prefix に該当しないが、綴りが近いので
+        // 順序の意図をここに残す（一覧は `internal_page_html` が完全一致で拾う）。
+        if let Some(rest) = url.strip_prefix(pagemin::BOOKMARK_PREFIX) {
+            return self.handle_bookmark_decision(rest, css_width, scale);
+        }
+        if url != pagemin::HISTORY_PAGE_URL {
+            if let Some(rest) = url.strip_prefix(pagemin::HISTORY_PREFIX) {
+                return self.handle_history_decision(rest, css_width, scale);
+            }
+        }
+        // **新しい訪問だけ履歴に記録する**（reload・決定後の内部再ナビ・BACK 復帰は記録しない
+        // ＝implement/37 §2.2。host shell の記録条件と揃える）。
+        self.navigate_inner(url, css_width, scale, record)
+    }
+
+    /// ブックマークの決定（`about:bookmark/add` ／ `remove/<idx>`）。
+    ///
+    /// **追加対象は「今表示している doc」**——傍受はナビの入口で行うので `self.doc` はまだ
+    /// 前ページを指す（host の `display_doc()` と同じ意味論）。`about:` の内部ページは
+    /// `shellmin::Bookmarks::add` が拒否する（一覧が自分自身で埋まらない）。
+    fn handle_bookmark_decision(&mut self, rest: &str, css_width: u32, scale: f32) -> i32 {
+        match pagemin::parse_bookmark_decision(rest) {
+            Some(pagemin::BookmarkAction::Add) => {
+                if let Some(doc) = self.doc.as_ref() {
+                    let (url, title) = (doc.final_url.clone(), doc.title.clone());
+                    let mut list = self.load_bookmarks();
+                    if list.add(&url, &title) {
+                        self.save_bookmarks(&list);
+                    }
+                }
+            }
+            Some(pagemin::BookmarkAction::Remove(idx)) => {
+                let mut list = self.load_bookmarks();
+                if list.remove(idx) {
+                    self.save_bookmarks(&list);
+                }
+            }
+            None => {} // 不正形は何もせず一覧へ（安全側）
+        }
+        self.navigate_inner(pagemin::BOOKMARKS_PAGE_URL, css_width, scale, false)
+    }
+
+    /// 履歴の決定（`about:history/clear` ＝**実行**）。1 段目（確認ページ
+    /// `about:history-clear`）は決定ではなく**ただのページ遷移**なのでここへは来ない
+    /// ——確認ページを決定 prefix の下に置くと、ハンドラが自分自身へ再ナビして無限再帰する。
+    fn handle_history_decision(&mut self, rest: &str, css_width: u32, scale: f32) -> i32 {
+        match pagemin::parse_history_decision(rest) {
+            Some(pagemin::HistoryAction::Clear) => {
+                let mut log = self.load_history();
+                log.clear();
+                // **remove でなく空 blob を put**——キーの存在が「移行済み」の証拠
+                // （消すと旧形式から復活し得る＝implement/37 §1.3）。
+                self.save_history(&log);
+            }
+            None => {}
+        }
+        self.navigate_inner(pagemin::HISTORY_PAGE_URL, css_width, scale, false)
     }
 
     /// cookie ポリシー決定（`about:cookie/<policy>/<host>` リンク由来・roadmap/21 §4）。
@@ -145,7 +266,7 @@ impl Session {
             self.net.set_cookie_policy(host, policy);
         }
         // 再表示は **内部再ナビ**（prefix 判定を再入させない・pending は既にクリア済み）。
-        self.navigate_inner(pagemin::COOKIES_PAGE_URL, css_width, scale)
+        self.navigate_inner(pagemin::COOKIES_PAGE_URL, css_width, scale, false)
     }
 
     /// 再送（`about:request/<action>/<idx>[/<paramidx>]` リンク由来・roadmap/23 §4.4）。
@@ -161,7 +282,7 @@ impl Session {
                 }
             }
         }
-        self.navigate_inner(pagemin::NETWORK_PAGE_URL, css_width, scale)
+        self.navigate_inner(pagemin::NETWORK_PAGE_URL, css_width, scale, false)
     }
 
     /// 自前生成して描く内部ページ（**net を経由しない**＝自分自身をログ汚染しない・
@@ -174,12 +295,21 @@ impl Session {
                 &self.net.cookie_views(),
                 &self.net.cookie_policy_list(),
             )),
+            pagemin::BOOKMARKS_PAGE_URL => Some(pagemin::bookmarks_page(
+                self.load_bookmarks().list(),
+                pagemin::HINT_ADD_TOUCH,
+            )),
+            pagemin::HISTORY_PAGE_URL => Some(pagemin::history_page(self.load_history().list())),
+            pagemin::HISTORY_CLEAR_PAGE_URL => {
+                Some(pagemin::history_clear_confirm_page(self.load_history().len()))
+            }
             _ => None,
         }
     }
 
     /// cookie マネージャの操作対象 host（＝enforce キー＝**request host**）。
-    /// 訪問 host ∪ 設定済み policy host を重複排除・安定順で返す（host shell と同一の純関数）。
+    /// **永続履歴**の host（新しい順・[`MAX_POLICY_HOSTS`] 件まで）∪ 設定済み policy host を
+    /// 重複排除・安定順で返す（母集合の源が host shell と同じになった＝implement/37 §2.6）。
     fn cookie_policy_hosts(&self) -> Vec<String> {
         let policy_hosts: Vec<String> = self
             .net
@@ -187,25 +317,25 @@ impl Session {
             .into_iter()
             .map(|(h, _)| h)
             .collect();
-        pagemin::merge_policy_hosts(&self.visited_hosts, &policy_hosts)
+        let visited = self.load_history().recent_hosts(MAX_POLICY_HOSTS);
+        pagemin::merge_policy_hosts(&visited, &policy_hosts)
     }
 
-    /// 成功した top-level ナビの host を憶える（重複排除・上限で古い順に捨てる）。
-    fn remember_visited(&mut self, final_url: &str) {
-        let Some(host) = shellmin::site_key(final_url) else {
-            return; // about: や file:// は操作対象外
-        };
-        if self.visited_hosts.iter().any(|h| h == &host) {
-            return;
-        }
-        self.visited_hosts.push(host);
-        if self.visited_hosts.len() > MAX_VISITED_HOSTS {
-            self.visited_hosts.remove(0);
+    /// 成功した top-level ナビを**永続履歴**へ記録する（`about:` は記録しない・連続する
+    /// 同一 URL は畳む＝`shellmin::HistoryLog::record`。host shell と同じ意味論）。
+    fn record_history(&mut self, final_url: &str, title: &str) {
+        let mut log = self.load_history();
+        if log.record(final_url, title, self.clock.unix_millis()) {
+            self.save_history(&log);
         }
     }
 
     /// load＋render の実体（**決定後の内部再ナビもここへ来る**＝pending をクリアしない）。
-    fn navigate_inner(&mut self, url: &str, css_width: u32, scale: f32) -> i32 {
+    /// `record`＝**このナビを閲覧履歴に記録するか**。外部起点の navigate だけ true にする
+    /// （implement/37 §2.2）——`navigate_reload`（⟳）・決定リンク後の内部再ナビ・
+    /// egress cancel 後に Java が行う「gate 前ページの再取得」で行が増えるのを防ぐ。
+    /// 連続同一 URL の畳み込み（`shellmin`）と二重に効かせて、履歴の実用性を守る。
+    fn navigate_inner(&mut self, url: &str, css_width: u32, scale: f32, record: bool) -> i32 {
         // 内部ページは net を経由せず組む（implement/36 §1.2）。**gate を arm しない**
         // ——fetch しない URL に arm すると解除漏れの窓ができる。`about:network` が
         // 自分自身をログに載せないのもここが根拠（観測が観測対象を変えない）。
@@ -224,9 +354,15 @@ impl Session {
         // 残しておくと URL が偶然一致した時に gate が立ち画像だけ黙って落ちる）。
         self.net.arm_egress_gate(None);
         match result {
-            Ok(doc) => {
-                // 着地 host を憶える（`about:cookies` の操作対象＝roadmap/21 §4 の enforce キー）。
-                self.remember_visited(&doc.final_url);
+            Ok(mut doc) => {
+                if record {
+                    // 着地 URL で記録する（`about:cookies` の操作 host もここが源）。
+                    let title = doc.title.clone();
+                    self.record_history(&doc.final_url.clone(), &title);
+                }
+                // per-site の「常に画像取得」（roadmap/22 §4）。**blacklist を尊重する経路**は
+                // `shellmin::apply_image_policy` ただ 1 つ＝host shell と同一コード。
+                self.apply_autofetch(&mut doc);
                 self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
                 self.doc = Some(doc);
                 self.refresh_manifest();
@@ -293,7 +429,9 @@ impl Session {
                 return CODE_EGRESS_CANCELLED;
             }
         }
-        self.navigate_inner(&top, css_width, scale)
+        // 同意決定後の再ナビは**中断されたナビの再開**なので、着地したら記録する
+        // （ユーザーから見て 1 回の訪問＝host の「元 top_url へ再ナビ」と同じ扱い）。
+        self.navigate_inner(&top, css_width, scale, true)
     }
 
     /// リロード＝**キャッシュの強制検証つき** navigate（roadmap/06 §7 の `ForceRevalidate`）。
@@ -328,6 +466,52 @@ impl Session {
             }
             None => CODE_INTERNAL,
         }
+    }
+
+    /// 当該 doc の site が「常に全取得」なら画像を載せる（blacklist 尊重）。
+    /// host shell の `maybe_autofetch` と同型（判定も適用も `shellmin`）。
+    fn apply_autofetch(&mut self, doc: &mut Document) {
+        let Some(host) = site_key(&doc.final_url) else {
+            return; // about: / file:// は site を持たない
+        };
+        let policy = self.load_policy();
+        if policy.is_always(&host) {
+            apply_image_policy(&self.engine, self.net.as_net(), doc, &host, &policy);
+        }
+    }
+
+    /// 表示中ページの site が「常に画像取得」か（パネルのボタン表示用）。
+    /// site を持たない（`about:`・未ナビ）ときは `None`＝**ボタンを出さない**
+    /// （押しても意味が無い操作を出さない）。
+    pub fn image_always_state(&self) -> Option<bool> {
+        let host = site_key(&self.doc.as_ref()?.final_url)?;
+        Some(self.load_policy().is_always(&host))
+    }
+
+    /// 表示中ページの site の「常に画像取得」をトグルして**永続**し、ON になったら
+    /// その場で画像を取得して再 render する（host の Cmd+Shift+I と同じ意味論）。
+    ///
+    /// **判定・掃除・blacklist 尊重はすべて `shellmin`**——Java は真偽 1 個を受け取るだけで、
+    /// ポリシーのロジックを持たない（implement/37 の禁じ手）。戻りはトグル後の状態
+    /// （1=常に取得 / 0=既定 / 負=エラーコード）。
+    pub fn toggle_image_always(&mut self, css_width: u32, scale: f32) -> i32 {
+        let Some(mut doc) = self.doc.take() else {
+            return CODE_INTERNAL;
+        };
+        let Some(host) = site_key(&doc.final_url) else {
+            self.doc = Some(doc);
+            return CODE_INTERNAL; // site を持たないページ（about: 等）
+        };
+        let mut policy = self.load_policy();
+        let now_on = policy.toggle_image_always(&host);
+        self.save_policy(&policy);
+        if now_on {
+            apply_image_policy(&self.engine, self.net.as_net(), &mut doc, &host, &policy);
+        }
+        self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
+        self.doc = Some(doc);
+        self.refresh_manifest();
+        i32::from(now_on)
     }
 
     pub fn frame(&self) -> Option<&Frame> {
@@ -503,6 +687,56 @@ mod tests {
     use core::cell::RefCell as TestRefCell;
     use hal::{Net, Response};
 
+    /// テスト用の in-memory Storage。**no-op の既定を作らない**——「書けたつもりで
+    /// 何も残らない」store を既定にすると、永続の配線が丸ごと死んでも全テストが緑になる
+    /// （前 closure の教訓＝既定が silently ineffective に倒れる形を作らない）。
+    #[derive(Default, Clone)]
+    struct MemStore {
+        map: Rc<TestRefCell<alloc::collections::BTreeMap<String, Vec<u8>>>>,
+    }
+
+    impl Storage for MemStore {
+        fn get(&self, key: &str) -> Option<Vec<u8>> {
+            self.map.borrow().get(key).cloned()
+        }
+        fn put(&mut self, key: &str, value: &[u8]) {
+            self.map.borrow_mut().insert(key.to_string(), value.to_vec());
+        }
+        fn remove(&mut self, key: &str) {
+            self.map.borrow_mut().remove(key);
+        }
+    }
+
+    /// 決定的な時計（呼ぶたび 1000ms 進む＝記録順が ts で判別できる）。
+    struct FakeClock {
+        now: Cell<u64>,
+    }
+
+    impl Clock for FakeClock {
+        fn unix_millis(&self) -> u64 {
+            let t = self.now.get();
+            self.now.set(t + 1000);
+            t
+        }
+    }
+
+    fn fake_clock() -> Box<dyn Clock> {
+        Box::new(FakeClock {
+            now: Cell::new(1_700_000_000_000),
+        })
+    }
+
+    /// 既定の Session（store はその場限り）。永続を観測するテストは
+    /// [`session_with_store`] で store を持ち出す。
+    fn session(font: &[u8], net: Box<dyn SessionNet>) -> Session {
+        Session::new(font, net, Box::new(MemStore::default()), fake_clock()).unwrap()
+    }
+
+    /// store を共有して持つ Session（永続の中身を検証する・再起動を模す）。
+    fn session_with_store(font: &[u8], net: Box<dyn SessionNet>, store: MemStore) -> Session {
+        Session::new(font, net, Box::new(store), fake_clock()).unwrap()
+    }
+
     fn load_font_bytes() -> Option<Vec<u8>> {
         for p in [
             "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
@@ -673,7 +907,7 @@ mod tests {
             pending: Rc::new(TestRefCell::new(None)),
         });
         (
-            Session::new(font, net).unwrap(),
+            session(font, net),
             GateHandles {
                 armed_urls,
                 once_calls,
@@ -870,7 +1104,7 @@ mod tests {
             force: force.clone(),
             seen_during_fetch: seen.clone(),
         });
-        let mut s = Session::new(&font, net).unwrap();
+        let mut s = session(&font, net);
 
         // 通常 navigate は false のまま
         assert_eq!(s.navigate("http://example.com/", 320, 1.0), CODE_OK);
@@ -894,7 +1128,7 @@ mod tests {
              <a href=\"/next\">リンク</a></body></html>",
             "http://example.com/",
         );
-        let mut s = Session::new(&font, net).unwrap();
+        let mut s = session(&font, net);
         let code = s.navigate("http://example.com/", 320, 1.0);
         assert_eq!(code, CODE_OK);
         let frame = s.frame().expect("frame 有効");
@@ -915,7 +1149,7 @@ mod tests {
              <h2 id=\"sec\">節</h2></body>",
             "http://e/",
         );
-        let mut s = Session::new(&font, net).unwrap();
+        let mut s = session(&font, net);
         assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
         let frame = s.frame().unwrap();
         let nav = frame
@@ -950,7 +1184,7 @@ mod tests {
              <h2 id=\"sec\">節</h2></body>",
             "http://e/",
         );
-        let mut s = Session::new(&font, net).unwrap();
+        let mut s = session(&font, net);
         assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
         let frame = s.frame().unwrap();
         let nav = frame.links.iter().find(|l| l.anchor_y.is_none()).unwrap();
@@ -982,7 +1216,7 @@ mod tests {
         let net: Box<dyn SessionNet> = Box::new(MockNet {
             result: Err(NetError::Dns),
         });
-        let mut s = Session::new(&font, net).unwrap();
+        let mut s = session(&font, net);
         let code = s.navigate("http://nope.invalid/", 320, 1.0);
         assert_eq!(code, CODE_DNS); // エラーコードは返しつつ…
         assert!(s.frame().is_some(), "…エラーページ Frame は有効"); // 「エラーもコンテンツ」
@@ -994,7 +1228,7 @@ mod tests {
             return;
         };
         let net = html_net("<p>x</p>", "http://e/");
-        let mut s = Session::new(&font, net).unwrap();
+        let mut s = session(&font, net);
         // navigate 前は Document 未保持。
         assert_eq!(s.rerender(320, 1.0), CODE_INTERNAL);
         // navigate 後は再レイアウト成功（幅変更）。
@@ -1017,7 +1251,7 @@ mod tests {
              </body></html>",
             "http://example.com/dir/",
         );
-        let mut s = Session::new(&font, net).unwrap();
+        let mut s = session(&font, net);
         assert_eq!(s.navigate("http://example.com/dir/", 800, 1.0), CODE_OK);
         let vids = s.frame_videos();
         // src 無しの 3 つ目は載らない（寛容除外）＝2 件。
@@ -1042,7 +1276,7 @@ mod tests {
             "<html><body><video width=\"100\" height=\"50\" src=\"m.mp4\"></video></body></html>",
             "http://e/",
         );
-        let mut s = Session::new(&font, net).unwrap();
+        let mut s = session(&font, net);
         // scale=2 で矩形は物理 px（links/framePixels と同じ正準）。
         assert_eq!(s.navigate("http://e/", 800, 2.0), CODE_OK);
         let v = &s.frame_videos()[0];
@@ -1069,7 +1303,7 @@ mod tests {
             "<html><body><video width=\"100\" height=\"50\" src=\"m.mp4\"></video></body></html>",
             "http://e/",
         );
-        let mut s = Session::new(&font, net).unwrap();
+        let mut s = session(&font, net);
         s.navigate("http://e/", 800, 1.0);
         let r = video_rect_px(&s.frame_videos()[0]);
         assert_eq!(r[2], 100, "w"); // width 属性 100 CSS px（scale=1）
@@ -1083,14 +1317,14 @@ mod tests {
             return;
         };
         let net = html_net("<p>x</p>", "http://e/");
-        let s = Session::new(&font, net).unwrap();
+        let s = session(&font, net);
         assert!(s.frame_videos().is_empty(), "navigate 前は空");
     }
 
     #[test]
     fn new_rejects_bad_font() {
         let net = html_net("<p>x</p>", "http://e/");
-        let err = Session::new(b"not a font", net);
+        let err = Session::new(b"not a font", net, Box::new(MemStore::default()), fake_clock());
         assert!(err.is_err());
     }
 
@@ -1128,7 +1362,7 @@ mod tests {
             "<body><img src=\"/pic.png\" width=\"120\" height=\"90\"></body>",
             "http://e/",
         );
-        let mut s = Session::new(&font, net).unwrap();
+        let mut s = session(&font, net);
         assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
         let areas = &s.frame().unwrap().image_areas;
         assert_eq!(areas.len(), 1, "未取得 img は placeholder hit 領域を持つ");
@@ -1156,7 +1390,7 @@ mod tests {
                 ("http://e/b.png", PNG_2X2.to_vec(), "image/png"),
             ],
         });
-        let mut s = Session::new(&font, net).unwrap();
+        let mut s = session(&font, net);
         assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
         assert_eq!(s.frame().unwrap().image_areas.len(), 2, "load 時は両方 placeholder");
         // 1 枚目のノードを取得。
@@ -1173,7 +1407,7 @@ mod tests {
             return;
         };
         let net = html_net("<p>x</p>", "http://e/");
-        let mut s = Session::new(&font, net).unwrap();
+        let mut s = session(&font, net);
         // navigate 前は Document 未保持。
         assert_eq!(s.load_image(0, 320, 1.0), CODE_INTERNAL);
     }
@@ -1184,7 +1418,7 @@ mod tests {
             return;
         };
         let net = html_net("<body><img src=\"/a.png\"></body>", "http://e/");
-        let mut s = Session::new(&font, net).unwrap();
+        let mut s = session(&font, net);
         assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
         // 範囲外 node は engine 側が末尾 None→false で無害（panic せず CODE_OK・placeholder 継続）。
         assert_eq!(s.load_image(999_999, 320, 1.0), CODE_OK);
@@ -1202,7 +1436,7 @@ mod tests {
              <img><img src=\"data:image/png;base64,AAAA\"></body>",
             "http://e/dir/",
         );
-        let mut s = Session::new(&font, net).unwrap();
+        let mut s = session(&font, net);
         // navigate 前は空。
         assert_eq!(s.image_manifest_len(), 0, "navigate 前は空");
         assert_eq!(s.image_manifest_url(0), None);
@@ -1237,7 +1471,7 @@ mod tests {
                 ("http://e/b.png", PNG_2X2.to_vec(), "image/png"),
             ],
         });
-        let mut s = Session::new(&font, net).unwrap();
+        let mut s = session(&font, net);
         assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
         assert_eq!(s.frame().unwrap().image_areas.len(), 2, "load 時は両方 placeholder");
         // manifest の全 node をバッチ取得。
@@ -1256,7 +1490,7 @@ mod tests {
             return;
         };
         let net = html_net("<body><img src=\"/a.png\"></body>", "http://e/");
-        let mut s = Session::new(&font, net).unwrap();
+        let mut s = session(&font, net);
         assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
         // 空配列は fetch 無しで再 render のみ（冪等・placeholder 継続）。
         assert_eq!(s.load_images(&[], 320, 1.0), CODE_OK);
@@ -1272,7 +1506,7 @@ mod tests {
             return;
         };
         let net = html_net("<p>x</p>", "http://e/");
-        let mut s = Session::new(&font, net).unwrap();
+        let mut s = session(&font, net);
         // navigate 前は Document 未保持。
         assert_eq!(s.load_images(&[0], 320, 1.0), CODE_INTERNAL);
     }
@@ -1359,6 +1593,13 @@ mod tests {
         resends: Rc<TestRefCell<Vec<httpmin::spec::RequestSpec>>>,
     }
 
+    fn diag_session_with_store(font: &[u8], store: MemStore) -> (Session, DiagHandles) {
+        let (mut sess, h) = diag_session(font);
+        // store だけ差し替える（net 側の handle はそのまま使いたいので再構築しない）
+        sess.store = Box::new(store);
+        (sess, h)
+    }
+
     fn diag_session(font: &[u8]) -> (Session, DiagHandles) {
         let fetches = Rc::new(Cell::new(0));
         let log = Rc::new(TestRefCell::new(Vec::new()));
@@ -1371,7 +1612,7 @@ mod tests {
             resends: resends.clone(),
         });
         (
-            Session::new(font, net).unwrap(),
+            session(font, net),
             DiagHandles {
                 fetches,
                 policies,
@@ -1387,6 +1628,339 @@ mod tests {
             .iter()
             .map(|l| l.href.clone())
             .collect()
+    }
+
+    // ---- shell 永続状態（closure `android-shell-state`・implement/37 §4.2）----
+
+    /// fetch 回数を数える PagesNet（ポリシー適用が**実際に効いた**ことを wire で見る）。
+    struct CountingPagesNet {
+        pages: Vec<(&'static str, Vec<u8>, &'static str)>,
+        fetched: Rc<TestRefCell<Vec<String>>>,
+    }
+
+    impl Net for CountingPagesNet {
+        fn fetch(&self, url: &str) -> Result<Response, NetError> {
+            for (u, body, ct) in &self.pages {
+                if *u == url {
+                    self.fetched.borrow_mut().push(String::from(url));
+                    return Ok(Response {
+                        body: body.clone(),
+                        final_url: String::from(*u),
+                        content_type: Some(String::from(*ct)),
+                    });
+                }
+            }
+            Err(NetError::Dns)
+        }
+    }
+
+    impl SessionNet for CountingPagesNet {
+        fn as_net(&self) -> &dyn Net {
+            self
+        }
+    }
+
+    /// 画像 2 枚のページを返す net と、fetch した URL の記録。
+    fn image_page_net() -> (Box<dyn SessionNet>, Rc<TestRefCell<Vec<String>>>) {
+        let fetched = Rc::new(TestRefCell::new(Vec::new()));
+        let net: Box<dyn SessionNet> = Box::new(CountingPagesNet {
+            pages: vec![
+                (
+                    "http://e/",
+                    b"<body><img src=\"/a.png\"><img src=\"/ads.png\"></body>".to_vec(),
+                    "text/html",
+                ),
+                ("http://e/a.png", PNG_2X2.to_vec(), "image/png"),
+                ("http://e/ads.png", PNG_2X2.to_vec(), "image/png"),
+            ],
+            fetched: fetched.clone(),
+        });
+        (net, fetched)
+    }
+
+    /// 外部起点の navigate は履歴に残り、**内部ページは残らない**（host shell と同条件）。
+    #[test]
+    fn navigate_records_history_but_not_internal_pages() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let store = MemStore::default();
+        let (mut s, _h) = {
+            let (mut s, h) = diag_session_with_store(&font, store.clone());
+            assert_eq!(s.navigate("http://e/p", 320, 1.0), CODE_OK);
+            assert_eq!(s.navigate(pagemin::NETWORK_PAGE_URL, 320, 1.0), CODE_OK);
+            (s, h)
+        };
+        let log = HistoryLog::deserialize(&store.get(HISTORY_KEY).unwrap());
+        assert_eq!(log.len(), 1, "内部ページは記録しない: {:?}", log.list());
+        assert_eq!(log.list()[0].url, "http://e/p");
+        // 別ページも記録される（＝1 件で止まる実装になっていない）
+        assert_eq!(s.navigate("http://e/q", 320, 1.0), CODE_OK);
+        assert_eq!(
+            HistoryLog::deserialize(&store.get(HISTORY_KEY).unwrap()).len(),
+            2
+        );
+    }
+
+    /// **⟳（reload）と決定リンク後の再表示は履歴を増やさない**（implement/37 §2.2）。
+    /// 素直に `navigate_inner` へ記録を置くと、リロードのたびに 500 件枠を食い潰す。
+    #[test]
+    fn reload_and_internal_renav_do_not_grow_history() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let store = MemStore::default();
+        let (mut s, _h) = diag_session_with_store(&font, store.clone());
+        assert_eq!(s.navigate("http://e/p", 320, 1.0), CODE_OK);
+        assert_eq!(s.navigate_reload("http://e/p", 320, 1.0), CODE_OK);
+        assert_eq!(s.navigate_reload("http://e/p", 320, 1.0), CODE_OK);
+        // cookie 決定リンク → 一覧への内部再ナビ
+        assert_eq!(s.navigate("about:cookie/deny/e", 320, 1.0), CODE_OK);
+        let log = HistoryLog::deserialize(&store.get(HISTORY_KEY).unwrap());
+        assert_eq!(log.len(), 1, "1 訪問＝1 行: {:?}", log.list());
+    }
+
+    /// **BACK／復帰のナビは履歴に記録しない**（`navigate_restore`）。
+    /// 「戻った」は新しい訪問ではない——host shell の `back()` と同じ意味論。
+    /// これが無いと BACK を繰り返すだけで 500 件枠が埋まる（実機検証 2026-08-29 で検出）。
+    #[test]
+    fn navigate_restore_does_not_record_history() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let store = MemStore::default();
+        let (mut s, _h) = diag_session_with_store(&font, store.clone());
+        assert_eq!(s.navigate("http://e/a", 320, 1.0), CODE_OK);
+        assert_eq!(s.navigate("http://e/b", 320, 1.0), CODE_OK);
+        // BACK 相当（Java は pushHistory=false のとき restore を呼ぶ）
+        assert_eq!(s.navigate_restore("http://e/a", 320, 1.0), CODE_OK);
+        let log = HistoryLog::deserialize(&store.get(HISTORY_KEY).unwrap());
+        assert_eq!(log.len(), 2, "戻りで行が増えない: {:?}", log.list());
+        assert_eq!(log.list()[1].url, "http://e/b");
+        // 復帰でも内部ページの傍受・描画は通常どおり働く（記録だけが違う）
+        assert_eq!(s.navigate_restore(pagemin::BOOKMARKS_PAGE_URL, 320, 1.0), CODE_OK);
+        assert_eq!(
+            HistoryLog::deserialize(&store.get(HISTORY_KEY).unwrap()).len(),
+            2
+        );
+    }
+
+    /// `about:cookies` の操作 host は**永続履歴**由来（プロセスを跨いでも同じ母集合）。
+    #[test]
+    fn cookie_policy_hosts_come_from_persisted_history() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let store = MemStore::default();
+        {
+            let (mut s, _h) = diag_session_with_store(&font, store.clone());
+            assert_eq!(s.navigate("http://a.jp/1", 320, 1.0), CODE_OK);
+            assert_eq!(s.navigate("http://b.jp/1", 320, 1.0), CODE_OK);
+        }
+        // 別 Session（＝プロセス再起動相当）でも同じ host が出る
+        let (s2, _h) = diag_session_with_store(&font, store.clone());
+        let hosts = s2.cookie_policy_hosts();
+        assert!(hosts.iter().any(|h| h == "a.jp"), "{hosts:?}");
+        assert!(hosts.iter().any(|h| h == "b.jp"), "{hosts:?}");
+    }
+
+    /// 表示予算（[`MAX_POLICY_HOSTS`]）で一覧が青天井にならない（新しい順に残る）。
+    #[test]
+    fn policy_host_list_is_capped_to_display_budget() {
+        let mut log = HistoryLog::default();
+        for i in 0..(MAX_POLICY_HOSTS + 5) {
+            log.record(&alloc::format!("http://h{i}.jp/"), "t", i as u64);
+        }
+        let hosts = log.recent_hosts(MAX_POLICY_HOSTS);
+        assert_eq!(hosts.len(), MAX_POLICY_HOSTS);
+        assert_eq!(hosts[0], alloc::format!("h{}.jp", MAX_POLICY_HOSTS + 4), "新しい順");
+    }
+
+    /// パネルの「このページを追加」＝`about:bookmark/add` が**表示中のページ**を憶え、
+    /// 一覧ページに出て、**別 Session（再起動相当）でも残る**。
+    #[test]
+    fn bookmark_add_link_persists_current_page() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let store = MemStore::default();
+        {
+            let (mut s, _h) = diag_session_with_store(&font, store.clone());
+            assert_eq!(s.navigate("http://e/p", 320, 1.0), CODE_OK);
+            assert_eq!(s.navigate(pagemin::BOOKMARK_ADD_URL, 320, 1.0), CODE_OK);
+            // 着地は一覧ページ（結果が見える）
+            assert!(hrefs(&s).iter().any(|h| h == "http://e/p"), "{:?}", hrefs(&s));
+        }
+        let list = Bookmarks::deserialize(&store.get(BOOKMARKS_KEY).unwrap());
+        assert_eq!(list.len(), 1);
+        assert_eq!(list.list()[0].url, "http://e/p");
+        // 再起動相当でも一覧に出る
+        let (mut s2, _h) = diag_session_with_store(&font, store.clone());
+        assert_eq!(s2.navigate(pagemin::BOOKMARKS_PAGE_URL, 320, 1.0), CODE_OK);
+        assert!(hrefs(&s2).iter().any(|h| h == "http://e/p"));
+    }
+
+    /// 一覧ページ上で「追加」しても**内部ページは憶えない**（一覧が自分自身で埋まらない）。
+    #[test]
+    fn bookmark_add_refuses_internal_page() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let store = MemStore::default();
+        let (mut s, _h) = diag_session_with_store(&font, store.clone());
+        assert_eq!(s.navigate(pagemin::BOOKMARKS_PAGE_URL, 320, 1.0), CODE_OK);
+        assert_eq!(s.navigate(pagemin::BOOKMARK_ADD_URL, 320, 1.0), CODE_OK);
+        let list = store
+            .get(BOOKMARKS_KEY)
+            .map(|b| Bookmarks::deserialize(&b))
+            .unwrap_or_default();
+        assert!(list.is_empty());
+    }
+
+    /// 削除リンクは**押した行だけ**消し、範囲外は安全 no-op（stale リンクの二重タップ）。
+    #[test]
+    fn bookmark_remove_link_deletes_that_row_only() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let store = MemStore::default();
+        let (mut s, _h) = diag_session_with_store(&font, store.clone());
+        assert_eq!(s.navigate("http://a.jp/", 320, 1.0), CODE_OK);
+        assert_eq!(s.navigate(pagemin::BOOKMARK_ADD_URL, 320, 1.0), CODE_OK);
+        assert_eq!(s.navigate("http://b.jp/", 320, 1.0), CODE_OK);
+        assert_eq!(s.navigate(pagemin::BOOKMARK_ADD_URL, 320, 1.0), CODE_OK);
+        assert_eq!(s.navigate("about:bookmark/remove/9", 320, 1.0), CODE_OK);
+        assert_eq!(
+            Bookmarks::deserialize(&store.get(BOOKMARKS_KEY).unwrap()).len(),
+            2,
+            "範囲外は no-op"
+        );
+        assert_eq!(s.navigate("about:bookmark/remove/0", 320, 1.0), CODE_OK);
+        let list = Bookmarks::deserialize(&store.get(BOOKMARKS_KEY).unwrap());
+        assert_eq!(list.len(), 1);
+        assert_eq!(list.list()[0].url, "http://b.jp/");
+    }
+
+    /// **履歴の全消去は 2 段**——1 段目（確認ページ）では消えない。
+    #[test]
+    fn history_clear_requires_confirmation() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let store = MemStore::default();
+        let (mut s, _h) = diag_session_with_store(&font, store.clone());
+        assert_eq!(s.navigate("http://e/p", 320, 1.0), CODE_OK);
+        // 1 段目: 確認ページが出るだけ
+        assert_eq!(s.navigate(pagemin::HISTORY_CLEAR_PAGE_URL, 320, 1.0), CODE_OK);
+        assert_eq!(
+            HistoryLog::deserialize(&store.get(HISTORY_KEY).unwrap()).len(),
+            1,
+            "確認だけでは消さない"
+        );
+        assert!(hrefs(&s).iter().any(|h| h == pagemin::HISTORY_CLEAR_CONFIRM_URL));
+        // 2 段目: 実行
+        assert_eq!(s.navigate(pagemin::HISTORY_CLEAR_CONFIRM_URL, 320, 1.0), CODE_OK);
+        let blob = store.get(HISTORY_KEY).expect("キーは残す（空 blob を put）");
+        assert!(HistoryLog::deserialize(&blob).is_empty());
+        assert_eq!(blob, b"v1\n".to_vec(), "remove でなく空 blob（移行済みの証拠を消さない）");
+    }
+
+    /// 一覧ページ（`about:history`）が決定リンクの傍受に食われない（prefix の綴り分離）。
+    #[test]
+    fn history_list_url_is_not_eaten_by_decision_prefix() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let (mut s, _h) = diag_session(&font);
+        assert_eq!(s.navigate(pagemin::HISTORY_PAGE_URL, 320, 1.0), CODE_OK);
+        let html = s.internal_page_html(pagemin::HISTORY_PAGE_URL).unwrap();
+        assert!(html.contains("履歴"));
+        assert!(!html.contains("元に戻せません"), "確認ページではない");
+    }
+
+    /// 「常に画像取得」トグルは**永続**し、次のナビで自動取得が効く（配線の両端）。
+    #[test]
+    fn image_always_toggle_persists_and_autofetches_next_navigation() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let store = MemStore::default();
+        let (net, fetched) = image_page_net();
+        let mut s = session_with_store(&font, net, store.clone());
+        assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
+        assert_eq!(s.image_always_state(), Some(false));
+        assert_eq!(s.frame().unwrap().image_areas.len(), 2, "既定は placeholder");
+        // トグル ON＝その場で取得し、状態は store に載る
+        assert_eq!(s.toggle_image_always(320, 1.0), 1);
+        assert_eq!(s.image_always_state(), Some(true));
+        assert!(s.frame().unwrap().image_areas.is_empty(), "ON で即取得");
+        let policy = ResourcePolicy::deserialize(&store.get(RESOURCE_POLICY_KEY).unwrap());
+        assert!(policy.is_always("e"), "永続まで届く");
+
+        // **別 Session（再起動相当）でも navigate 時に自動取得**
+        let (net2, fetched2) = image_page_net();
+        let mut s2 = session_with_store(&font, net2, store.clone());
+        assert_eq!(s2.navigate("http://e/", 320, 1.0), CODE_OK);
+        assert!(s2.frame().unwrap().image_areas.is_empty(), "再起動後も自動取得");
+        assert_eq!(fetched2.borrow().len(), 3, "ページ＋画像 2 枚");
+        drop(fetched);
+    }
+
+    /// **ポリシーの適用が blacklist を尊重している**ことを wire（fetch した URL）で見る。
+    /// `apply_image_policy` の呼び出しを消す／`load_all_images` に置き換えると落ちる。
+    #[test]
+    fn autofetch_respects_blacklist_on_the_wire() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let store = MemStore::default();
+        // e を Always にし、ads.png だけ blacklist
+        let mut policy = ResourcePolicy::default();
+        assert!(policy.toggle_image_always("e"));
+        policy.add_blacklist_url("e", "http://e/ads.png");
+        store
+            .map
+            .borrow_mut()
+            .insert(String::from(RESOURCE_POLICY_KEY), policy.serialize());
+
+        let (net, fetched) = image_page_net();
+        let mut s = session_with_store(&font, net, store.clone());
+        assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
+        let got = fetched.borrow().clone();
+        assert!(got.iter().any(|u| u == "http://e/a.png"), "許可分は取る: {got:?}");
+        assert!(
+            !got.iter().any(|u| u == "http://e/ads.png"),
+            "blacklist は取らない: {got:?}"
+        );
+    }
+
+    /// `about:` や未ナビでは「常に画像取得」を出さない（押しても意味が無い操作を出さない）。
+    #[test]
+    fn image_always_state_is_none_without_site() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let (mut s, _h) = diag_session(&font);
+        assert_eq!(s.image_always_state(), None, "未ナビ");
+        assert_eq!(s.navigate(pagemin::BOOKMARKS_PAGE_URL, 320, 1.0), CODE_OK);
+        assert_eq!(s.image_always_state(), None, "内部ページは site を持たない");
+        assert_eq!(s.toggle_image_always(320, 1.0), CODE_INTERNAL);
+    }
+
+    /// 回転（`rerender`）は**ナビでない**＝履歴もポリシーも動かさない
+    /// （システム由来の再入も入口として数える＝implement/36 §3.1 の教訓）。
+    #[test]
+    fn rerender_does_not_touch_persisted_state() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let store = MemStore::default();
+        let (mut s, _h) = diag_session_with_store(&font, store.clone());
+        assert_eq!(s.navigate("http://e/p", 320, 1.0), CODE_OK);
+        let before = store.get(HISTORY_KEY).unwrap();
+        assert_eq!(s.rerender(480, 1.0), CODE_OK);
+        assert_eq!(s.rerender(320, 1.0), CODE_OK);
+        assert_eq!(store.get(HISTORY_KEY).unwrap(), before, "回転で履歴が動かない");
     }
 
     /// `about:network` は **net を経由せず**組む（自分自身をログ汚染しない・§1.2）。

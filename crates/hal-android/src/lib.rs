@@ -22,6 +22,20 @@ pub use net::AndroidNet;
 pub use session::Session;
 pub use storage::AndroidStorage;
 
+/// `hal::Clock` 実装（履歴のタイムスタンプ源）。
+///
+/// **既存の時刻源（`libc::time`）を ms 化するだけ**——`gettimeofday`/`clock_gettime` を
+/// 足すと bionic シンボルが 1 つ増え、下限 API19 の担保（ビルド＋シンボル照合）を
+/// やり直す必要が出る。履歴の表示は分単位（`pagemin::history` の `fmt_ts`）なので
+/// ms 精度に用途は無い（implement/37 §2.1）。
+pub struct AndroidClock;
+
+impl hal::Clock for AndroidClock {
+    fn unix_millis(&self) -> u64 {
+        net::now_unix().saturating_mul(1000)
+    }
+}
+
 // JNI 境界は android 限定（JVM 前提・jni-sys 使用）。ロジックは session.rs（host テスト済み）に委譲。
 #[cfg(target_os = "android")]
 mod jni;

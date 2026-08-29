@@ -42,6 +42,14 @@ use alloc::string::String;
 /// 直列化フォーマットのバージョン行（全キー共通）。
 pub(crate) const FORMAT_V1: &str = "v1";
 
+/// 永続キー（`hal::Storage`）。**綴りは書式と同じ場所に置く**——キーが shell ごとに
+/// 違うと、同じモデルなのに読めない store ができる（`storemin` のキー字種契約に適合）。
+/// 旧 JSON キー（`bookmarks`/`history`/`resource_policy`/`autofetch_sites`）からの移行は
+/// host shell の `legacy_state`（Android は旧キーを持ったことが無い）。
+pub const BOOKMARKS_KEY: &str = "bookmarks_v1";
+pub const HISTORY_KEY: &str = "history_v1";
+pub const RESOURCE_POLICY_KEY: &str = "resource_policy_v1";
+
 /// URL から per-site の操作キー（host 近似）を得る。`about:`・host 空（`file://`）・
 /// parse 不能は `None`（記憶対象外）。
 ///

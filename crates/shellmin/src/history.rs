@@ -50,10 +50,22 @@ impl HistoryLog {
 
     /// 成功した top-level ナビを記録する。`about:` の内部ページは記録しない
     /// （自前生成ページは「見た」の対象外・host `record_history` と同条件）。
-    /// 上限を超えたぶんは**古い順に**捨てる。記録したら `true`。
+    /// 上限を超えたぶんは**古い順に**捨てる。記録（または更新）したら `true`。
+    ///
+    /// **連続する同一 URL は畳む**（行を増やさず ts と title を更新する）: リロード・
+    /// egress 同意の「やめる」後の再取得・回転からの復帰など、**同じページを取り直す経路**が
+    /// いくつもあり、素直に push すると同じ URL で上限 500 を食い潰して履歴が実用性を失う。
+    /// 畳むのは**直前の 1 件だけ**——「A→B→A」は 2 度目の A も記録する（訪問順の情報を保つ）。
     pub fn record(&mut self, url: &str, title: &str, ts: u64) -> bool {
         if url.is_empty() || url.starts_with("about:") {
             return false;
+        }
+        if let Some(last) = self.items.last_mut() {
+            if last.url == url {
+                last.ts = ts;
+                last.title = title.to_string();
+                return true;
+            }
         }
         self.items.push(HistoryRecord {
             url: url.to_string(),
@@ -151,6 +163,22 @@ mod tests {
         assert!(!h.record("about:history", "履歴", 1001));
         assert!(!h.record("", "空", 1002));
         assert_eq!(h.len(), 1);
+    }
+
+    /// 連続する同一 URL は行を増やさず ts/title を更新する（リロード・cancel 復帰で
+    /// 履歴が埋まらない）。**直前の 1 件だけ**が対象で、間に別ページを挟めば再び記録する。
+    #[test]
+    fn consecutive_duplicates_are_folded() {
+        let mut h = HistoryLog::default();
+        h.record("https://ex.jp/", "旧題", 100);
+        h.record("https://ex.jp/", "新題", 200); // ⟳ 相当
+        assert_eq!(h.len(), 1);
+        assert_eq!(h.list()[0].ts, 200);
+        assert_eq!(h.list()[0].title, "新題");
+        // A→B→A は 2 度目の A も残す（訪問順の情報）
+        h.record("https://other.jp/", "B", 300);
+        h.record("https://ex.jp/", "A2", 400);
+        assert_eq!(h.len(), 3);
     }
 
     #[test]

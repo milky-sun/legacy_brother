@@ -19,9 +19,10 @@ use std::collections::BTreeMap;
 
 use hal::Storage;
 use serde::Deserialize;
-use shellmin::{Bookmarks, HistoryLog, ImageMode, Pattern, ResourcePolicy};
-
-use crate::{BOOKMARKS_KEY, HISTORY_KEY, RESOURCE_POLICY_KEY};
+use shellmin::{
+    Bookmarks, HistoryLog, ImageMode, Pattern, ResourcePolicy, BOOKMARKS_KEY, HISTORY_KEY,
+    RESOURCE_POLICY_KEY,
+};
 
 /// 旧キー（JSON）。読み出し専用＝どこからも書かない。
 const LEGACY_BOOKMARKS_KEY: &str = "bookmarks";

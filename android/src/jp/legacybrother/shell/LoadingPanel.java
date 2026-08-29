@@ -40,8 +40,13 @@ final class LoadingPanel {
         void onLoadImage(int node);
         /** 候補の一括取得（バッチ engine.loadImages）。 */
         void onLoadAllImages(int[] nodes);
-        /** 内部ページへの遷移（{@code about:network} / {@code about:cookies}）。 */
+        /**
+         * 内部ページ・決定リンクへの遷移（{@code about:network} / {@code about:cookies} /
+         * {@code about:bookmarks} / {@code about:history} / {@code about:bookmark/add}）。
+         */
         void onOpenPage(String url);
+        /** 「常に画像取得」のトグル（per-site・永続。判定と適用は native 側）。 */
+        void onToggleImageAlways();
     }
 
     /** 通信ログ（診断）ページの URL。native の {@code pagemin::NETWORK_PAGE_URL} と対の綴り。 */
@@ -50,12 +55,27 @@ final class LoadingPanel {
     /** Cookie 設定ページの URL。native の {@code pagemin::COOKIES_PAGE_URL} と対の綴り。 */
     private static final String URL_COOKIES = "about:cookies";
 
+    /** ブックマーク一覧（ページ本体は native が pagemin で組む）。 */
+    private static final String URL_BOOKMARKS = "about:bookmarks";
+
+    /** 閲覧履歴。 */
+    private static final String URL_HISTORY = "about:history";
+
+    /**
+     * 「このページを追加」の決定リンク。**これが無いと Android でブックマークを 1 件も作れない**
+     * （一覧ページ上で押しても対象が about: なので何も起きない＝独立設計レビュー Blocker）。
+     * 追加対象は「今表示しているページ」で、判定（about: の拒否・重複排除）は Rust 側。
+     */
+    private static final String URL_BOOKMARK_ADD = "about:bookmark/add";
+
     private final FrameLayout container;
     private final Host host;
     private final LinearLayout root;      // ボトムシート本体（初期 GONE）
     private final LinearLayout listBox;   // 候補行のコンテナ
     private final TextView emptyLabel;    // 候補ゼロ時の表示
     private final Button loadAllButton;
+    /** 「常に画像取得」トグル（site を持たないページでは隠す）。 */
+    private final Button alwaysImagesButton;
 
     /** 直近に表示した候補（「全取得」で使う node 配列の出所）。 */
     private List<ImageCandidate> candidates;
@@ -141,12 +161,65 @@ final class LoadingPanel {
         tools.addView(networkButton);
         tools.addView(cookiesButton);
 
+        // shell 永続状態への入口（closure `android-shell-state`）。ここも**表は Java に書かない**
+        // ——一覧は内部ページ（pagemin）で、Java は遷移させるだけ。
+        LinearLayout stateTools = new LinearLayout(container.getContext());
+        stateTools.setOrientation(LinearLayout.HORIZONTAL);
+        stateTools.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Button addBookmarkButton = new Button(container.getContext());
+        addBookmarkButton.setText("このページを追加");
+        addBookmarkButton.setOnClickListener(v -> host.onOpenPage(URL_BOOKMARK_ADD));
+
+        Button bookmarksButton = new Button(container.getContext());
+        bookmarksButton.setText("ブックマーク");
+        bookmarksButton.setOnClickListener(v -> host.onOpenPage(URL_BOOKMARKS));
+
+        Button historyButton = new Button(container.getContext());
+        historyButton.setText("履歴");
+        historyButton.setOnClickListener(v -> host.onOpenPage(URL_HISTORY));
+
+        stateTools.addView(addBookmarkButton);
+        stateTools.addView(bookmarksButton);
+        stateTools.addView(historyButton);
+
+        // 「常に画像取得」トグル（per-site・永続）。**決定リンクにしない**——画像を見るための
+        // 設定なのに押すとページから離れてしまうため、狭い JNI 操作で行う（implement/37 §2.5）。
+        // 状態（ラベル）は native が返す真偽 1 個だけ＝Java はポリシーを持たない。
+        // ⚠️ **独立した行に置く**——横 1 行に 4 つ並べると 360dp 幅で最後のボタンが画面外へ
+        // はみ出し、実機で「押せないボタン」になる（実機検証 2026-08-29 で検出）。
+        LinearLayout policyRow = new LinearLayout(container.getContext());
+        policyRow.setOrientation(LinearLayout.HORIZONTAL);
+        policyRow.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        alwaysImagesButton = new Button(container.getContext());
+        alwaysImagesButton.setText("常に画像取得");
+        alwaysImagesButton.setVisibility(View.GONE); // 状態が来るまで出さない
+        alwaysImagesButton.setOnClickListener(v -> host.onToggleImageAlways());
+        policyRow.addView(alwaysImagesButton);
+
         root.addView(header);
         root.addView(tools);
+        root.addView(stateTools);
+        root.addView(policyRow);
         root.addView(emptyLabel);
         root.addView(scroll);
 
         container.addView(root); // SurfaceView/動画 overlay の上（最後に addView）
+    }
+
+    /**
+     * 「常に画像取得」の状態を反映する（1=ON／0=OFF／-1=この site には設定できない＝隠す）。
+     * ラベルの真偽は native が唯一の出所（Java 側にポリシーの複製を持たない）。
+     */
+    void setImageAlwaysState(int state) {
+        if (state < 0) {
+            alwaysImagesButton.setVisibility(View.GONE);
+            return;
+        }
+        alwaysImagesButton.setVisibility(View.VISIBLE);
+        alwaysImagesButton.setText(state == 1 ? "常に画像取得: ON" : "常に画像取得: OFF");
     }
 
     boolean isVisible() {

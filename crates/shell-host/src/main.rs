@@ -24,7 +24,10 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender};
 
 use hal::{Clock, Storage};
-use shellmin::{apply_image_policy, site_key, Bookmarks, HistoryLog, ResourcePolicy};
+use shellmin::{
+    apply_image_policy, site_key, Bookmarks, HistoryLog, ResourcePolicy, BOOKMARKS_KEY,
+    HISTORY_KEY, RESOURCE_POLICY_KEY,
+};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -105,17 +108,6 @@ enum ClickAction {
     Navigate(String),
     Anchor(f32),
 }
-
-// ============================================================
-// 永続化キー（値の形は `shellmin` が持つ——implement/37 §1.2）
-// ============================================================
-
-/// ブックマーク（行指向 v1）。旧 JSON キー `bookmarks` からの移行は `legacy_state`。
-const BOOKMARKS_KEY: &str = "bookmarks_v1";
-/// 閲覧履歴（行指向 v1）。
-const HISTORY_KEY: &str = "history_v1";
-/// per-site リソースポリシー（行指向 v1）。
-const RESOURCE_POLICY_KEY: &str = "resource_policy_v1";
 
 /// 表示中ページ（履歴に積む本体）
 struct Entry {
@@ -297,6 +289,17 @@ impl EngineWorker {
         if let Some(rest) = url.strip_prefix(pagemin::REQUEST_PREFIX) {
             return self.handle_resend(rest, width, scale);
         }
+        // ブックマーク/履歴の決定リンク（closure `android-shell-state`・両 shell 共通）。
+        // これが無いと**共有ページの「削除」「すべて消す」が押せるのに効かない**
+        // ——roadmap/24 が塞いだ欠陥（3 closure ぶんの UI が黙って死んでいた）と同じ形。
+        if let Some(rest) = url.strip_prefix(pagemin::BOOKMARK_PREFIX) {
+            return self.handle_bookmark_decision(rest, width, scale);
+        }
+        if url != pagemin::HISTORY_PAGE_URL {
+            if let Some(rest) = url.strip_prefix(pagemin::HISTORY_PREFIX) {
+                return self.handle_history_decision(rest, width, scale);
+            }
+        }
         match self.load_or_internal(url) {
             Ok(mut doc) => {
                 self.record_history(&doc.final_url, &doc.title);
@@ -415,6 +418,49 @@ impl EngineWorker {
             self.net.set_cookie_policy(host, policy);
         }
         self.navigate(pagemin::COOKIES_PAGE_URL, width, scale)
+    }
+
+    /// ブックマークの決定（`about:bookmark/add` ／ `remove/<idx>`）。
+    /// **追加対象は表示中の doc**（`add_bookmark` と同経路＝Cmd+D と同じ意味論）。
+    /// 不正形・範囲外は何もせず一覧へ（安全側）。綴りの解釈は pagemin が唯一の正。
+    fn handle_bookmark_decision(
+        &mut self,
+        rest: &str,
+        width: u32,
+        scale: f32,
+    ) -> Option<UserEvent> {
+        match pagemin::parse_bookmark_decision(rest) {
+            Some(pagemin::BookmarkAction::Add) => self.add_bookmark(),
+            Some(pagemin::BookmarkAction::Remove(idx)) => {
+                let mut list = self.load_bookmarks();
+                if list.remove(idx) {
+                    self.save_bookmarks(&list);
+                }
+            }
+            None => {}
+        }
+        self.navigate(pagemin::BOOKMARKS_PAGE_URL, width, scale)
+    }
+
+    /// 履歴の決定（`about:history/clear`＝**実行**）。1 段目（確認ページ
+    /// `about:history-clear`）はただのページ遷移でここへは来ない——確認ページを決定 prefix の
+    /// 下に置くと、ハンドラが自分自身へ再ナビして無限再帰する（実装中に stack overflow で検出）。
+    /// 消去は `Storage::remove` でなく**空の v1 blob を put**（キーの存在＝移行済みの証拠）。
+    fn handle_history_decision(
+        &mut self,
+        rest: &str,
+        width: u32,
+        scale: f32,
+    ) -> Option<UserEvent> {
+        match pagemin::parse_history_decision(rest) {
+            Some(pagemin::HistoryAction::Clear) => {
+                let mut log = self.load_history_log();
+                log.clear();
+                self.save_history_log(&log);
+            }
+            None => {}
+        }
+        self.navigate(pagemin::HISTORY_PAGE_URL, width, scale)
     }
 
     /// request-spec forward の再送（`about:request/<action>/<idx>[/<paramidx>]` リンク由来・
@@ -587,6 +633,9 @@ impl EngineWorker {
                 pagemin::HINT_ADD_DESKTOP,
             )),
             pagemin::HISTORY_PAGE_URL => Some(pagemin::history_page(self.load_history_log().list())),
+            pagemin::HISTORY_CLEAR_PAGE_URL => Some(pagemin::history_clear_confirm_page(
+                self.load_history_log().len(),
+            )),
             // net-inspector（roadmap/22 §7.3・roadmap/23 §4.3）: Net 実装内の fetch ログを
             // dogfood レンダリング。about: は net を経由せず組む（load_or_internal）ゆえ
             // 自分自身をログ汚染しない。
@@ -1286,6 +1335,41 @@ mod tests {
             assert!(hrefs.iter().any(|h| h == want), "{want} が押せる: {hrefs:?}");
         }
 
+        // about:bookmarks（削除リンク）・about:history（すべて消す）
+        let bm = [shellmin::Bookmark {
+            url: String::from("https://a.jp/"),
+            title: String::from("A"),
+        }];
+        let doc = e.parse_html(
+            pagemin::bookmarks_page(&bm, pagemin::HINT_ADD_DESKTOP).as_bytes(),
+            pagemin::BOOKMARKS_PAGE_URL,
+        );
+        let hrefs: Vec<String> = e
+            .render(&doc, 800, 1.0)
+            .links
+            .iter()
+            .map(|l| l.href.clone())
+            .collect();
+        assert!(hrefs.iter().any(|h| h == "about:bookmark/remove/0"), "{hrefs:?}");
+        assert!(hrefs.iter().any(|h| h == "https://a.jp/"), "{hrefs:?}");
+
+        let log = [shellmin::HistoryRecord {
+            url: String::from("https://a.jp/"),
+            title: String::from("A"),
+            ts: 0,
+        }];
+        let doc = e.parse_html(
+            pagemin::history_page(&log).as_bytes(),
+            pagemin::HISTORY_PAGE_URL,
+        );
+        let hrefs: Vec<String> = e
+            .render(&doc, 800, 1.0)
+            .links
+            .iter()
+            .map(|l| l.href.clone())
+            .collect();
+        assert!(hrefs.iter().any(|h| h == pagemin::HISTORY_CLEAR_PAGE_URL), "{hrefs:?}");
+
         // about:egress（同意 5 択）
         let doc = e.parse_html(
             pagemin::egress_consent_page(Some(&spec)).as_bytes(),
@@ -1444,6 +1528,51 @@ mod tests {
     }
 
     // --- autofetch-policy（roadmap/21 §6） ---
+
+    /// 共有ページの決定リンクは host でも**効く**（押せるだけで no-op にしない）:
+    /// 追加→削除・履歴の 2 段消去。Android と同じ綴り・同じ意味論（implement/37 §2.3）。
+    #[test]
+    fn bookmark_and_history_decision_links_work_on_host() {
+        let _p = TestProfile::new("lb_shell_decision_links");
+        let mut w = EngineWorker::new().expect("worker");
+        let doc = w
+            .engine
+            .parse_html("<title>頁</title>".as_bytes(), "https://t.jp/");
+        w.history.push(Entry { doc });
+        w.pos = 0;
+        w.record_history("https://t.jp/", "頁");
+
+        // 追加リンク（パネル/Cmd+D と同経路）
+        w.navigate(pagemin::BOOKMARK_ADD_URL, 800, 1.0);
+        assert_eq!(w.load_bookmarks().len(), 1);
+        // 範囲外の削除は no-op、範囲内は消える
+        w.navigate("about:bookmark/remove/9", 800, 1.0);
+        assert_eq!(w.load_bookmarks().len(), 1, "範囲外は no-op");
+        w.navigate("about:bookmark/remove/0", 800, 1.0);
+        assert!(w.load_bookmarks().is_empty(), "削除リンクが効く");
+
+        // 履歴の消去は 2 段（1 段目では消えない）
+        assert_eq!(w.load_history_log().len(), 1);
+        w.navigate(pagemin::HISTORY_CLEAR_PAGE_URL, 800, 1.0);
+        assert_eq!(w.load_history_log().len(), 1, "確認だけでは消さない");
+        w.navigate(pagemin::HISTORY_CLEAR_CONFIRM_URL, 800, 1.0);
+        assert!(w.load_history_log().is_empty());
+        // **remove でなく空 blob**（キーの存在＝移行済みの証拠を消さない）
+        assert_eq!(
+            w.storage.get(shellmin::HISTORY_KEY).as_deref(),
+            Some(&b"v1\n"[..])
+        );
+    }
+
+    /// 一覧ページ（`about:history`）が決定リンクの傍受に食われない（綴りの分離）
+    #[test]
+    fn history_list_url_is_not_eaten_by_decision_prefix() {
+        let _p = TestProfile::new("lb_shell_hist_list");
+        let w = EngineWorker::new().expect("worker");
+        let html = w.internal_page_html(pagemin::HISTORY_PAGE_URL).expect("一覧");
+        assert!(html.contains("履歴"));
+        assert!(!html.contains("元に戻せません"), "確認ページではない");
+    }
 
     /// 既定（policy 空）では auto-fetch が発火せず画像は未取得のまま（非回帰）
     #[test]

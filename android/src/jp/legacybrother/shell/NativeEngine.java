@@ -34,6 +34,12 @@ final class NativeEngine {
     /** navigate と同じだが <b>HTTP キャッシュを強制検証</b>する（リロード・roadmap/06 §7）。 */
     static native int reload(long h, byte[] urlUtf8, int cssWidth, float scale);
 
+    /**
+     * navigate と同じだが <b>閲覧履歴に記録しない</b>（BACK／egress cancel 後の復帰＝
+     * 新しい訪問ではない。host shell の back()/forward() と同じ意味論・implement/37 §2.2）。
+     */
+    static native int navigateRestore(long h, byte[] urlUtf8, int cssWidth, float scale);
+
     /** 再フェッチせず再レイアウト（回転・幅変更）。Document 未保持は -9。 */
     static native int rerender(long h, int cssWidth, float scale);
 
@@ -81,6 +87,18 @@ final class NativeEngine {
 
     /** nodes を一括取得して 1 回だけ再 render。戻り＝エラーコード（0=成功）。null/空は再 render のみ。 */
     static native int loadImages(long h, int[] nodes, int cssWidth, float scale);
+
+    /**
+     * 表示中ページの site が「常に画像取得」か（1=ON／0=OFF／-1=site を持たない）。
+     * パネルのボタン表示用。**判定は Rust 側（shellmin）**で、Java はポリシーを持たない。
+     */
+    static native int imageAlwaysState(long h);
+
+    /**
+     * 表示中ページの site の「常に画像取得」をトグルして永続し、ON なら即取得＋再 render。
+     * 戻り＝トグル後の状態（1/0）か負のエラーコード（implement/37 §2.5）。
+     */
+    static native int toggleImageAlways(long h, int cssWidth, float scale);
 
     static native byte[] currentTitleUtf8(long h);
 
