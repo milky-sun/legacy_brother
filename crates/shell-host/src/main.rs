@@ -1622,6 +1622,19 @@ mod tests {
     /// 無視（前テストの panic でロック対象データは壊れない）。
     static PROFILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    /// システムフォント（無い環境ではテストを skip する）。
+    fn font_bytes_for_test() -> Option<Vec<u8>> {
+        for p in [
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        ] {
+            if let Ok(d) = std::fs::read(p) {
+                return Some(d);
+            }
+        }
+        None
+    }
+
     /// テスト用の隔離 profile。**`EngineWorker::new()`（= `HostStorage::new()`）を呼ぶ
     /// テストは必ずこれを先頭で取る**——`new()` は移行で store を書き換える破壊的操作
     /// ゆえ、env 未設定だと開発者の実プロファイル（`~/.legacy_brother`）を汚染する。
@@ -1747,6 +1760,86 @@ mod tests {
         assert!(!page.contains("?a=1&b=2"));
         // spec 無しレコードには再送リンクが出ない
         assert!(!page.contains("about:request/"));
+    }
+
+    /// **内部ページのリンクは「描ける」だけでなく「押せる」**——`about:*` を基底に render して
+    /// `Frame.links` に載ることを固定する（roadmap/24）。engine の about: フォールバックが
+    /// 壊れると、about:network の再送・about:cookies の per-host 操作・egress の 5 択が
+    /// **黙ってクリック不能に戻る**（実際に 3 closure がその状態で「実装済み」と称していた）。
+    #[test]
+    fn internal_pages_links_are_hit_testable() {
+        let Some(font) = font_bytes_for_test() else {
+            eprintln!("skip: フォント無し");
+            return;
+        };
+        struct F(Vec<u8>);
+        impl hal::FontProvider for F {
+            fn sans_font(&self) -> &[u8] {
+                &self.0
+            }
+        }
+        let mut e = engine::Engine::new();
+        e.ensure_font(&F(font)).unwrap();
+
+        // about:network（再送リンク）
+        let u = urlmin::Url::parse("http://e.jp/p?utm=x").unwrap();
+        let spec = hal_host::build_spec(&u, 80, 80, Some("sid=abc"), &[]);
+        let rec = hal_host::RequestRecord {
+            url: String::from("http://e.jp/p?utm=x"),
+            final_url: String::from("http://e.jp/p?utm=x"),
+            disposition: hal_host::Disposition::Network,
+            redirected: false,
+            status: 200,
+            body_len: 3,
+            spec: Some(spec.clone()),
+        };
+        let doc = e.parse_html(network_page(&[rec]).as_bytes(), "about:network");
+        let hrefs: Vec<String> = e
+            .render(&doc, 800, 1.0)
+            .links
+            .iter()
+            .map(|l| l.href.clone())
+            .collect();
+        assert!(
+            hrefs.iter().any(|h| h == "about:request/resend/0"),
+            "再送リンクが押せる: {hrefs:?}"
+        );
+        assert!(hrefs.iter().any(|h| h == "about:request/nocookie/0"));
+
+        // about:cookies（per-host 操作リンク）
+        let doc = e.parse_html(
+            cookies_page(&[String::from("e.jp")], &[], &[]).as_bytes(),
+            "about:cookies",
+        );
+        let hrefs: Vec<String> = e
+            .render(&doc, 800, 1.0)
+            .links
+            .iter()
+            .map(|l| l.href.clone())
+            .collect();
+        for want in [
+            "about:cookie/allow/e.jp",
+            "about:cookie/deny/e.jp",
+            "about:cookie/session/e.jp",
+        ] {
+            assert!(hrefs.iter().any(|h| h == want), "{want} が押せる: {hrefs:?}");
+        }
+
+        // about:egress（同意 5 択）
+        let doc = e.parse_html(
+            pagemin::egress_consent_page(Some(&spec)).as_bytes(),
+            pagemin::EGRESS_PAGE_URL,
+        );
+        let hrefs: Vec<String> = e
+            .render(&doc, 800, 1.0)
+            .links
+            .iter()
+            .map(|l| l.href.clone())
+            .collect();
+        for d in pagemin::EGRESS_DECISIONS {
+            let want = format!("{}{}", pagemin::EGRESS_PREFIX, d.suffix());
+            assert!(hrefs.iter().any(|h| h == &want), "{want} が押せる: {hrefs:?}");
+        }
     }
 
     #[test]
