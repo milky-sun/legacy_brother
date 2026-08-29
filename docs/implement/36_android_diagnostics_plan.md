@@ -1,6 +1,6 @@
 # implement/36 — Android の診断/操作ページ（about:network・about:cookies）
 
-> 状態: 実2b 実装済・検証要（実機検証が残る） · 最終更新: 2026-08-29 · SoT: [`roadmap/24`](../design/roadmap/24_internal_pages.md)（内部ページ機構＝§3 の「第 2 弾」）＋[`roadmap/21 §4`](../design/roadmap/21_site_policy.md)（cookie policy）＋[`roadmap/22 §2・§7.3`](../design/roadmap/22_resource_filter.md)（パネルの役割・Network/Cookies の phasing＝**本 closure で意図的に逸脱する相手**）＋[`roadmap/23 §4.3-4.4`](../design/roadmap/23_request_spec.md)（net-inspector／forward）。本 doc は実装記録。
+> 状態: 実3 検証済（実機 KYV43・2026-08-29） · 最終更新: 2026-08-29 · SoT: [`roadmap/24`](../design/roadmap/24_internal_pages.md)（内部ページ機構＝§3 の「第 2 弾」）＋[`roadmap/21 §4`](../design/roadmap/21_site_policy.md)（cookie policy）＋[`roadmap/22 §2・§7.3`](../design/roadmap/22_resource_filter.md)（パネルの役割・Network/Cookies の phasing＝**本 closure で意図的に逸脱する相手**）＋[`roadmap/23 §4.3-4.4`](../design/roadmap/23_request_spec.md)（net-inspector／forward）。本 doc は実装記録。
 > **これは何か**: closure **`android-diagnostics`** の実装計画。host（shell-host）にしか無かった 2 つの内部ページ——`about:network`（通信ログ＋再送）と `about:cookies`（per-host cookie 可否）——を **Android でも出す**。ページ生成は前段 closure **`internal-pages-shared`**（commit `19bee26`）で `pagemin` へ移設済みなので、本 closure は **Android 側に「読む口」と「傍受」と「入口」を足す**。
 > **進め方**: 設計は独立レビュー APPROVE を条件に人間 ratify を待たず進める（[`DEVELOPMENT §5.1`](../design/DEVELOPMENT.md) のデモ段階特例）。ただし §1.6 は **roadmap（人間監修層）からの意図的逸脱**を含むので、逸脱の内容と理由を roadmap 側へ明記して残す。
 > 実機＝KYV43 / Android 7.1.2 / API25（serial `179609313184`）。
@@ -230,3 +230,30 @@ BACK でアプリが終了する**（1 ページ消える）。
    ページ上も「再送」と明示されている。緩和は行わない。
 4. **§1.7 の変更は先行 closure の履歴挙動に触れる**。実機 §3-10 に加え、既存の gate 実機項目
    （BACK＝cancel・回転・再 gate）を再確認する。
+
+## 6. 実機検証の結果（KYV43 / Android 7.1.2 / API25・2026-08-29）
+
+検証サーバ（port 8347・`adb reverse tcp:8347 tcp:8347`）のエンドポイント＝`/set`（Set-Cookie）・
+`/echo`（**受けたヘッダを body へ echo**＝Cookie を送ったかが画面で分かる）・`/page`・
+`/track`→`/land`・**`/flaky`（1 回目は 200・2 回目以降は cross-site 追跡 redirect）**・`/log`。
+`/flaky` は「**BACK で戻った先が gate する**」状況を作るための endpoint（§1.7 の回帰に必須——
+gate した URL は `currentUrl` にならないので、戻るスタックに載るのは「一度は着地した URL」だけ）。
+操作は VIEW インテント＋`input tap`（IME に頼らない）、判定は**サーバ側のリクエストログ**と
+`screencap`。
+
+| # | 項目 | 結果 |
+|---|---|---|
+| 1 | `≡` →「通信ログ」で `about:network` が出る（`/echo`・`/set` の 2 件が新しい順） | ✅ |
+| 2 | 「そのまま再送」タップ → 行が 1 本増える | ✅ |
+| 3 | 「cookie 無しで再送」→ **サーバ側の受信が `Cookie=None`**（wire が実際に変わる） | ✅ |
+| 4 | `≡` →「Cookie 設定」→ 訪問 host `127.0.0.1` の「拒否」タップ → 「サイト別ポリシー」に反映 | ✅ |
+| 5 | 拒否後に `/echo` 再訪 → **`NO-COOKIE`**（enforce） | ✅ |
+| 6 | `am force-stop` → 再起動 → `/echo` が **`NO-COOKIE` のまま**（policy 永続） | ✅ |
+| 7 | `about:network` 表示中に回転 → 横向きで再レイアウト・アドレスバーは `about:network` のまま | ✅ |
+| 8 | 内部ページを開いても**サーバのリクエスト数が増えない**（§1.2＝観測が観測対象を変えない） | ✅ |
+| 9 | `about:network` で BACK → 元ページへ（Android の「戻る＝再フェッチ」契約どおり再取得） | ✅ |
+| 10 | **§1.7 の回帰**: `/page`→`/flaky`→`/echo` と進み BACK で `/flaky` が gate（`disp=egress-blocked`）→ 同意ページ中に `≡`→「Cookie 設定」→ BACK で **`/echo` へ戻る** | ✅ |
+
+**10 の判別力を実測で確認した**（修正が no-op でないことの立証）: §1.7 の Java 変更だけを一時的に
+revert して APK を作り直し同じ手順を踏むと、BACK が `/echo` を飛ばして **`/page`** を表示した
+（＝設計レビュー MA-1 が指摘した「履歴から 1 ページ消える」を実機で再現）。確認後に修正を戻して再ビルド。
