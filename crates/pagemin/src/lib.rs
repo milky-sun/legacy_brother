@@ -34,7 +34,7 @@ pub mod egress;
 pub mod network;
 
 pub use cookies::{
-    cookie_policy_label, cookies_page, merge_policy_hosts, parse_cookie_decision,
+    cookie_policy_label, cookies_page, merge_policy_hosts, parse_cookie_decision, policy_host,
     COOKIES_PAGE_URL, COOKIE_POLICY_CHOICES, COOKIE_PREFIX,
 };
 pub use egress::{

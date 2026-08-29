@@ -108,7 +108,8 @@ Android も **本節の確定契約どおり**に動く（2026-08-29・実機 KY
   スクロール位置は Java が gate 着地時に退避して復元する。
 - 履歴は **「着地してから積む」**（gate で着地しなかったナビが戻るスタックに幽霊を残さない）。
   同意ページでの BACK は「やめる」と同義。
-- 残（本 closure の範囲外）: `about:network`/`about:cookies` の Android 対応・cookie/resource policy の
+- 残（本 closure の範囲外）: ~~`about:network`/`about:cookies` の Android 対応~~（closure
+  `android-diagnostics` で解消・2026-08-29＝cookie policy の操作 UI もここに含む）・resource policy の
   操作 UI・`EgressPolicy` を `Prompt` へ戻す UI（host にも無い）・cancel での動画再生状態の復元。
 
 ## 6. auto-fetch の per-site 記憶 [2026-7-22-site-policy]

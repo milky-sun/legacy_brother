@@ -1,7 +1,7 @@
 # 内部ページ機構（about: の生成・リンク解決・傍受） [2026-8-29-egress-consent-android]
 
 > 状態: 実3 検証済（§2 の engine 修理＝commit `3906604`＋テスト 2 本／`pagemin` 第 1 弾＝`cd37cef`・移設 `1ae6060`／Android 配線＝`890622a`・レビュー回収 `5f60c88`。**実機 KYV43 で内部ページの 5 択タップまで検証済**） · 最終更新: 2026-08-29 · SoT: このdoc
-> **昇格予約**: 実装・検証済で ①[`architecture/01 §URL 解決`](../architecture/01_engine_pipeline.md) の**リンク契約**へ「内部生成ページ（基底パース不能）の `about:` href は verbatim に通す」を追記し、同 doc の「辿るのは http/https/file のみ」条項に「基底パース可能なページに適用。内部生成ページの `about:` 内部リンクは shell が傍受する例外」を明記 ②[`architecture/00 §クレート構成`](../architecture/00_overview.md) の crate 一覧へ `pagemin` を追記 ③[`GLOSSARY`](../GLOSSARY.md) の closure 台帳へ `egress-consent-android`（実施 closure）を追記し `pagemin` の在処を記す ④本 doc を撤去。
+> **昇格予約**: 実装・検証済で ①[`architecture/01 §URL 解決`](../architecture/01_engine_pipeline.md) の**リンク契約**へ「内部生成ページ（基底パース不能）の `about:` href は verbatim に通す」を追記し、同 doc の「辿るのは http/https/file のみ」条項に「基底パース可能なページに適用。内部生成ページの `about:` 内部リンクは shell が傍受する例外」を明記 ②[`architecture/00 §クレート構成`](../architecture/00_overview.md) の crate 一覧へ `pagemin` を追記 ③[`GLOSSARY`](../GLOSSARY.md) の closure 台帳へ実施 closure（`egress-consent-android`／`internal-pages-shared`／`android-diagnostics`＝**追記済**）を載せ `pagemin` の在処を記す ④本 doc を撤去。
 > **核心**: shell が自前生成して描く「内部ページ」（エラーページ・`about:network`・`about:cookies`・egress 同意）は、**engine のリンク解決契約の穴に落ちていて決定リンクがクリックできない**。この穴を engine 側で塞ぎ、ページ生成を **shell 共通の no_std crate `pagemin`** に集約する。
 > 前提 doc: [`architecture/01`](../architecture/01_engine_pipeline.md)（URL 解決・リンク領域）・[`roadmap/21 §5`](21_site_policy.md)（egress 同意の 5 択）・[`roadmap/23`](23_request_spec.md)（再送リンク）。
 
@@ -67,9 +67,9 @@ Android は tap しか入力手段が無いため、この穴のままでは同�
 コメントを実態へ直し、`#` アンカーを持つ内部ページの対応は §5 backlog に残す（`make_link` は
 `&Option<Url>` しか受けず生 `final_url` を持たないため署名変更が要る＝今回の範囲外）。
 
-## 3. `pagemin`（shell 共通の内部ページ crate） [2026-8-29-egress-consent-android]
+## 3. `pagemin`（shell 共通の内部ページ crate） [2026-8-29-egress-consent-android][2026-8-29-internal-pages-shared]
 
-🔗依存: render-pipeline（`engine::escape_html`）; request-spec（`RequestSpec`/`to_curl`）
+🔗依存: render-pipeline（`engine::escape_html`）; request-spec（`RequestSpec`/`to_curl`/`strip`/`apply_edit`）; http-state（`RequestRecord`/`CookieView`/`CookiePolicy`）; url（`Url::parse`＝操作キー抽出）
 
 内部ページの HTML 生成と決定リンクのパースを **1 箇所**に集約する no_std crate。host（shell-host・Rust）と
 Android（hal-android・Rust）の**両 shell が同じページを描く**ため、文言・選択肢・受け付ける綴りが drift しない。
@@ -77,11 +77,20 @@ Android（hal-android・Rust）の**両 shell が同じページを描く**た�
 - 第 1 弾（closure `egress-consent-android`）: `egress_consent_page`・`source_label`・`error_page_html`
   （**shell-host と hal-android で既に重複していた**）・`EGRESS_PREFIX`＋`EgressDecision::parse_suffix`
   （未知の綴りは `Cancel`＝安全側）。
-- 第 2 弾（Android の診断 UI closure）: `network_page`・`cookies_page`。shell 固有型（`Bookmark`・
-  `HistoryRecord`）に依存する `bookmarks_page`/`history_page` は、型の置き場を決めてから。
-- 依存方向は `pagemin → engine / httpmin`。shell-host・hal-android はどちらも既に engine/httpmin へ
-  依存しているので **engine/httpmin への新規辺は増えない**（新規辺は `shell-host → pagemin`・
-  `hal-android → pagemin` の 2 本）。逆流も循環も無い。
+- 第 2 弾（closure `internal-pages-shared`・2026-08-29 実施）: `network_page`・`cookies_page`＋
+  **決定リンクの解釈と適用**（`ResendKind`/`parse_resend`/`apply_resend`・`parse_cookie_decision`/
+  `COOKIE_POLICY_CHOICES`）＋一覧 URL と傍受 prefix の定数（`NETWORK_PAGE_URL`/`REQUEST_PREFIX`/
+  `COOKIES_PAGE_URL`/`COOKIE_PREFIX`）＋操作キー抽出（`policy_host`）＋`merge_policy_hosts`。
+  **ページ 1 つにつき 1 モジュール**（`egress`/`network`/`cookies`）に整理し、各モジュールが
+  **URL 定数・HTML 生成・決定リンクのパース**を一緒に持つ形にした（生成と解釈が離れると片方だけ
+  変わって silently ineffective になる）。移設は関数単位 diff で残差ゼロを立証、唯一の非機械的変更
+  （cookie 決定リンクを `CookiePolicy::token()` から組む）は byte 同一をテストで固定。
+  Android 側の配線は closure `android-diagnostics`（[`implement/36`](../../implement/36_android_diagnostics_plan.md)）。
+- 残: shell 固有型（`Bookmark`・`HistoryRecord`）に依存する `bookmarks_page`/`history_page` は、
+  型の置き場を決めてから（Android には現状データが無い）。
+- 依存方向は `pagemin → engine / httpmin / fetchmin / urlmin`。shell-host・hal-android はどちらも
+  この 4 つへ既に（直接または再エクスポート経由で）依存しているので **新規の依存辺は増えない**
+  （新規辺は `shell-host → pagemin`・`hal-android → pagemin` の 2 本のみ）。逆流も循環も無い。
 
 ## 4. 検証計画 [2026-8-29-egress-consent-android]
 

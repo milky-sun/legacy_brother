@@ -31,7 +31,10 @@ use hal::{Net, NetError, Response};
 
 use crate::os_errno;
 use crate::storage::AndroidStorage;
-use fetchmin::{Disposition, EgressGuard, EgressPolicy, Jar, OnceDecision, RequestRecord};
+use fetchmin::{
+    CookiePolicy, CookieView, Disposition, EgressGuard, EgressPolicy, Jar, OnceDecision,
+    RequestRecord,
+};
 use httpmin::spec::RequestSpec;
 use httpmin::{Connector, FetchError, FetchResponse, Stream, StreamError};
 
@@ -43,6 +46,15 @@ use rustls::{ClientConfig, RootCertStore};
 
 /// syscall 単位のアイドルタイムアウト（roadmap/02 の機能スコープ表・hal-host とパリティ）。
 const SOCK_TIMEOUT_SECS: i64 = 15;
+
+/// fetch ログ保持上限（リングバッファ・超過は先頭 drain）。
+///
+/// **host（`hal_host::MAX_REQUEST_LOG` = 256）と意図的に別値**——これは「壊れ方」ではなく
+/// **OS 依存の資源予算**（レガシー端末 RAM 512MB 級・DEVELOPMENT §1.2「取得も保持も最小限」）
+/// なので共有 crate で両者を縛らない。Android は tap-to-load（roadmap/20）で画像を自動取得
+/// しないため 1 ナビが生む record は数件で、64 なら直近数ページ分が残る。
+/// ⚠️ これは同時に「`about:network` で遡れる深さ」の上限でもある（implement/36 §1.1）。
+pub const MAX_REQUEST_LOG: usize = 64;
 
 // ============================================================================
 // hal::Net 実装
@@ -63,6 +75,10 @@ pub struct AndroidNet {
     jar: RefCell<Jar>,
     /// egress ポリシー hook（per-destination policy＋分類）。
     egress: RefCell<EgressGuard>,
+    /// net-inspector の fetch ログ（`about:network` が読む）。cookie/キャッシュ/policy と
+    /// **同じ「状態は Net 実装の内側」契約**（roadmap/06 §2・`HostNet` と同型）。
+    /// logcat 出力は残す——観測窓が違う（アプリが落ちた後に読めるのは logcat だけ）。
+    log: RefCell<Vec<RequestRecord>>,
     /// 対話 gate 対象の top-level URL（arm 済み）。fetch チェーンの起点がこれと **byte 一致**
     /// する時だけ interactive gate を有効にする（host の `HostNet` と同じ URL アンカー方式・
     /// roadmap/21 §5）。`Session::navigate_inner` が `engine.load` へ渡すのと同一文字列で arm する。
@@ -85,6 +101,7 @@ impl AndroidNet {
             egress: RefCell::new(egress),
             armed: RefCell::new(None),
             force_revalidate: Cell::new(false),
+            log: RefCell::new(Vec::new()),
         }
     }
 
@@ -127,6 +144,71 @@ impl AndroidNet {
         let mut state = self.state.borrow_mut();
         self.egress.borrow_mut().persist(&mut *state);
     }
+
+    /// net-inspector: 直近 fetch ログのスナップショット（**記録順**・新しい順への並べ替えは
+    /// ページ側＝`pagemin::network_page`）。`hal::Net` は無改変で inherent に足す
+    /// （`set_force_revalidate` 前例と同型・`HostNet::request_log` と対称）。
+    pub fn request_log(&self) -> Vec<RequestRecord> {
+        self.log.borrow().clone()
+    }
+
+    /// cookie-policy: 非既定ポリシーの一覧（UI 用・host 昇順）。
+    pub fn cookie_policy_list(&self) -> Vec<(String, CookiePolicy)> {
+        self.jar.borrow().policy_list()
+    }
+
+    /// cookie-policy: 保管 cookie のサマリ（UI 用・**値は含めない**）。
+    pub fn cookie_views(&self) -> Vec<CookieView> {
+        self.jar.borrow().views()
+    }
+
+    /// cookie-policy: per-host cookie ポリシーを設定して**永続**する（roadmap/21 §4）。
+    /// 永続まで行わないと設定がアプリ再起動で消える（`set_egress_policy` と同型）。
+    /// `state` と `jar` は別 RefCell ゆえ同時 borrow_mut で panic しない。
+    pub fn set_cookie_policy(&self, host: &str, policy: CookiePolicy) {
+        self.jar.borrow_mut().set_policy(host, policy);
+        let mut state = self.state.borrow_mut();
+        let mut jar = self.jar.borrow_mut();
+        fetchmin::persist_cookie_policy(&mut *state, &mut jar);
+    }
+
+    /// request-spec forward: ログ済み／編集済み spec を再送する（roadmap/23 §4.4）。
+    /// `HostNet::fetch_spec` と**同じ意味論**——cache は読まない/書かない・egress guard は
+    /// **非対話**（再送は arm された top-level ナビでない＝cross-site 追跡は silent strip）・
+    /// `once` は触らない（arm しないので Stop 不発＝消費もされない）。帰結はログに残る。
+    pub fn fetch_spec(&self, spec: &RequestSpec) -> Result<Response, NetError> {
+        let mut connector = AndroidConnector {
+            tls_config: self.tls_config.clone(),
+        };
+        // 直前の armed 状態に依らず決定的に非対話へ倒す（`fetch` と同じく毎回設定）。
+        self.egress.borrow_mut().interactive = false;
+        let res = fetchmin::fetch_spec(
+            &mut *self.state.borrow_mut(),
+            &mut self.jar.borrow_mut(),
+            &mut connector,
+            now_unix(),
+            spec,
+            Some(&mut self.log.borrow_mut()),
+            Some(&mut self.egress.borrow_mut()),
+        )
+        .map_err(map_err);
+        self.cap_log();
+        Ok(to_hal_response(res?))
+    }
+
+    /// ログを上限まで詰める（超過ぶんを先頭から drain＝古いものを捨てる）。
+    fn cap_log(&self) {
+        cap_log_vec(&mut self.log.borrow_mut(), MAX_REQUEST_LOG);
+    }
+}
+
+/// リングバッファの詰め（純関数＝上限を小さくして単体テストできる）。
+/// 超過ぶんを**先頭から**捨てる＝新しい記録を残す。
+fn cap_log_vec(log: &mut Vec<RequestRecord>, max: usize) {
+    if log.len() > max {
+        let drop = log.len() - max;
+        log.drain(..drop);
+    }
 }
 
 /// `Session` が借りる Net の面＝`hal::Net`＋**リロードの強制検証スイッチ**。
@@ -160,6 +242,29 @@ pub trait SessionNet: Net {
 
     /// per-destination policy を設定して永続（既定 no-op）。
     fn set_egress_policy(&self, _host: &str, _policy: EgressPolicy) {}
+
+    /// 直近 fetch ログのスナップショット（既定は空＝`about:network` が「まだ取得がありません」）。
+    fn request_log(&self) -> Vec<RequestRecord> {
+        Vec::new()
+    }
+
+    /// 非既定 cookie ポリシーの一覧（既定は空）。
+    fn cookie_policy_list(&self) -> Vec<(String, CookiePolicy)> {
+        Vec::new()
+    }
+
+    /// 保管 cookie のサマリ（既定は空・値は含めない）。
+    fn cookie_views(&self) -> Vec<CookieView> {
+        Vec::new()
+    }
+
+    /// per-host cookie ポリシーを設定して永続（既定 no-op）。
+    fn set_cookie_policy(&self, _host: &str, _policy: CookiePolicy) {}
+
+    /// ログ済み／編集済み spec の再送（既定は「再送できない」＝Io）。
+    fn fetch_spec(&self, _spec: &RequestSpec) -> Result<Response, NetError> {
+        Err(NetError::Io)
+    }
 }
 
 impl SessionNet for AndroidNet {
@@ -180,6 +285,21 @@ impl SessionNet for AndroidNet {
     }
     fn set_egress_policy(&self, host: &str, policy: EgressPolicy) {
         AndroidNet::set_egress_policy(self, host, policy);
+    }
+    fn request_log(&self) -> Vec<RequestRecord> {
+        AndroidNet::request_log(self)
+    }
+    fn cookie_policy_list(&self) -> Vec<(String, CookiePolicy)> {
+        AndroidNet::cookie_policy_list(self)
+    }
+    fn cookie_views(&self) -> Vec<CookieView> {
+        AndroidNet::cookie_views(self)
+    }
+    fn set_cookie_policy(&self, host: &str, policy: CookiePolicy) {
+        AndroidNet::set_cookie_policy(self, host, policy);
+    }
+    fn fetch_spec(&self, spec: &RequestSpec) -> Result<Response, NetError> {
+        AndroidNet::fetch_spec(self, spec)
     }
 }
 
@@ -206,10 +326,12 @@ impl Net for AndroidNet {
             &mut self.state.borrow_mut(),
             &mut self.jar.borrow_mut(),
             &mut self.egress.borrow_mut(),
+            &mut self.log.borrow_mut(),
             &mut connector,
             url,
             mode,
         );
+        self.cap_log();
         match &r {
             Ok(resp) => log::debug!(
                 "AndroidNet::fetch ok final_url={} body_len={}",
@@ -231,18 +353,21 @@ impl Net for AndroidNet {
 /// URL アンカー方式・implement/35 §1.3）。`interactive=false` の hop は cross-site 追跡でも
 /// 停止せず silent strip され、その回数を `take_stripped` で回収して logcat へ出す
 /// （strip は黙って起きるので、これが enforce の唯一の観測点）。
+///
+/// 記録は `log` へ**追記**しつつ logcat にも 1 行出す（implement/36 §1.1）——観測窓が違う
+/// （`about:network` はアプリ内・logcat はアプリが落ちた後も読める）。上限は呼び手が `cap_log` で詰める。
 fn fetch_with_state(
     state: &mut AndroidStorage,
     jar: &mut Jar,
     egress: &mut EgressGuard,
+    log: &mut Vec<RequestRecord>,
     connector: &mut dyn Connector,
     url: &str,
     mode: fetchmin::Mode,
 ) -> Result<Response, NetError> {
     let (res, records, stripped) = run_fetch(state, jar, egress, connector, url, mode);
-    // ログは保持せず logcat へ 1 行出して捨てる（Network タブ＝reader は後続 closure。
-    // writer-only skew を作らない——implement/34 §1.5）。
     log_records(&records, stripped);
+    log.extend(records);
     Ok(to_hal_response(res.map_err(map_err)?))
 }
 
@@ -981,10 +1106,12 @@ mod tests {
         let mut jar = Jar::new();
         let mut egress = EgressGuard::default();
         let mut c = SeqConnector::new(&["HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 11\r\n\r\nhello world"]);
+        let mut log = Vec::new();
         let res = fetch_with_state(
             &mut store,
             &mut jar,
             &mut egress,
+            &mut log,
             &mut c,
             "http://example.com/",
             fetchmin::Mode::Normal,
@@ -993,6 +1120,9 @@ mod tests {
         assert_eq!(res.body, b"hello world");
         assert_eq!(res.content_type.as_deref(), Some("text/html"));
         assert_eq!(res.final_url, "http://example.com/");
+        // 記録が log へ積まれる（`about:network` の材料＝reader 側の前提）。
+        assert_eq!(log.len(), 1, "fetch 1 回で record 1 件");
+        assert_eq!(log[0].status, 200);
     }
 
     #[test]
@@ -1002,10 +1132,12 @@ mod tests {
         let mut egress = EgressGuard::default();
         let mut c = SeqConnector::new(&[]);
         // httpmin が http(s) 以外を UnsupportedScheme にする→ map_err で NetError::UnsupportedScheme。
+        let mut log = Vec::new();
         let err = fetch_with_state(
             &mut store,
             &mut jar,
             &mut egress,
+            &mut log,
             &mut c,
             "gopher://example.com/",
             fetchmin::Mode::Normal,
@@ -1230,6 +1362,12 @@ mod tests {
         AndroidNet::new(test_store(tag))
     }
 
+    /// 既存の state ディレクトリを**消さずに**開き直す（force-stop→再起動 相当）。
+    fn reopen_android_net(tag: &str) -> AndroidNet {
+        let dir = alloc::format!("{}/lb_android_net_{tag}", std::env::temp_dir().display());
+        AndroidNet::new(AndroidStorage::new(&dir).expect("state dir"))
+    }
+
     /// cross-site 追跡 redirect の応答列（`127.0.0.1` → `localhost` は IP と名前で cross-site）。
     fn tracking_redirect(port: u16) -> Vec<Handler> {
         vec![
@@ -1308,5 +1446,188 @@ mod tests {
         assert_eq!(disposition_str(Disposition::CacheHit), "cache-hit");
         assert_eq!(disposition_str(Disposition::NotModified), "not-modified");
         assert_eq!(disposition_str(Disposition::EgressBlocked), "egress-blocked");
+    }
+
+    // ---- 診断/操作ページの読み口（closure `android-diagnostics`）----
+    // `about:network`/`about:cookies` は Net 実装内の状態を読むだけなので、**読み口が
+    // 実 fetch で本当に埋まるか**を端から端まで通す（reader だけ足して writer が書いて
+    // いない、の skew は「ページが常に空」で黙って死ぬ）。
+
+    /// 平文の応答 1 本を返すサーバ（診断ページの材料を作るだけ）。
+    fn plain_ok(_p: u16) -> Vec<Handler> {
+        vec![Box::new(|_r: &str| {
+            String::from("HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+        })]
+    }
+
+    /// 実 fetch の記録が `request_log()` に載る（`about:network` の材料）。
+    #[test]
+    fn fetch_lands_in_request_log() {
+        let (port, _hits) = spawn_server(plain_ok);
+        let net = android_net("log_fill");
+        assert!(net.request_log().is_empty(), "初期は空");
+        let url = alloc::format!("http://127.0.0.1:{port}/p?utm_source=ad&keep=1");
+        net.fetch(&url).unwrap();
+        let log = net.request_log();
+        assert_eq!(log.len(), 1, "fetch 1 回で record 1 件");
+        assert_eq!(log[0].status, 200);
+        // 送出記述子が載る＝再送リンクが出せる（spec が None だとページはリンクを出さない）
+        let spec = log[0].spec.as_ref().expect("first-hop の spec");
+        assert!(spec.query.params().iter().any(|q| q.key == "utm_source"));
+    }
+
+    /// リングバッファは**先頭から**捨てる（新しい記録を残す）。
+    #[test]
+    fn cap_log_drops_oldest() {
+        let mut log: Vec<RequestRecord> = (0..5)
+            .map(|i| RequestRecord {
+                url: alloc::format!("http://e/{i}"),
+                final_url: String::new(),
+                disposition: Disposition::Network,
+                redirected: false,
+                status: 200,
+                body_len: 0,
+                spec: None,
+            })
+            .collect();
+        cap_log_vec(&mut log, 3);
+        assert_eq!(log.len(), 3);
+        assert_eq!(log[0].url, "http://e/2", "古いものから捨てる");
+        cap_log_vec(&mut log, 10);
+        assert_eq!(log.len(), 3, "上限未満は触らない");
+    }
+
+    /// 再送（`about:request/nocookie/*` 相当）が **実際に wire を変える**＋ログが増える。
+    /// 編集の適用は `pagemin::apply_resend`＝host と同一実装を通す。
+    #[test]
+    fn fetch_spec_resends_edited_and_appends_log() {
+        let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (port, _hits) = spawn_server({
+            let seen = seen.clone();
+            move |_p| {
+                // 3 接続ぶん（fetch×2＋再送×1）。1 本目だけ Set-Cookie を返す。
+                (0..3)
+                    .map(|i| {
+                        let seen = seen.clone();
+                        let h: Handler = Box::new(move |r: &str| {
+                            seen.lock().unwrap().push(String::from(r));
+                            if i == 0 {
+                                String::from("HTTP/1.1 200 OK\r\nSet-Cookie: sid=1; Max-Age=1000\r\nCache-Control: no-store\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                            } else {
+                                String::from("HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                            }
+                        });
+                        h
+                    })
+                    .collect()
+            }
+        });
+        let net = android_net("resend");
+        let url = alloc::format!("http://127.0.0.1:{port}/p?utm_source=ad&keep=1");
+        net.fetch(&url).unwrap(); // 1 回目で cookie を受ける
+        net.fetch(&url).unwrap(); // 2 回目は Cookie を送る（再送の元 spec になる）
+        let log = net.request_log();
+        assert_eq!(log.len(), 2);
+        let spec = log[1].spec.clone().expect("2 回目の spec");
+        assert!(
+            spec.headers.iter().any(|h| h.name.eq_ignore_ascii_case("cookie")),
+            "元 spec は Cookie を運ぶ"
+        );
+
+        // 「cookie 無しで再送」＝pagemin の編集を通す（host と同じ意味）
+        let edited = pagemin::apply_resend(&spec, pagemin::ResendKind::NoCookie).unwrap();
+        net.fetch_spec(&edited).unwrap();
+        assert_eq!(net.request_log().len(), 3, "再送の帰結もログに残る");
+        let reqs = seen.lock().unwrap();
+        assert_eq!(reqs.len(), 3);
+        assert!(reqs[1].to_ascii_lowercase().contains("cookie:"), "2 回目は Cookie 有り");
+        assert!(
+            !reqs[2].to_ascii_lowercase().contains("cookie:"),
+            "再送は Cookie を外している: {}",
+            reqs[2]
+        );
+    }
+
+    /// per-host cookie ポリシーが読め、**永続**する（force-stop 跨ぎ＝store 再オープン相当）。
+    #[test]
+    fn cookie_policy_is_readable_and_persisted() {
+        let net = android_net("cookie_policy");
+        assert!(net.cookie_policy_list().is_empty(), "初期は既定のみ");
+        net.set_cookie_policy("e.jp", CookiePolicy::Deny);
+        assert_eq!(
+            net.cookie_policy_list(),
+            vec![(String::from("e.jp"), CookiePolicy::Deny)]
+        );
+        // 同じ state ディレクトリを消さずに開き直す＝force-stop→再起動 相当
+        let again = reopen_android_net("cookie_policy");
+        assert_eq!(
+            again.cookie_policy_list(),
+            vec![(String::from("e.jp"), CookiePolicy::Deny)],
+            "policy が永続していない（再起動で設定が消える）"
+        );
+    }
+
+    /// 保管 cookie のサマリが読める（`about:cookies` の情報表示・**値は含めない**）。
+    #[test]
+    fn cookie_views_expose_metadata_without_values() {
+        let (port, _hits) = spawn_server(|_p| {
+            vec![Box::new(|_r: &str| {
+                String::from("HTTP/1.1 200 OK\r\nSet-Cookie: sid=secretvalue; Max-Age=1000; HttpOnly\r\nCache-Control: no-store\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            })]
+        });
+        let net = android_net("cookie_views");
+        net.fetch(&alloc::format!("http://127.0.0.1:{port}/")).unwrap();
+        let views = net.cookie_views();
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].name, "sid");
+        assert!(views[0].http_only);
+        // CookieView は値のフィールドを持たない（型で保証）＝ページに秘密が出ない
+    }
+
+    /// **`SessionNet` の転送そのもの**を締める（設計レビュー MA-2）。`Session` は
+    /// `Box<dyn SessionNet>` 越しにしか `AndroidNet` を触らないが、trait 既定は
+    /// 「空／`Err(Io)`」＝**silently ineffective に倒れる**。∴ inherent を呼ぶテストだけでは
+    /// `impl SessionNet for AndroidNet` の 1 行削除が全緑で通り、実機で機能が丸ごと死ぬ。
+    /// ここは **必ず `&dyn SessionNet` 越しに**呼ぶ（本番＝`jni.rs` の生成箇所と同じ seam）。
+    #[test]
+    fn session_net_forwarding_is_wired() {
+        let (port, _hits) = spawn_server(|_p| {
+            (0..2)
+                .map(|_| -> Handler {
+                    Box::new(|_r: &str| {
+                        String::from("HTTP/1.1 200 OK\r\nSet-Cookie: sid=1; Max-Age=1000\r\nCache-Control: no-store\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                    })
+                })
+                .collect()
+        });
+        let boxed: Box<dyn SessionNet> = Box::new(android_net("forward"));
+        let net: &dyn SessionNet = boxed.as_ref();
+
+        // arm→fetch（既存 egress 系の転送もここで一緒に締まる）
+        let url = alloc::format!("http://127.0.0.1:{port}/p?utm_source=ad");
+        net.arm_egress_gate(Some(&url));
+        net.as_net().fetch(&url).unwrap();
+        net.arm_egress_gate(None);
+
+        // request_log の転送（既定 Vec::new() なら空のまま＝ページが恒久的に空になる）
+        let log = net.request_log();
+        assert_eq!(log.len(), 1, "SessionNet::request_log が転送されていない");
+
+        // cookie 系の転送（既定は空／no-op）
+        assert_eq!(net.cookie_views().len(), 1, "cookie_views が転送されていない");
+        net.set_cookie_policy("e.jp", CookiePolicy::Deny);
+        assert_eq!(
+            net.cookie_policy_list(),
+            vec![(String::from("e.jp"), CookiePolicy::Deny)],
+            "set_cookie_policy / cookie_policy_list が転送されていない"
+        );
+
+        // fetch_spec の転送（既定は Err(Io)＝再送リンクが黙って無反応になる）
+        let spec = log[0].spec.clone().unwrap();
+        net.fetch_spec(&spec).expect("fetch_spec が転送されていない");
+        assert_eq!(net.request_log().len(), 2, "再送の帰結がログに載らない");
+
+        // set_force_revalidate は戻り値を持たないので、ここでは呼べることだけ確認する
+        net.set_force_revalidate(false);
     }
 }

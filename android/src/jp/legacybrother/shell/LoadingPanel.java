@@ -23,8 +23,12 @@ import java.util.List;
  * 取得させる（roadmap/22 §3・§6 no-JS では自動取得しない＝止まっているので「Pause して選ぶ」が自明）。
  *
  * <p><b>繰り延べ（follow-up policy-store-android）</b>: 「常に全取得」の再訪保持・blacklist・
- * wildcard 昇格は Android 永続層（未実装）が要るため本増分では出さない。Cookies/Network タブ
- * （§7.3）も別 closure。ここではタブ切替 UI を持たず単一ペイン（将来タブ化の余地を残す）。
+ * wildcard 昇格は Android 永続層（未実装）が要るため本増分では出さない。
+ *
+ * <p><b>診断/設定（closure `android-diagnostics`）</b>: roadmap/22 §2・§7.3 は Cookies/Network を
+ * **パネルのタブ**として計画していたが、**内部ページ**（{@code about:network} /
+ * {@code about:cookies}）として出す方式に変更した——タブにすると同じ表を Java でもう一度書くことに
+ * なり host と drift するため（`pagemin` を作った理由そのもの）。パネルは**入口だけ**を担う。
  *
  * <p><b>スレッド</b>: すべて UI（メイン）スレッドからのみ触る。永続/ネイティブ資源を持たないため
  * {@link VideoOverlayManager} のような release は不要（Activity 破棄で View 階層ごと GC）。
@@ -36,7 +40,15 @@ final class LoadingPanel {
         void onLoadImage(int node);
         /** 候補の一括取得（バッチ engine.loadImages）。 */
         void onLoadAllImages(int[] nodes);
+        /** 内部ページへの遷移（{@code about:network} / {@code about:cookies}）。 */
+        void onOpenPage(String url);
     }
+
+    /** 通信ログ（診断）ページの URL。native の {@code pagemin::NETWORK_PAGE_URL} と対の綴り。 */
+    private static final String URL_NETWORK = "about:network";
+
+    /** Cookie 設定ページの URL。native の {@code pagemin::COOKIES_PAGE_URL} と対の綴り。 */
+    private static final String URL_COOKIES = "about:cookies";
 
     private final FrameLayout container;
     private final Host host;
@@ -110,7 +122,27 @@ final class LoadingPanel {
         emptyLabel.setPadding(pad, pad, pad, pad);
         emptyLabel.setVisibility(View.GONE);
 
+        // 診断/設定ページへの入口（roadmap/22 §2 のパネルは「この site の制御＋診断」が役割）。
+        // ページ本体は native が pagemin で組む＝**Java 側に表を作らない**（host と同じページを
+        // 描く＝文言・選択肢・決定リンクの綴りが drift しない・implement/36 §1.6）。
+        LinearLayout tools = new LinearLayout(container.getContext());
+        tools.setOrientation(LinearLayout.HORIZONTAL);
+        tools.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Button networkButton = new Button(container.getContext());
+        networkButton.setText("通信ログ");
+        networkButton.setOnClickListener(v -> host.onOpenPage(URL_NETWORK));
+
+        Button cookiesButton = new Button(container.getContext());
+        cookiesButton.setText("Cookie 設定");
+        cookiesButton.setOnClickListener(v -> host.onOpenPage(URL_COOKIES));
+
+        tools.addView(networkButton);
+        tools.addView(cookiesButton);
+
         root.addView(header);
+        root.addView(tools);
         root.addView(emptyLabel);
         root.addView(scroll);
 

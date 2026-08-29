@@ -49,7 +49,14 @@ public final class BrowserApp extends Application {
     /** cancel の再取得が着地したら退避スクロールを復元する（1 回だけ）。 */
     private boolean restoreScroll;
 
-    /** gate されたナビの push 性（着地したら積むはずだった値）。決定後の着地で復元する。 */
+    /**
+     * gate で中断中のナビの push 性（着地したら積むはずだった値）。
+     * <p><b>読むのは決定リンクを踏むときだけ</b>——同意ページのリンクは「中断中のナビの再開」なので、
+     * その push 性を{@link #pendingPush}へ引き継がせる（{@code BrowserActivity.onLink}）。
+     * こうすると着地側は常に「このナビ自身の push 性」だけを見ればよく、
+     * 同意ページから決定リンク以外（≡ パネル・アドレスバー）で離脱したときに
+     * 中断中のナビの push 性が誤適用されない（implement/36 §1.7）。
+     */
     private boolean gatePush;
 
     void setPendingPush(boolean v) {

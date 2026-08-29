@@ -36,6 +36,10 @@ pub const CODE_EGRESS_BLOCKED: i32 = -10;
 /// Java が gate 前ページを push 無しで再取得する（implement/35 §1.4）。
 pub const CODE_EGRESS_CANCELLED: i32 = -12;
 
+/// `about:cookies` の操作対象として憶える top-level host の上限（古い順に捨てる）。
+/// 一覧の長さ＝タップ対象の数なので、大きすぎると押せない UI になる（RAM ではなく可読性の上限）。
+const MAX_VISITED_HOSTS: usize = 32;
+
 /// フォントバイト列を貸すだけの FontProvider（create で受けた TTF を ensure_font に渡す用）。
 struct FontBytes<'a>(&'a [u8]);
 impl FontProvider for FontBytes<'_> {
@@ -66,6 +70,11 @@ pub struct Session {
     pending_top: Option<String>,
     /// gate hop の宛先 host（`allow-always`/`strip-always` の per-site policy キー）。
     pending_host: Option<String>,
+    /// 訪問した top-level の host（`about:cookies` の操作対象・implement/36 §1.4）。
+    /// host shell は永続履歴から採るが Android には履歴の永続層が無いので **in-memory** で持つ。
+    /// プロセス再起動で消えるが、**設定済み policy host は `Jar` 側で永続**しているため
+    /// 「設定したのに一覧から消えて解除できない」は起きない。重複排除・上限 [`MAX_VISITED_HOSTS`]。
+    visited_hosts: Vec<String>,
 }
 
 impl Session {
@@ -84,6 +93,7 @@ impl Session {
             egress_shown: false,
             pending_top: None,
             pending_host: None,
+            visited_hosts: Vec::new(),
         })
     }
 
@@ -112,11 +122,97 @@ impl Session {
         }
         self.pending_top = None;
         self.pending_host = None;
+        // 診断/操作ページの決定リンク（implement/36 §1.3）。**pending クリアより後**に置く
+        // ——同意ページを離れる遷移なので、gate の残骸を持ち越すと次の決定が古い宛先へ飛ぶ。
+        // 一覧ページ（`about:cookies`/`about:network`）とは prefix が別綴り（pagemin が正）。
+        if let Some(rest) = url.strip_prefix(pagemin::COOKIE_PREFIX) {
+            return self.handle_cookie_decision(rest, css_width, scale);
+        }
+        if let Some(rest) = url.strip_prefix(pagemin::REQUEST_PREFIX) {
+            return self.handle_resend(rest, css_width, scale);
+        }
         self.navigate_inner(url, css_width, scale)
+    }
+
+    /// cookie ポリシー決定（`about:cookie/<policy>/<host>` リンク由来・roadmap/21 §4）。
+    /// 綴りの解釈は `pagemin` が唯一の正。不正形は設定せず一覧へ戻す（安全側）。
+    fn handle_cookie_decision(&mut self, rest: &str, css_width: u32, scale: f32) -> i32 {
+        if let Some((policy, host)) = pagemin::parse_cookie_decision(rest) {
+            self.net.set_cookie_policy(host, policy);
+        }
+        // 再表示は **内部再ナビ**（prefix 判定を再入させない・pending は既にクリア済み）。
+        self.navigate_inner(pagemin::COOKIES_PAGE_URL, css_width, scale)
+    }
+
+    /// 再送（`about:request/<action>/<idx>[/<paramidx>]` リンク由来・roadmap/23 §4.4）。
+    /// ログ済み spec を `pagemin::apply_resend` で編集して再送し、帰結は一覧の新しい行で見せる。
+    /// 不正形・範囲外・spec 無しは安全 no-op で一覧へ（host の `handle_resend` と同型）。
+    fn handle_resend(&mut self, rest: &str, css_width: u32, scale: f32) -> i32 {
+        if let Some((idx, kind)) = pagemin::parse_resend(rest) {
+            let log = self.net.request_log();
+            if let Some(spec) = log.get(idx).and_then(|rec| rec.spec.as_ref()) {
+                if let Some(edited) = pagemin::apply_resend(spec, kind) {
+                    // 帰結はログに残る（戻り値は破棄・再送結果の描画は範囲外）。
+                    let _ = self.net.fetch_spec(&edited);
+                }
+            }
+        }
+        self.navigate_inner(pagemin::NETWORK_PAGE_URL, css_width, scale)
+    }
+
+    /// 自前生成して描く内部ページ（**net を経由しない**＝自分自身をログ汚染しない・
+    /// implement/36 §1.2）。HTML は `pagemin`＝host shell と同一。
+    fn internal_page_html(&self, url: &str) -> Option<String> {
+        match url {
+            pagemin::NETWORK_PAGE_URL => Some(pagemin::network_page(&self.net.request_log())),
+            pagemin::COOKIES_PAGE_URL => Some(pagemin::cookies_page(
+                &self.cookie_policy_hosts(),
+                &self.net.cookie_views(),
+                &self.net.cookie_policy_list(),
+            )),
+            _ => None,
+        }
+    }
+
+    /// cookie マネージャの操作対象 host（＝enforce キー＝**request host**）。
+    /// 訪問 host ∪ 設定済み policy host を重複排除・安定順で返す（host shell と同一の純関数）。
+    fn cookie_policy_hosts(&self) -> Vec<String> {
+        let policy_hosts: Vec<String> = self
+            .net
+            .cookie_policy_list()
+            .into_iter()
+            .map(|(h, _)| h)
+            .collect();
+        pagemin::merge_policy_hosts(&self.visited_hosts, &policy_hosts)
+    }
+
+    /// 成功した top-level ナビの host を憶える（重複排除・上限で古い順に捨てる）。
+    fn remember_visited(&mut self, final_url: &str) {
+        let Some(host) = pagemin::policy_host(final_url) else {
+            return; // about: や file:// は操作対象外
+        };
+        if self.visited_hosts.iter().any(|h| h == &host) {
+            return;
+        }
+        self.visited_hosts.push(host);
+        if self.visited_hosts.len() > MAX_VISITED_HOSTS {
+            self.visited_hosts.remove(0);
+        }
     }
 
     /// load＋render の実体（**決定後の内部再ナビもここへ来る**＝pending をクリアしない）。
     fn navigate_inner(&mut self, url: &str, css_width: u32, scale: f32) -> i32 {
+        // 内部ページは net を経由せず組む（implement/36 §1.2）。**gate を arm しない**
+        // ——fetch しない URL に arm すると解除漏れの窓ができる。`about:network` が
+        // 自分自身をログに載せないのもここが根拠（観測が観測対象を変えない）。
+        if let Some(html) = self.internal_page_html(url) {
+            let doc = self.engine.parse_html(html.as_bytes(), url);
+            self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
+            self.doc = Some(doc);
+            self.refresh_manifest();
+            self.egress_shown = false;
+            return CODE_OK;
+        }
         // 対話 gate をこの URL にアンカーする（`engine.load` へ渡すのと byte 同一＝配線不変条件）。
         self.net.arm_egress_gate(Some(url));
         let result = self.engine.load(url, self.net.as_net());
@@ -125,6 +221,8 @@ impl Session {
         self.net.arm_egress_gate(None);
         match result {
             Ok(doc) => {
+                // 着地 host を憶える（`about:cookies` の操作対象＝roadmap/21 §4 の enforce キー）。
+                self.remember_visited(&doc.final_url);
                 self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
                 self.doc = Some(doc);
                 self.refresh_manifest();
@@ -1173,5 +1271,244 @@ mod tests {
         let mut s = Session::new(&font, net).unwrap();
         // navigate 前は Document 未保持。
         assert_eq!(s.load_images(&[0], 320, 1.0), CODE_INTERNAL);
+    }
+
+    // ---- 診断/操作ページ（closure `android-diagnostics`・implement/36）----
+
+    /// 診断ページ用の mock net。fetch 回数を数え、cookie policy の set を記録し、
+    /// **request_log は実 `AndroidNet` と同じく「fetch した分だけ」返す**
+    /// （常に固定ログを返す mock だと「ログを書いていない」欠陥を検知できない）。
+    struct DiagNet {
+        fetches: Rc<Cell<usize>>,
+        log: Rc<TestRefCell<Vec<fetchmin::RequestRecord>>>,
+        policies: Rc<TestRefCell<Vec<(String, fetchmin::CookiePolicy)>>>,
+        resends: Rc<TestRefCell<Vec<httpmin::spec::RequestSpec>>>,
+    }
+
+    fn diag_spec(url: &str) -> httpmin::spec::RequestSpec {
+        let u = urlmin::Url::parse(url).unwrap();
+        httpmin::spec::build_spec(&u, 80, 80, Some("sid=abc"), &[])
+    }
+
+    impl Net for DiagNet {
+        fn fetch(&self, url: &str) -> Result<Response, NetError> {
+            // **実装と同じ意味論**: httpmin は http(s) 以外を UnsupportedScheme にする。
+            // ここで about: を握って成功させる mock だと、傍受を消す退行が
+            // 「ページは出るがリンクが無い」でなく mock 内 panic で落ち、原因が読めない。
+            if !url.starts_with("http://") && !url.starts_with("https://") {
+                return Err(NetError::UnsupportedScheme);
+            }
+            self.fetches.set(self.fetches.get() + 1);
+            self.log.borrow_mut().push(fetchmin::RequestRecord {
+                url: String::from(url),
+                final_url: String::from(url),
+                disposition: fetchmin::Disposition::Network,
+                redirected: false,
+                status: 200,
+                body_len: 2,
+                spec: Some(diag_spec(url)),
+            });
+            Ok(Response {
+                body: b"<html><body><p>page</p></body></html>".to_vec(),
+                final_url: String::from(url),
+                content_type: Some(String::from("text/html")),
+            })
+        }
+    }
+
+    impl SessionNet for DiagNet {
+        fn as_net(&self) -> &dyn Net {
+            self
+        }
+        fn request_log(&self) -> Vec<fetchmin::RequestRecord> {
+            self.log.borrow().clone()
+        }
+        fn cookie_policy_list(&self) -> Vec<(String, fetchmin::CookiePolicy)> {
+            self.policies.borrow().clone()
+        }
+        fn set_cookie_policy(&self, host: &str, policy: fetchmin::CookiePolicy) {
+            self.policies.borrow_mut().push((String::from(host), policy));
+        }
+        fn fetch_spec(&self, spec: &httpmin::spec::RequestSpec) -> Result<Response, NetError> {
+            self.resends.borrow_mut().push(spec.clone());
+            // 実装と同じく再送の帰結もログへ載る
+            self.log.borrow_mut().push(fetchmin::RequestRecord {
+                url: String::from("resent"),
+                final_url: String::from("resent"),
+                disposition: fetchmin::Disposition::Network,
+                redirected: false,
+                status: 200,
+                body_len: 2,
+                spec: Some(spec.clone()),
+            });
+            Ok(Response {
+                body: b"ok".to_vec(),
+                final_url: String::from("resent"),
+                content_type: None,
+            })
+        }
+    }
+
+    struct DiagHandles {
+        fetches: Rc<Cell<usize>>,
+        policies: Rc<TestRefCell<Vec<(String, fetchmin::CookiePolicy)>>>,
+        resends: Rc<TestRefCell<Vec<httpmin::spec::RequestSpec>>>,
+    }
+
+    fn diag_session(font: &[u8]) -> (Session, DiagHandles) {
+        let fetches = Rc::new(Cell::new(0));
+        let log = Rc::new(TestRefCell::new(Vec::new()));
+        let policies = Rc::new(TestRefCell::new(Vec::new()));
+        let resends = Rc::new(TestRefCell::new(Vec::new()));
+        let net: Box<dyn SessionNet> = Box::new(DiagNet {
+            fetches: fetches.clone(),
+            log: log.clone(),
+            policies: policies.clone(),
+            resends: resends.clone(),
+        });
+        (
+            Session::new(font, net).unwrap(),
+            DiagHandles {
+                fetches,
+                policies,
+                resends,
+            },
+        )
+    }
+
+    fn hrefs(s: &Session) -> Vec<String> {
+        s.frame()
+            .expect("Frame")
+            .links
+            .iter()
+            .map(|l| l.href.clone())
+            .collect()
+    }
+
+    /// `about:network` は **net を経由せず**組む（自分自身をログ汚染しない・§1.2）。
+    #[test]
+    fn internal_page_does_not_touch_net() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let (mut s, h) = diag_session(&font);
+        assert_eq!(s.navigate("http://e.jp/p", 320, 1.0), CODE_OK);
+        assert_eq!(h.fetches.get(), 1);
+        assert_eq!(s.navigate(pagemin::NETWORK_PAGE_URL, 320, 1.0), CODE_OK);
+        assert_eq!(h.fetches.get(), 1, "内部ページは fetch しない（ログが増えない）");
+        assert_eq!(s.navigate(pagemin::COOKIES_PAGE_URL, 320, 1.0), CODE_OK);
+        assert_eq!(h.fetches.get(), 1);
+    }
+
+    /// `about:network` の再送リンクが **hit できる**（「描ける」でなく「押せる」）。
+    #[test]
+    fn network_page_resend_links_are_tappable() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let (mut s, _h) = diag_session(&font);
+        s.navigate("http://e.jp/p?utm_source=ad", 320, 1.0);
+        assert_eq!(s.navigate(pagemin::NETWORK_PAGE_URL, 320, 1.0), CODE_OK);
+        let hs = hrefs(&s);
+        assert!(
+            hs.iter().any(|h| h == "about:request/resend/0"),
+            "再送リンクが押せない: {hs:?}"
+        );
+        assert!(hs.iter().any(|h| h == "about:request/nocookie/0"));
+    }
+
+    /// `about:cookies` の per-host 操作リンクが **訪問 host に対して** hit できる。
+    #[test]
+    fn cookies_page_links_are_tappable_for_visited_host() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let (mut s, _h) = diag_session(&font);
+        s.navigate("http://e.jp/p", 320, 1.0);
+        assert_eq!(s.navigate(pagemin::COOKIES_PAGE_URL, 320, 1.0), CODE_OK);
+        let hs = hrefs(&s);
+        for token in ["allow", "deny", "session"] {
+            let want = alloc::format!("about:cookie/{token}/e.jp");
+            assert!(hs.contains(&want), "{want} が押せない: {hs:?}");
+        }
+    }
+
+    /// 決定リンクの傍受＝policy を **enforce キー（request host）** で設定し、一覧へ戻る。
+    #[test]
+    fn cookie_decision_sets_policy_and_returns_to_list() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let (mut s, h) = diag_session(&font);
+        s.navigate("http://e.jp/p", 320, 1.0);
+        assert_eq!(s.navigate("about:cookie/deny/e.jp", 320, 1.0), CODE_OK);
+        assert_eq!(
+            *h.policies.borrow(),
+            vec![(String::from("e.jp"), fetchmin::CookiePolicy::Deny)]
+        );
+        // 戻り先は一覧ページ（設定が反映されて見える）
+        assert!(hrefs(&s).iter().any(|x| x.starts_with("about:cookie/")));
+        assert_eq!(h.fetches.get(), 1, "決定と再表示で net を叩かない");
+        // 不正形は設定せず一覧へ（安全側）
+        assert_eq!(s.navigate("about:cookie/bogus/e.jp", 320, 1.0), CODE_OK);
+        assert_eq!(h.policies.borrow().len(), 1, "未知トークンでは設定しない");
+    }
+
+    /// 再送リンクの傍受＝ログ済み spec を編集して `fetch_spec` へ送り、一覧へ戻る。
+    #[test]
+    fn resend_link_edits_spec_and_returns_to_list() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let (mut s, h) = diag_session(&font);
+        s.navigate("http://e.jp/p?utm_source=ad", 320, 1.0);
+        assert_eq!(s.navigate("about:request/nocookie/0", 320, 1.0), CODE_OK);
+        let sent = h.resends.borrow();
+        assert_eq!(sent.len(), 1, "再送が発火していない");
+        assert!(
+            !sent[0]
+                .headers
+                .iter()
+                .any(|x| x.name.eq_ignore_ascii_case("cookie")),
+            "cookie 無し再送なのに Cookie が残っている"
+        );
+        drop(sent);
+        // 範囲外 idx・不正形は安全 no-op（再送しない）で一覧へ
+        assert_eq!(s.navigate("about:request/resend/99", 320, 1.0), CODE_OK);
+        assert_eq!(s.navigate("about:request/bogus/0", 320, 1.0), CODE_OK);
+        assert_eq!(h.resends.borrow().len(), 1, "範囲外・不正形で再送しない");
+    }
+
+    /// 同意ページ表示中に診断ページの決定リンクが来ても、**gate の残骸を持ち越さない**（§1.3）。
+    /// 持ち越すと次の `about:egress/allow` が古い宛先へ再ナビする。
+    #[test]
+    fn diagnostic_decision_clears_stale_gate_pending() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let (mut s, _h) = gate_session(&font);
+        assert_eq!(s.navigate("http://site.test/track", 320, 1.0), CODE_EGRESS_BLOCKED);
+        // 同意ページを離れる遷移（cookie 決定）
+        assert_eq!(s.navigate("about:cookie/deny/e.jp", 320, 1.0), CODE_OK);
+        // 以後の決定リンクは「揃わない」＝cancel 扱いで、古い top へ再ナビしない
+        assert_eq!(
+            s.navigate("about:egress/allow", 320, 1.0),
+            CODE_EGRESS_CANCELLED,
+            "stale な pending が残っている"
+        );
+    }
+
+    /// 訪問 host は重複排除され、about:／file:// は操作対象にしない。
+    #[test]
+    fn visited_hosts_dedup_and_skip_non_http() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let (mut s, _h) = diag_session(&font);
+        s.navigate("http://e.jp/a", 320, 1.0);
+        s.navigate("http://e.jp/b", 320, 1.0);
+        s.navigate("http://f.jp/", 320, 1.0);
+        s.navigate(pagemin::NETWORK_PAGE_URL, 320, 1.0); // about: は憶えない
+        assert_eq!(s.cookie_policy_hosts(), vec!["e.jp", "f.jp"]);
     }
 }

@@ -25,7 +25,12 @@
 
 - **topbar**: 現 `[アドレスバー][Go]`（`android/src/.../BrowserActivity.java:80` `buildUi`）を **`[app_icon][アドレスバー][menu_icon]`** に。**app_icon → この site の制御＋診断パネル**、**menu_icon → ブラウザ操作（ブックマーク/履歴/リロード/設定）**＝Android に現在無い導線を新設（現状はアドレスバー＋Go＋システム戻るのみ）。**Go ボタンは撤去し navigate はアドレスバーの IME action で発火**（既に配線済＝`:92` `IME_ACTION_GO`・`:97` `onEditorActionListener→go()`）——Go 消失で機能欠落は生じない（Nit 回収）。
 - **パネル形式＝overlay**（ユーザー確定）: 背後のページは描画継続。**既存の `contentFrame`（FrameLayout・`:113`）の子 View として SurfaceView の上に重ねる**——動画オーバーレイ（`VideoOverlayManager(contentFrame):124`）と同じ配置機構で、新しい仕組みは不要。ボトムシート風（下からせり上がり・ドラッグで高さ調整）を推す（360×720 狭画面と両立）。
-- **タブ**（overlay 内・横スワイプで切替。プルダウン＝更新 idiom は温存）: **Loading（リソース・フィルタ）**／**Cookies**（[`roadmap/21 §4`](21_site_policy.md)）／**Network**（診断＝後述 §7 forward）。
+- **タブ**（overlay 内・横スワイプで切替。プルダウン＝更新 idiom は温存）: **Loading（リソース・フィルタ）**／~~**Cookies**~~／~~**Network**~~。
+  ⚠️ **as-built（closure `android-diagnostics`・2026-08-29）**: Cookies／Network は**タブにしない**。
+  **内部ページ**（`about:cookies`／`about:network`）として出し、パネルは**そこへの入口ボタン 2 つ**だけを持つ。
+  理由＝タブにすると同じ表を Java でもう一度書くことになり host（shell-host）と drift する
+  （共有 crate `pagemin` を作った理由そのもの＝[`roadmap/24 §3`](24_internal_pages.md)）。
+  「app_icon → この site の制御＋診断」という入口設計は保たれる。詳細＝[`implement/36 §1.6`](../../implement/36_android_diagnostics_plan.md)。
 - **前向き設計（ユーザー指定）**: 将来 **パネルから DOM/リソース項目 → 生ページの表示要素へ飛ぶ**（inspect element 相当）。これは engine に **ノード→矩形（ページ座標）の read-only getter** が要る（座標→ノードの `hit_*` の逆）。取得後 shell が `scrollTo`（#anchor と同型・既存）＋ハイライト overlay。**engine getter 追加＝engine 無改変ではなくなる**ので後段（§7）。
 
 ## 3. リソース・フィルタのモデル — manifest 駆動 opt-in [2026-7-22-resource-filter]
@@ -80,7 +85,7 @@ per-site ポリシー ＝ **`{ 種別ごと既定 } + { blacklist: Vec<Pattern> 
 3. **forward（各々別 closure・依存明記）**:
    - **iframe placeholder+navigate**（`IframeArea`・engine に iframe 列挙/placeholder 追加＝engine 改変小・新タブは tabs 依存）。
    - **CSS 遅延ゲート**（`collect_sheets` の遅延化・engine 改変中）。
-   - **Network タブ＝`net-inspector`**（fetch ログを Net 実装に持たせ shell が getter で読む＝cookie/cache と同じ Net 実装内・[`roadmap/06`](06_http_state.md) 同型・egress と相乗り）。**リクエストの明示・編集・再送・エクスポートは [`roadmap/23`](23_request_spec.md)（RequestSpec）が SoT**——net-inspector はその UI/ログ面。
+   - **`net-inspector`**（fetch ログを Net 実装に持たせ shell が getter で読む＝cookie/cache と同じ Net 実装内・[`roadmap/06`](06_http_state.md) 同型・egress と相乗り）。**リクエストの明示・編集・再送・エクスポートは [`roadmap/23`](23_request_spec.md)（RequestSpec）が SoT**——net-inspector はその UI/ログ面。⚠️ **as-built**: 表示面は「Network タブ」でなく内部ページ `about:network`（§2 の as-built 注記）。host は closure `net-inspector`／`request-spec-forward`、Android は closure `android-diagnostics` で実装済。
    - **DOM→要素 getter**（`rect_of_node`・inspect element・§2）。
    - **JS ステッパー**（§6・JS 実行モデル依存・[`roadmap/19 §7`](19_threat_hardening.md)）。
    - **CSS プロパティ・ティア**（別軸・別 roadmap＝「CSS 拡張」）。**§5 の「未対応 CSS を N 件検出」表示は engine 側に未対応プロパティ数の getter が要る（現 CSS パーサは未対応数を追跡しない）＝この getter は CSS ティア roadmap 側で起票**（本 doc のパネルは表示接点のみ・Nit 回収）。

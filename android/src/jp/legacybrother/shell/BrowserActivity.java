@@ -369,15 +369,14 @@ public final class BrowserActivity extends Activity
             }
             return;
         }
-        boolean wasGate = app.isEgressShown();
         app.setEgressShown(false);
         if (!url.isEmpty()) {
-            // gate を経た着地は「gate されたナビの push 性」を使う（決定リンクのナビは常に
-            // pushHistory=true で来るため、そのまま積むと BACK 由来・⟳ 由来のナビで余計な
-            // 履歴が増える＝コードレビュー MI-2）。
-            boolean doPush = wasGate ? app.isGatePush() : push;
+            // **このナビ自身の push 性だけを見る**。決定リンクのナビは onLink が
+            // gatePush を引き継がせているので、ここで gate を特別扱いする必要は無い
+            // （特別扱いすると、同意ページから ≡ パネル・アドレスバーで離脱したときに
+            // 中断中のナビの push 性が誤適用され、履歴が 1 ページ消える＝implement/36 §1.7）。
             // push は setCurrentUrl より**前**（pushForNavigation は「現在 URL」を積むため）。
-            if (doPush) {
+            if (push) {
                 app.pushForNavigation();
             }
             app.setCurrentUrl(url);
@@ -397,6 +396,21 @@ public final class BrowserActivity extends Activity
         }
     }
 
+    /**
+     * ≡ パネルからの内部ページ遷移（{@code about:network} / {@code about:cookies}）。
+     * ページ本体は native が {@code pagemin} で組む（Java 側に表は無い＝host と同じページ）。
+     * <p>綴りが native の定数からずれても**エラーページで大きく失敗する**（黙って空にならない）。
+     * <p>ロード中（{@code navInFlight}）は {@code loadUrl} が false を返し、パネルも閉じない
+     * ＝「何も起きていない」ことが見えるので、そのまま何もしない。
+     */
+    @Override
+    public void onOpenPage(String url) {
+        if (destroyed) {
+            return;
+        }
+        loadUrl(url, true);
+    }
+
     @Override
     public void onLink(String href, int anchorY, int imageNode, int pageX, int pageY) {
         if (destroyed) {
@@ -405,7 +419,12 @@ public final class BrowserActivity extends Activity
         // 1 タップの解決順＝link → anchor → video → image（roadmap/13・20・動画 §9 と同居）。
         // 各 hit 領域は互いに素だが documented 順序を保つ。
         if (href != null) {
-            loadUrl(href, true); // link 優先（link 内動画/画像はここで遷移＝取得/トグルしない）
+            // 同意ページ上のリンク＝決定リンクは「gate で中断したナビの再開」なので、
+            // **中断中のナビの push 性を引き継ぐ**（常に true で積むと BACK 由来・⟳ 由来の
+            // ナビが gate された後の着地で余計な履歴が増える＝コードレビュー MI-2）。
+            // 再 gate されても BLOCKED 枝が同じ値を gatePush へ書き戻すので連鎖しても保たれる。
+            boolean push = app.isEgressShown() ? app.isGatePush() : true;
+            loadUrl(href, push); // link 優先（link 内動画/画像はここで遷移＝取得/トグルしない）
             return;
         }
         // 同一ページアンカー（#foo）＝絶対スクロール（navigate しない＝reload 退行防止・roadmap/13）。

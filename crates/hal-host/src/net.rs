@@ -21,6 +21,10 @@ use fetchmin::{
 use httpmin::spec::RequestSpec;
 
 /// fetch ログ保持上限（リングバッファ・超過は先頭 drain。メモリ上限の明示宣言＝DEVELOPMENT §4）。
+///
+/// ⚠️ **Android は意図的に別値**（`hal_android::MAX_REQUEST_LOG` = 64）。これは「壊れ方」ではなく
+/// **OS 依存の資源予算**（レガシー端末 RAM 512MB 級）なので共有 crate で両者を縛らない
+/// ——統一しようとしないこと（implement/36 §1.1）。
 pub const MAX_REQUEST_LOG: usize = 256;
 
 /// Net 実装。HTTP 状態層（Cookie jar・キャッシュ）を内包する（roadmap/06 §2）。
