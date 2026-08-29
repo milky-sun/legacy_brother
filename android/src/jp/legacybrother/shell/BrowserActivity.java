@@ -53,9 +53,6 @@ public final class BrowserActivity extends Activity
     /** egress 同意で「やめる」＝画面は同意ページのまま（gate 前ページを再取得する）。 */
     private static final int CODE_EGRESS_CANCELLED = -12;
 
-    /** cancel の再取得が着地したら退避スクロールを復元する（1 回だけ）。 */
-    private boolean restoreScrollPending;
-
     /**
      * この Activity インスタンスがまだロードしていない起動 URL（VIEW インテント由来）。
      * surfaceChanged が消費する（Surface が出来るまでロードできないため）。
@@ -190,6 +187,9 @@ public final class BrowserActivity extends Activity
             return;
         }
         loadingPanel.hide();
+        // `loadUrl` を通らない経路なので pendingPush を明示的に落とす（前のナビの取りこぼしが
+        // 残っていると reload の着地で余計な履歴が積まれる＝コードレビュー MI-4）。
+        app.setPendingPush(false);
         navInFlight = true;
         engine.reload(url, cssWidth, scale);
     }
@@ -237,7 +237,7 @@ public final class BrowserActivity extends Activity
                 back = INITIAL_URL;
             }
             if (loadUrl(back, false)) {
-                restoreScrollPending = true;
+                app.setRestoreScroll(true);
             }
             return;
         }
@@ -346,7 +346,13 @@ public final class BrowserActivity extends Activity
             if (!app.isEgressShown()) {
                 app.setSavedScrollY(lastScrollY);
             }
+            // gate されたナビの push 性を退避する（決定後の着地で復元）。捨てると、BACK 由来や
+            // ⟳ 由来（push しないナビ）が gate された後の着地で**余計な履歴が積まれる**。
+            app.setGatePush(push);
             app.setEgressShown(true);
+            // cancel の再取得**自身が gate した**場合、この枝で早期 return するため、
+            // 復元フラグを落としておかないと次に着地した別ページへ scrollTo が飛ぶ。
+            app.setRestoreScroll(false);
             setTitle(title.isEmpty() ? "legacy_brother" : title);
             return;
         }
@@ -359,21 +365,26 @@ public final class BrowserActivity extends Activity
                 back = INITIAL_URL; // 初回ナビが gate された場合の脱出先
             }
             if (loadUrl(back, false)) {
-                restoreScrollPending = true; // 受理されたときだけ復元する
+                app.setRestoreScroll(true); // 受理されたときだけ復元する
             }
             return;
         }
+        boolean wasGate = app.isEgressShown();
         app.setEgressShown(false);
         if (!url.isEmpty()) {
+            // gate を経た着地は「gate されたナビの push 性」を使う（決定リンクのナビは常に
+            // pushHistory=true で来るため、そのまま積むと BACK 由来・⟳ 由来のナビで余計な
+            // 履歴が増える＝コードレビュー MI-2）。
+            boolean doPush = wasGate ? app.isGatePush() : push;
             // push は setCurrentUrl より**前**（pushForNavigation は「現在 URL」を積むため）。
-            if (push) {
+            if (doPush) {
                 app.pushForNavigation();
             }
             app.setCurrentUrl(url);
             addressBar.setText(url);
         }
-        if (restoreScrollPending) {
-            restoreScrollPending = false;
+        if (app.isRestoreScroll()) {
+            app.setRestoreScroll(false);
             engine.scrollTo(app.savedScrollY()); // 再 render せず blit のみ
         }
         String shown = title.isEmpty() ? "legacy_brother" : title;

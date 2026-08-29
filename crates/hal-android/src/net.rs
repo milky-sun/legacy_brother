@@ -1183,6 +1183,125 @@ mod tests {
         assert!(egress.take_pending().is_none());
     }
 
+    // ---- `AndroidNet` の end-to-end（実 loopback TCP＋実 store）----
+    // `AndroidNet::fetch` は connector を内製するので mock を差し込めない。∴ host が
+    // `HostNet` を実 loopback で守っているのと同じ方式で、**arm→interactive の写像・
+    // once のリセット**という配線そのものを端から端まで通す（コードレビュー MA-1）。
+    // これが無いと「interactive を false に固定し直す」「once を消さない」等の退行が
+    // **テスト全緑のまま**通ってしまう（＝同意機能が丸ごと死ぬ）。
+
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    /// 1 接続 1 応答のハンドラ（リクエスト文字列→応答文字列）。
+    type Handler = Box<dyn Fn(&str) -> String + Send>;
+
+    /// 応答ハンドラ列を順に返すミニサーバ。戻り＝(port, 受けた接続数)。
+    fn spawn_server(make: impl FnOnce(u16) -> Vec<Handler>) -> (u16, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handlers = make(port);
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        std::thread::spawn(move || {
+            for handler in handlers {
+                let Ok((mut sock, _)) = listener.accept() else {
+                    return;
+                };
+                seen.fetch_add(1, Ordering::SeqCst);
+                let mut req = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match sock.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let req = String::from_utf8_lossy(&req).into_owned();
+                let _ = sock.write_all(handler(&req).as_bytes());
+            }
+        });
+        (port, count)
+    }
+
+    fn android_net(tag: &str) -> AndroidNet {
+        AndroidNet::new(test_store(tag))
+    }
+
+    /// cross-site 追跡 redirect の応答列（`127.0.0.1` → `localhost` は IP と名前で cross-site）。
+    fn tracking_redirect(port: u16) -> Vec<Handler> {
+        vec![
+            Box::new(move |_r: &str| {
+                alloc::format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://localhost:{port}/land?utm_source=ad\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+            }),
+            Box::new(|_r: &str| {
+                String::from("HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            }),
+        ]
+    }
+
+    /// **arm した URL の fetch だけ**が対話 gate になり、停止して spec を回収できる。
+    #[test]
+    fn armed_top_level_fetch_stops_at_cross_site_tracking() {
+        let (port, hits) = spawn_server(tracking_redirect);
+        let net = android_net("arm_stop");
+        let url = alloc::format!("http://127.0.0.1:{port}/track");
+        net.arm_egress_gate(Some(&url));
+        let err = net.fetch(&url).unwrap_err();
+        assert_eq!(err, NetError::EgressBlocked, "top-level は停止する");
+        // **実フローと同じ順序**: `Session::navigate_inner` は fetch 後に arm を解除してから
+        // spec を回収する。解除が pending も消す実装だと、ここで spec が消えて同意ページが
+        // 「確認対象がありません」になる（実機で検出した欠陥の回帰ネット）。
+        net.arm_egress_gate(None);
+        let spec = net.take_pending_request().expect("gate hop の spec を回収できる");
+        assert_eq!(spec.url.host, "localhost", "同意ページに出す宛先");
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "gate hop は wire へ出さない");
+    }
+
+    /// **arm していない URL**（サブリソース相当）は停止せず silent strip で追従する。
+    #[test]
+    fn unarmed_fetch_strips_instead_of_stopping() {
+        let (port, hits) = spawn_server(tracking_redirect);
+        let net = android_net("arm_strip");
+        let url = alloc::format!("http://127.0.0.1:{port}/track");
+        // 別 URL を arm＝この fetch は非対話（byte 一致しない）
+        net.arm_egress_gate(Some("http://other.invalid/"));
+        let res = net.fetch(&url).expect("停止せず追従する");
+        assert!(res.final_url.contains("/land"), "追従先: {}", res.final_url);
+        assert!(!res.final_url.contains("utm_source"), "tracking param を落とす");
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "2 hop とも wire へ出る");
+        assert!(net.take_pending_request().is_none(), "停止していないので pending 無し");
+    }
+
+    /// `once` は **1 fetch 限定**（fetch 末尾でリセット）。残ると次の gate を黙って通してしまう。
+    #[test]
+    fn once_decision_does_not_leak_to_next_fetch() {
+        let (port, _hits) = spawn_server(|p| {
+            let mut v: Vec<Handler> = vec![Box::new(|_r: &str| {
+                String::from("HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            })];
+            v.extend(tracking_redirect(p));
+            v
+        });
+        let net = android_net("once_leak");
+        // 「今回だけ許可」を立ててから **無関係な fetch** を 1 回行う（ここで once が失効する）
+        net.set_egress_once(OnceDecision::Allow);
+        let benign = alloc::format!("http://127.0.0.1:{port}/plain");
+        net.fetch(&benign).unwrap();
+        // 次に gate 対象を arm して fetch＝once は残っていないので**停止する**
+        let url = alloc::format!("http://127.0.0.1:{port}/track");
+        net.arm_egress_gate(Some(&url));
+        assert_eq!(
+            net.fetch(&url).unwrap_err(),
+            NetError::EgressBlocked,
+            "once が漏れていれば素通ししてしまう"
+        );
+    }
+
     #[test]
     fn disposition_str_covers_all_variants() {
         assert_eq!(disposition_str(Disposition::Network), "network");

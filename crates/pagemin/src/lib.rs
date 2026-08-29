@@ -6,8 +6,11 @@
 //! 両 shell が描く**。ページ生成を各 shell に置くと、文言・選択肢・**受け付ける決定の綴り**が
 //! drift し、片方だけ壊れても気付けない（`silently ineffective`）。∴ 生成とパースを 1 箇所に置く。
 //!
-//! `#![no_std]`＋alloc。依存＝`engine`（`escape_html`）と `httpmin`（`RequestSpec`）だけで、
-//! shell-host・hal-android はどちらも既に両者へ依存している＝**新規の依存辺はゼロ**。
+//! `#![no_std]`＋alloc。依存＝`engine`（**`escape_html` 1 関数のため**——複製すると内部ページの
+//! エスケープ規則が 2 つになるので依存を張る）と `httpmin`（`RequestSpec`/`Source`/`to_curl`）。
+//! hal-android は両者へ直接依存済み、shell-host は `engine` に直接依存し httpmin 型には
+//! hal-host の再エクスポート経由で届く（同一 crate インスタンス）＝**engine/httpmin への
+//! 新規の依存辺は増えない**（新規辺は 2 つの shell → pagemin のみ）。逆流も循環も無い。
 //!
 //! ## 決定リンクの契約
 //! 内部ページのリンクは `about:<page>/<decision>` 形で、**shell が prefix で傍受**する

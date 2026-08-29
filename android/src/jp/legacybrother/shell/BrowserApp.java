@@ -46,6 +46,12 @@ public final class BrowserApp extends Application {
     /** gate 直前のスクロール位置（「やめる」で復元する）。 */
     private int savedScrollY;
 
+    /** cancel の再取得が着地したら退避スクロールを復元する（1 回だけ）。 */
+    private boolean restoreScroll;
+
+    /** gate されたナビの push 性（着地したら積むはずだった値）。決定後の着地で復元する。 */
+    private boolean gatePush;
+
     void setPendingPush(boolean v) {
         pendingPush = v;
     }
@@ -71,6 +77,22 @@ public final class BrowserApp extends Application {
 
     void setSavedScrollY(int y) {
         savedScrollY = y;
+    }
+
+    boolean isRestoreScroll() {
+        return restoreScroll;
+    }
+
+    void setRestoreScroll(boolean v) {
+        restoreScroll = v;
+    }
+
+    boolean isGatePush() {
+        return gatePush;
+    }
+
+    void setGatePush(boolean v) {
+        gatePush = v;
     }
 
     @Override

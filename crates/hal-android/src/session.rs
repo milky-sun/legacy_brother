@@ -636,6 +636,27 @@ mod tests {
         // 再ナビは元 URL で arm し直す（armed は navigate ごとに張り替え）
         assert_eq!(h.armed_urls.borrow().len(), 2);
         assert_eq!(h.armed_urls.borrow()[1], "http://site.test/track");
+        // 着地したら同意ページ状態は解除される＝通常ページの回転で BLOCKED を返さない
+        // （解除が漏れると rerender が恒久的に BLOCKED になり、Java が同意ページ扱いに入る）
+        assert_eq!(s.rerender(320, 1.0), CODE_OK);
+    }
+
+    /// 同意ページから**実 URL のナビで離脱**したら pending は落ちる（外部起点のクリア）。
+    /// 落ちないと、後から踏んだ決定リンクが古い gate の URL へ飛ぶ。
+    #[test]
+    fn external_navigation_clears_pending() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let (mut s, _h) = gate_session(&font);
+        assert_eq!(s.navigate("http://site.test/track", 320, 1.0), CODE_EGRESS_BLOCKED);
+        // アドレスバー/別リンク相当の離脱（成功する実 URL）
+        assert_eq!(s.navigate("http://site.test/other", 320, 1.0), CODE_OK);
+        // 以後の決定リンクは「揃わない」＝CANCELLED（古い gate へ飛ばない）
+        assert_eq!(
+            s.navigate("about:egress/allow", 320, 1.0),
+            CODE_EGRESS_CANCELLED
+        );
     }
 
     /// 「この宛先を常に許可」＝gate hop の **宛先 host** をキーに policy を永続する。
