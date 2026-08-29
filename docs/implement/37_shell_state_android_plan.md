@@ -1,6 +1,6 @@
 # implement/37 — shell 永続状態の共有化と Android 配線（ブックマーク・履歴・リソースポリシー）
 
-> 状態: 実3 検証済（実機 KYV43・2026-08-29。独立設計レビュー REQUEST_CHANGES→Blocker 1・Major 5・Minor 11・Nit 5 を回収＝§7 の回収表。as-built は §8） · 最終更新: 2026-08-29 · SoT: [`roadmap/24 §3`](../design/roadmap/24_internal_pages.md)（内部ページ crate の「残＝shell 固有型に依存するページの置き場」）＋[`roadmap/22 §4・§7.2`](../design/roadmap/22_resource_filter.md)（リソースポリシーのデータモデルと Android 配線）＋[`roadmap/06 §8`](../design/roadmap/06_http_state.md)（永続の共有機構）。本 doc は実装 Plan＋as-built（§8）。
+> 状態: 実3 検証済（実機 KYV43・2026-08-29。独立設計レビュー REQUEST_CHANGES→Blocker 1・Major 5・Minor 11・Nit 5＝§7／独立コードレビュー REQUEST_CHANGES→Major 3・Minor 4・Nit 4＝§9 を全件回収。as-built は §8） · 最終更新: 2026-08-29 · SoT: [`roadmap/24 §3`](../design/roadmap/24_internal_pages.md)（内部ページ crate の「残＝shell 固有型に依存するページの置き場」）＋[`roadmap/22 §4・§7.2`](../design/roadmap/22_resource_filter.md)（リソースポリシーのデータモデルと Android 配線）＋[`roadmap/06 §8`](../design/roadmap/06_http_state.md)（永続の共有機構）。本 doc は実装 Plan＋as-built（§8）。
 > **これは何か**: closure **`shell-state-core`**（前段・host 完結）と **`android-shell-state`**（後段・Android 配線＋実機検証）の実装計画。host にしか無い **shell 永続状態**——ブックマーク・閲覧履歴・per-site リソースポリシー——を **no_std core crate へ昇格**し、Android の shell（`hal-android`）が同じモデル・同じページ・同じ enforce で動くようにする。
 > **禁じ手（先に宣言）**: `crates/shell-host/src/resource_policy.rs`（370 行）を **Java へ再実装しない**。ポリシーの評価・掃除・昇格提案は no_std 純粋計算であって OS 依存が無く、2 実装に割ると「片方だけ直る」バグ族（[`DEVELOPMENT §4.1-4`](../design/DEVELOPMENT.md)）に必ず落ちる。Java に置くのは**入口のボタン**だけ。
 > **進め方**: [`DEVELOPMENT §5.1`](../design/DEVELOPMENT.md) のデモ段階特例（独立レビュー APPROVE＋ログ機構）に従う。
@@ -356,3 +356,32 @@ commit＝`74a3aa5`（前段 `shell-state-core`）／`2b5f10a`（後段 `android-
   実機で体感の悪化は無かったが、**測ってはいない**。append 形式や `put_fast` への降格は測ってから。
 - ブックマークの並べ替え・フォルダ・履歴の検索/期間削除は範囲外のまま。
 - 「全取得」が blacklist を上書きする非対称（§3）は据え置き（P2 `policy-panel` で再判断）。
+
+## 9. 独立コードレビューの回収表（2026-08-29・REQUEST_CHANGES）
+
+実装後のレビュー。**実バグ 2 件**（どちらも「宣言した不変条件が未実装」）と**テストの穴 1 件**が出た。
+
+| 指摘 | 実態 | 回収 |
+|---|---|---|
+| **MA-1** ⟳（`navigate_reload`）が履歴に記録する | `navigate`（record=true）を呼んでいた。既存テストが緑だったのは**連続重複の畳み込みが偶然マスクしていた**だけで、直前が別 URL（BACK 直後）なら 1 行増える。host は記録しない＝両 shell 非対称 | `navigate_common(.., false)`。**畳み込みに頼らない並び**（A→B→BACK→⟳）で固定 |
+| **MA-2** gate 決定後の再ナビが `record` を捨てる | Java は `gatePush` で決定リンクへ push 性を引き継いでいるのに、Rust 側だけが情報を落として常に記録していた（BACK 由来の gate で履歴が伸びる） | `handle_egress_decision` に `record` を引き継ぐ。対照（新しい訪問由来なら記録する）も assert |
+| **MA-3** トグル ON の即時取得が blacklist を無視しても全緑 | `apply_image_policy` を `load_all_images` に置換して**両 shell とも 95/24 件全緑**（navigate 着地経路しか見ていなかった） | **wire（fetch した URL）**で blacklist 済みが来ないことを assert（両 shell） |
+| MI-1 「一覧が傍受に食われない」テストの判別力ゼロ | `internal_page_html` 直呼びで prefix 判定を通っていない | `navigate()` 経由＋**確認ページの表示**まで見る（prefix を `about:history` へ広げる退行が落ちる） |
+| MI-2 `toggleImageAlways` の handle 未確保枝が状態を返さない | ボタンが押す前のラベルのまま残る | `onImageAlwaysState(-1)` を post |
+| MI-3 「綴りがずれたら大きく失敗する」は不正確 | 決定リンクは prefix さえ合えば**無言 no-op**（押せるのに効かない） | Javadoc を実態へ訂正＋**Java の入口 URL と `pagemin` 定数の一致をテストで固定**（`include_str!`） |
+| MI-4 壊れた旧 JSON を空へ潰したうえで旧キーを消す | 手作業の復旧余地まで失う | **撤去するのは「読める」旧 blob だけ**（不変条件 4 として明文化） |
+| N-1 到達不能ガード | `about:history` は `about:history/` に一致しない | コメントへ（綴りの不変条件は `pagemin` のテストが固定） |
+| N-2 `HISTORY_CLEAR_CONFIRM_URL` が紛らわしい | 確認ページとも確認済み実行とも読める | `HISTORY_CLEAR_EXEC_URL` へ改名 |
+| N-3 余分な空行／N-4 空 host ガードの不揃い | — | 整形／`toggle_image_always`・`add_blacklist_url` にもガード＋テスト |
+
+**レビューが「問題なし」と裏取りした点**（偽陽性を避けるため記録）: 移設 12 関数の機械 diff で
+**宣言外の意味変更なし**／ページ移設の byte 同一の主張は妥当／fetchmin の既存 blob 形式は不変／
+`shellmin` は bare metal（`thumbv7em`）で通り依存の逆流・循環なし／新 3 キーに `remove` を呼ぶ経路は
+ゼロ（全消去も削除も空 blob の put）／`AndroidStorage` 2 本は最初の put より前に開いている／
+`rerender` は履歴もポリシーも触らない／二重タップの stale `remove/<idx>` は誤削除にならない／
+Java にポリシーの複製なし／履歴書き込みコストを「未実測」と正直に書いている。
+
+**⚠️ 実機再検証は未実施**: 回収 commit（`7df55fc`）の後、端末が USB から切断されたため
+MA-1／MA-2（記録点の変更）を実機で確かめていない。§8.3 の 8 項目は回収前の APK での結果で、
+そのうち **BACK・回転・永続・ポリシーの各項目は回収の影響を受けない**が、
+**「⟳ を挟んでも履歴が増えない」は実機未確認**（host テストとミューテーションでは担保済み）。

@@ -15,16 +15,17 @@
 
 ## 現在の入口
 
-- **セッション再開はまず handoff**: `docs/sessions/2026-08-29_handoff_android_diagnostics.md`（**現在の入口・夜間=無人/自律実行想定**）＝本セッションで **2 closure 完遂**（`internal-pages-shared`＋`android-diagnostics`・**521 緑**・セッション開始時 496・後者は**実機 11 項目検証済**）。
-  - **⚠️user 確定（2026-08-29）＝Android 4 機体は調達不可・手元最低は Android 6（API23）・実機は KYV43/Android 7.1.2/API25**。∴ 下限 API19 の担保はビルド＋bionic シンボル照合のみ、**実機検証は API25 が下限**（正典＝roadmap/02 冒頭・[[android-build-toolchain]]）。
-  - **`internal-pages-shared`（前段・host 完結）**: `about:network`／`about:cookies` の生成と**決定リンクの解釈・適用**を `pagemin` へ移設し、ページ 1 つ 1 モジュール（egress/network/cookies）へ整理（[[shared-crate-scope-lens]]）。挙動保存＝関数単位 diff で残差ゼロ＋唯一の非機械的変更は byte 同一テストで固定。
-  - **`android-diagnostics`**: Android で `about:network`（通信ログ＋再送）と `about:cookies`（per-host cookie 可否）が出る。`AndroidNet` に host と対称な読み口（log/cookie/`fetch_spec`）・`Session` に **net を経由しない内部ページ経路**と 2 傍受・Java は**入口ボタン 2 つだけ**（表は Java で書かない）。**roadmap/22 §2・§7.3 の「タブ」からの意図的逸脱**。
-  - **設計レビュー最重要 MA-1**＝同意ページからパネル経由で抜けると**履歴が 1 ページ消え BACK でアプリ終了**。回収＝`gatePush` を着地側でなく**発火側で消費**（`onLink` が決定リンクへ引き継ぐ）＝入口が増えても壊れず、再 gate 時の push 性喪失（先行 closure の潜在バグ）も解消。実機で**修正前の欠陥再現まで実測**（[[device-regression-discrimination]]）。**コードレビューはさらに 2 Major**＝①その修正にも穴（同意ページ中の**回転**は `rerender`→BLOCKED 再入で `gatePush` を潰す）→ナビ由来のときだけ書く ②**戻り値の無い転送は「呼べた」では締まらない**（egress 4 転送を全削除しても全緑だった）。
-  - **次のおすすめ順＝①Android shell 永続（⚠️`shell-host/src/resource_policy.rs` 370 行を Java へ再実装しない＝no_std core へ昇格＋狭い JNI 操作）②architecture 昇格（roadmap/24 は実3・06/21/22/23 も検証済部分あり）③host follow-up（後続 hop spec ログ化・same-site 再付与の enforce・内部ページの `#` アンカー・内部ページを履歴に積まない検討）④C ビューポート描画／POST・Referer**。
-  - ⚠️既知フレーク＝並列複数 crate 実行で稀に shell-host 既存永続テストが env ベース TestProfile 競合で失敗（`--test-threads=1` は常緑）。
+- **セッション再開はまず handoff**: `docs/sessions/2026-08-29_handoff_shell_state.md`（**現在の入口・夜間=無人/自律実行想定**）＝本セッションで **2 closure 完遂**（`shell-state-core`＋`android-shell-state`・**578 緑**・セッション開始時 521・実機 8 項目検証済）。
+  - **⚠️最優先の次の一手＝実機で回収分の再確認**（セッション終盤に端末が USB 切断され未実施）: ①A→B→BACK→**⟳** で履歴が 2 行のまま ②BACK 由来の gate 決定で履歴が増えない ③トグル ON で blacklist 済み URL がサーバに来ない。
+  - **`shell-state-core`（前段・host 完結）**: ブックマーク・履歴・per-site リソースポリシーを **新 no_std crate `shellmin`** へ昇格（`resource_policy.rs` 370 行を Java へ再実装しない根本対策）。直列化は **serde_json→行指向 `v1`**、escape は `storemin::escape_field` へ一本化。移行は host 限定（[[serialization-format-migration]]）。ページは `pagemin` へ移設し**旧実装との byte 同一を同居 commit で実測**（[[refactor-test-set-diff]]）。
+  - **`android-shell-state`**: Android で永続が効く（内部ページ `about:bookmarks`/`about:history`＋確認ページ、決定リンク、狭い JNI トグル 2 つ、Java は入口 4 ボタンのみ）。⚠️**確認ページを決定 prefix の下に置くと無限再帰**（[[decision-link-reentry-trap]]）。
+  - **レビューが効いた点**: 設計レビュー Blocker＝「Android にブックマーク追加の入口が無い」（機能が丸ごと不達）。コードレビュー Major 3＝**⟳ が履歴を記録**（畳み込みが偶然マスク）・**gate 決定が record を捨てる**（Java は正しく引き継いでいた）・**トグル経路の blacklist 尊重が無テスト**。回収 9 種＋当初 12 種のミューテーションで判別力を確認。
+  - **次のおすすめ順＝①実機で回収分の再確認 ②architecture 昇格（roadmap/24 は実3・crate 一覧に pagemin/storemin/shellmin）③host follow-up ④blacklist 作成 UI（P2 policy-panel の残）⑤C ビューポート描画／POST・Referer**。
+  - ⚠️既知フレーク＝並列複数 crate 実行で稀に shell-host 永続テストが env ベース TestProfile 競合で失敗（`--test-threads=1` は常緑）。
 
 ## 過去 handoff（新しい順・各 §1-6 自己完結・詳細は当該 doc）
 
+- `2026-08-29_handoff_android_diagnostics.md`＝closure `internal-pages-shared`＋`android-diagnostics` 完遂（521 緑・実機 11 項目）。Android で `about:network`／`about:cookies` が出る。設計レビュー MA-1＝同意ページからパネル経由で抜けると履歴が 1 ページ消える→`gatePush` を**発火側で消費**。コードレビュー＝その修正にも回転の穴／**戻り値の無い転送は「呼べた」では締まらない**。
 - `2026-08-29_handoff_egress_consent_android.md`＝closure `android-http-state`＋`egress-consent-android` 完遂（496 緑・どちらも実機検証済）。Android の egress を top-level 対話 gate へ（Java の新規 UI ゼロ＋共有 crate `pagemin`）。⚠️着手前の実測で **`about:` 内部ページのリンクが engine で消える欠陥**を発見（[[internal-pages-link-defect]]）——host の同意 5 択・再送・cookie 操作リンクは**元からクリック不能**だった。engine の `make_link` を `about:` 限定で素通しする修理。教訓＝「押せる」と「描ける」は別／修理はトラップを残さない側／状態は事実の在処に置く／mock は実装と同じ意味論まで模す／配線そのものを通すテストが無いと機能は丸ごと死んでも全緑。
 - `2026-08-29_handoff_android_http_state.md`＝closure `android-http-state`（roadmap/06 §8 の残）完遂・実機検証済（commit `b211ea0`/`c738fac`/`1ccba7f`/`960dda5`/`a2e9ba9`・implement/34・474 緑）。Android を fetchmin 経路へ載せ **Cookie/HTTP キャッシュ/egress enforce/永続層**を有効化。根本対策＝Java(SharedPreferences) 永続層案を捨て `hal::Storage` を libc で 1 つ実装（判定ロジックは既に no_std 純粋計算＝移植すべきは byte 読み書きだけ）＋新 core crate **`storemin`**（キー字種・temp+rename・durability・GC を集約）。リロード ⟳ と VIEW インテントも同 closure。教訓＝壊れ方が OS に依らないなら正しさは共有 crate へ／durability はデータ種別 × 3 段／検出と fail-fast は別判断／enforce には観測点を同時に作る。
 - `2026-07-23_handoff_request_spec_forward_enforce.md`＝closure `request-spec-forward-enforce`（host 完結）完遂（commit `1074793`/`7299a56`・implement/33・442 緑）。strip 再送の cross-site 再付与を開示から **enforce** へ格上げ（fetchmin `fetch_spec` に `egress` 引数→`interactive=false` で cross-site 追跡 hop の cookie/tracking を実 Strip）＋`Edit::DropParamAt`。教訓＝privacy の「開示」は既存 gate を導通するだけで enforce へ格上げできるが、enforce の scope が UI から見えないなら**宛先非依存で真になる disjunction で開示する**（same-site 再付与・AlwaysAllow 例外は残余）。
