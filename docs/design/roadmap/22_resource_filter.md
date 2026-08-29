@@ -60,8 +60,14 @@ per-site ポリシー ＝ **`{ 種別ごと既定 } + { blacklist: Vec<Pattern> 
 
 - **blacklist**（ユーザー確定＝「リソース URL 単位、貯まったら wildcard 昇格提案」）: `Pattern = ExactUrl | Wildcard`。**ExactUrl 起点**で個別ブロック。共通パターン（同一 host・パス接頭辞）が閾値を超えたら **UI が wildcard 昇格を提案**（例 `ads.example.com/*`・`*.doubleclick.net`）。wildcard は **egress/cookie の third-party host 軸（[`roadmap/21 §5`](21_site_policy.md)）と実体を共有**でき A3 全体で一貫。「今後選択不要」＝一度 blacklist 入りした候補は再訪時に候補リストから自動的に拒否側へ。
 
-- 永続: shell の `hal::Storage`（キー例 `resource_policy`）。cookie/egress ポリシー（[`roadmap/21 §3`](21_site_policy.md)・fetchmin `StateStore` `policy`）とは別 store（fetchmin 非依存で phasing 独立・後日統合余地）。
+- 永続: shell の `hal::Storage`。**as-built（closure `shell-state-core`・2026-08-29）**: キーは
+  `resource_policy_v1`、値は **serde_json をやめて行指向テキスト（`v1` ヘッダ＋1 行 1 事実）**
+  ——共有する側（Android）が no_std だから／壊れ方を repo で 1 つに保つため（詳細＝
+  [`implement/37 §1.2`](../../implement/37_shell_state_android_plan.md)）。旧キー `resource_policy`（JSON）
+  からの移行は host shell の `legacy_state`（読み戻し確認後に旧キー撤去）。cookie/egress ポリシー（[`roadmap/21 §3`](21_site_policy.md)・fetchmin `StateStore` `policy`）とは別 store（fetchmin 非依存で phasing 独立・後日統合余地）。
 - **既存 `autofetch_sites` からの移行（Minor 回収）**: `autofetch-policy`（実装済）は per-site「常に全取得」を **`hal::Storage` キー `autofetch_sites`（host 集合）**に既に永続している（`shell-host/src/main.rs:223-232`）。P1 `resource-policy` はこれを silent に無視して喪失させず、**`resource_policy` が `autofetch_sites` を包含読みする（初回に one-shot 読み込み→種別=画像の per-site「常に取得」上書きへ写像し `resource_policy` へ書き戻す）**。移行後 `autofetch_sites` は撤去可。この方針を P1 の実装契約とする。
+  **as-built**: 現在は `autofetch_sites`（JSON）→`resource_policy`（JSON）→`resource_policy_v1`（行指向）の
+  鎖を `legacy_state` が 1 回で畳む（包含読み・blacklist 保持）。
 
 ## 5. 種別ごとの設計と依存（honest scope） [2026-7-22-resource-filter]
 
@@ -82,6 +88,13 @@ per-site ポリシー ＝ **`{ 種別ごと既定 } + { blacklist: Vec<Pattern> 
 
 1. **`resource-policy`（初手・小〜中）**: §4 のデータモデル（種別既定＋URL blacklist＋wildcard 昇格提案の純ロジック）＋画像候補 manifest の engine 列挙 getter＋**host 配線・ユニットテスト**。engine ほぼ無改変（画像 manifest は既存 nodes 列挙）。`autofetch-policy`（実装済）を「常に全部」から「候補から選ぶ＋blacklist」へ発展。host で決定的検証可。
 2. **`policy-panel`（Android・中）**: §2 の overlay パネル＋topbar `app|URL|menu`＋Loading（画像）タブ。P1 のポリシーを Java UI に露出。JNI に画像 manifest getter＋許可/blacklist 呼び手（engine 無改変・getter パターン）。
+   ⚠️ **as-built（closure `loading-panel`／`android-shell-state`）**: パネルと画像候補一覧は実装済。
+   **per-site「常に画像取得」は決定リンクでなく狭い JNI 操作 2 つ**（`imageAlwaysState`/`toggleImageAlways`）で
+   露出した——画像を見るための設定なのに、決定リンクだと押した瞬間ページから離れてしまうため
+   （[`implement/37 §2.5`](../../implement/37_shell_state_android_plan.md)）。判定・掃除・blacklist 尊重は
+   すべて no_std core（`shellmin`）で、Java は真偽 1 個を受け取るだけ。
+   **残＝blacklist の作成 UI**（`add_blacklist_url`/`promotion_suggestions` の production 呼び手はまだ無い）と、
+   「ユーザー明示の全取得が blacklist を上書きする」非対称の再判断（両 shell 対称・implement/37 §3）。
 3. **forward（各々別 closure・依存明記）**:
    - **iframe placeholder+navigate**（`IframeArea`・engine に iframe 列挙/placeholder 追加＝engine 改変小・新タブは tabs 依存）。
    - **CSS 遅延ゲート**（`collect_sheets` の遅延化・engine 改変中）。

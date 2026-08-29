@@ -167,6 +167,23 @@ doc 単位でなく**節（見出し）単位で設計の鮮度を可視化**し
 3. **全ページ RGBA のメモリ爆発**: バッファは 幅×高さ×4 byte。高さ上限ガードを必ず入れる（上限なしだと巨大ページで OOM）。
 4. **非 atomic な永続化書き込み**: 設定・履歴・Cookie・キャッシュ等のファイル永続化を `std::fs::write` 等で本体へ直接 truncate→write すると、プロセス中断（kill/panic/worker detach）で**部分書き**になりデータ損失。**temp 書き＋同一 dir rename**（POSIX rename は atomic）で本体を「旧完全 or 新完全」に保つ。レビュー観点＝**crash consistency（プロセス死・ページキャッシュ生存＝rename atomicity で十分）と power-loss durability（電源断＝temp の `sync_all`＋親 dir fsync が要）を分離**して過不足を判定する／temp+rename は crash 時に orphan temp を残す→GC 要否と、read・列挙経路が temp を拾わないか（許可キー集合外・`read_dir` 不在）を確認する／`std::fs::rename` は Windows でも `MOVEFILE_REPLACE_EXISTING` で既存を置換する（生 `rename(2)`/`MoveFile` と混同しない）。／**プラットフォームが 2 つ以上になったら「正しさのロジック」を共有 crate へ切り出す**（壊れ方は OS に依らない＝キー字種・temp 名書式・GC 述語・採番が実装間で食い違えば必ず退行する。OS 側に残すのは byte とファイル名を触る最小 trait だけ。実例＝`storemin`＋`RawFs`／hal-host=`std::fs`・hal-android=libc）／**「書ける」の検証を初期化に入れる**（`mkdir` 成功 or EEXIST は「書ける」を意味しない——ストレージ枯渇・権限・SELinux で以後の put/get が黙って失敗し、永続に依存する機能〔cookie/cache/policy〕が **silently ineffective** になる。put→get→remove の 1 往復プローブで実検出し fail-fast する）／**durability を「データ種別 × 3 段」で宣言する**（①crash consistency＝rename atomicity で保証 ②電源断 durability＝**失うと困るデータ**〔cookie/policy〕は temp を fsync する。遅延割り当て〔ext4/f2fs〕下に fsync せず rename すると本体が 0 長になり得る＝jar 全損 ③rename 自体の durability〔親 dir fsync〕は「失われても旧完全」ゆえ非目標。**加えて「再生成可能なデータ」〔HTTP キャッシュ等〕には fsync を課さない**——put 頻度が高い経路〔1 ナビゲーションでサブリソースぶん〕に fsync を入れると**単一 UI/engine スレッドを直列に塞ぐ**。既定は安全側〔durable〕にし、呼び手が「これは再生成できる」と宣言したときだけ省く。**この切り分けを doc に書くこと自体がレビュー成果物**）／**検出と fail-fast は別の判断**（初期化時の異常検出は正しいが、一律 fail-fast は「一過性の資源枯渇でアプリが起動不能」を招く。errno/種別で分け、**一過性は degrade して継続・恒久的な設定不備は fail-fast** にする）。出自＝roadmap/16 HostStorage atomic 化のレビュー（2026-07-21）＋closure `android-http-state` の設計レビュー（2026-08-29・[`implement/34 §1.2/§1.3/§1.7`](../implement/34_android_http_state_plan.md)）。
 
+5. **永続形式の移行は「未移行＝キー不在」で判定する**: 直列化形式を変える（JSON→行指向 等）とき、
+   旧キーを読むかどうかを「新キーの**中身が空か**」で判定すると、**ユーザーが全消去した直後に旧データが
+   復活する**（削除の取り消し＝不可逆の逆方向の事故）。判定は `Storage::get(新キー)` が `None` か
+   （＝キーの存在）で行い、**「全消去」は `remove` でなく空 blob の put** にする（キーの存在＝移行済みの証拠）。
+   併せて ①旧キーの撤去は**読み戻し確認の後**（`put` は成否を返さない）②**新キーが在るなら毎起動で旧キーを
+   remove**（put 成功〜remove 前のプロセス死で旧キーが永久に居座り、以後 remove が再試行されない）。
+   出自＝closure `shell-state-core` の設計レビュー（2026-08-29・[`implement/37 §1.3`](../implement/37_shell_state_android_plan.md)）。
+6. **確認ページを「決定リンクの prefix」の下に置かない**: 2 段確認（`clear` → 確認 → `clear/confirm`）を
+   すべて決定リンクで作ると、傍受ハンドラが確認ページを描くために**自分自身へ再ナビして無限再帰**する
+   （stack overflow）。**1 段目はただのページ遷移・2 段目だけが決定**と役割を割ると罠が構造的に消える
+   （as-built＝ページ `about:history-clear` ／ 決定 `about:history/clear`）。一般化: **傍受 prefix の下に
+   「傍受ハンドラ自身が着地させたい URL」を置かない**。出自＝closure `android-shell-state`（2026-08-29）。
+7. **「戻る」は新しい訪問ではない**: BACK・復帰（同意の cancel 後の再取得）を通常のナビと同じ経路に
+   通すと、**閲覧履歴が押すたびに増える**（上限を食い潰す）。記録するか否かは着地側で推測せず、
+   **push 性を知っている発火側（UI 層）で確定して渡す**（`navigate` と `navigate_restore` を分ける）。
+   同型の教訓＝gate の push 性を発火側で消費する（[`implement/36 §1.7`](../implement/36_android_diagnostics_plan.md)）。
+
 ## 5. 進め方（設計↔実装の循環・多観点レビュー）
 
 ### 5.1 循環の全体像
@@ -199,6 +216,10 @@ doc 単位でなく**節（見出し）単位で設計の鮮度を可視化**し
 - **`git add -A` / ディレクトリ一括 add は使わない**: 変更したファイルを明示 add し、commit 前に `git status --short` と `git diff --cached --name-status` で staged 内容（A/D 含む）が意図どおりか確認する。
 - **5 分超かかりうる処理は heartbeat を併走**（10s 間隔の観測を表示し、「hang」と「正常に時間がかかっている」を判別可能にする）。
 - **移設 refactoring は挙動保存を機械的に立証**: 逐語コピーを基本に、意図的変更を数点に絞って宣言し、関数単位 diff で「意図的変更を逆正規化した残差ゼロ」を示す。既存 test が 0 件なら核ロジックの単体テストを移設前に追加する。
+- **移設は「旧実装と新実装が同居する 1 commit」で byte 同一を実測してから旧実装を消す**（doc 上の主張でなく実行結果にする）。
+- **一括削除は隣接テストを巻き込む**: 移設したテストを範囲指定でまとめて消すと、間に挟まった**無関係な回帰テスト**まで消える
+  （実際に「内部ページのリンクが押せる」回帰ネットを巻き込みかけた）。削除の前後で **テスト関数名の集合を diff** し、
+  消えた各テストに移設先の対応物があることを 1 つずつ確認する（`grep -o '    fn [a-z_]*()' | diff`）。
 - **hands-off（長時間の自律作業）**: 診断→設計→レビュー→実装→commit→検証まで自律、根本対策優先、完全 Block のみ相談。
 
 ---

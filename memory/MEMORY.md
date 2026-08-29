@@ -9,6 +9,9 @@
 - [共有 crate に何を寄せるか](shared-crate-scope-lens.md) — 綴りだけでなく**解釈と適用**まで一緒に寄せる（片方だけ変える改修を目に入れる）／**資源予算（ログ上限等）は寄せない**＝OS 依存の量。別値なら両側 const に逆参照コメント（出自=internal-pages-shared/android-diagnostics 2026-08-29）
 - [実機回帰の判別力](device-regression-discrimination.md) — 試験できる状況はサーバ側で作る／判定は**受信側のログ**で取る／**修正だけ revert した APK で落ちる**ことまで確認して初めて判別力がある（出自=android-diagnostics 2026-08-29）
 - [永続化 atomic 化のレビュー観点](atomic-persistence-review-lens.md) — crash consistency と durability の分離／**再生成可能データに fsync を課さない**／**検出と fail-fast は別判断**／**壊れ方が OS に依らないなら共有 crate へ**／temp orphan の GC（正典=DEVELOPMENT §4.1・出自=roadmap/16 レビュー 2026-07-21＋closure android-http-state 2026-08-29）
+- [永続形式の移行](serialization-format-migration.md) — 「未移行＝キー不在」で判定／全消去は remove でなく空 blob（正典=DEVELOPMENT §4.1-5）
+- [決定リンクの再入トラップ](decision-link-reentry-trap.md) — 傍受 prefix の下に着地先を置かない（無限再帰）／戻るは新しい訪問ではない（正典=§4.1-6/7）
+- [移設のテスト集合 diff](refactor-test-set-diff.md) — 一括削除は隣接する回帰テストを巻き込む（正典=§5.5）
 
 ## 現在の入口
 

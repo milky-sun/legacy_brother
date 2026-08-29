@@ -86,9 +86,15 @@ Android（hal-android・Rust）の**両 shell が同じページを描く**た�
   変わって silently ineffective になる）。移設は関数単位 diff で残差ゼロを立証、唯一の非機械的変更
   （cookie 決定リンクを `CookiePolicy::token()` から組む）は byte 同一をテストで固定。
   Android 側の配線は closure `android-diagnostics`（[`implement/36`](../../implement/36_android_diagnostics_plan.md)）。
-- 残: shell 固有型（`Bookmark`・`HistoryRecord`）に依存する `bookmarks_page`/`history_page` は、
-  型の置き場を決めてから（Android には現状データが無い）。
-- 依存方向は `pagemin → engine / httpmin / fetchmin / urlmin`。shell-host・hal-android はどちらも
+- 第 3 弾（closure `shell-state-core`／`android-shell-state`・2026-08-29 実施）: `bookmarks_page`／
+  `history_page`（＋確認ページ `history_clear_confirm_page`）と決定リンク（`about:bookmark/add`・
+  `about:bookmark/remove/<idx>`・`about:history/clear`）。**「型の置き場」は新 no_std crate `shellmin`**
+  （`Bookmark`/`HistoryRecord`/`ResourcePolicy`＝shell が持つ永続状態のモデル）で、`pagemin → shellmin` の
+  辺を 1 本足した。⚠️ **確認ページは決定 prefix の下に置かない**（`about:history-clear` はページ・
+  `about:history/clear` が決定）——確認ページを決定にすると傍受ハンドラが自分自身へ再ナビして
+  無限再帰する（[`implement/37 §8.1`](../../implement/37_shell_state_android_plan.md)）。
+  操作キー抽出（旧 `pagemin::policy_host`）は `shellmin::site_key` へ一本化した。
+- 依存方向は `pagemin → engine / httpmin / fetchmin / urlmin / shellmin`。shell-host・hal-android はどちらも
   この 4 つへ既に（直接または再エクスポート経由で）依存しているので **新規の依存辺は増えない**
   （新規辺は `shell-host → pagemin`・`hal-android → pagemin` の 2 本のみ）。逆流も循環も無い。
 

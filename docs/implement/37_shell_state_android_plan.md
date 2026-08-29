@@ -1,6 +1,6 @@
 # implement/37 — shell 永続状態の共有化と Android 配線（ブックマーク・履歴・リソースポリシー）
 
-> 状態: 実1 Plan済（独立設計レビュー REQUEST_CHANGES→Blocker 1・Major 5・Minor 11・Nit 5 を回収・§7 に回収表） · 最終更新: 2026-08-29 · SoT: [`roadmap/24 §3`](../design/roadmap/24_internal_pages.md)（内部ページ crate の「残＝shell 固有型に依存するページの置き場」）＋[`roadmap/22 §4・§7.2`](../design/roadmap/22_resource_filter.md)（リソースポリシーのデータモデルと Android 配線）＋[`roadmap/06 §8`](../design/roadmap/06_http_state.md)（永続の共有機構）。本 doc は実装 Plan（完了後に as-built を追記する）。
+> 状態: 実3 検証済（実機 KYV43・2026-08-29。独立設計レビュー REQUEST_CHANGES→Blocker 1・Major 5・Minor 11・Nit 5 を回収＝§7 の回収表。as-built は §8） · 最終更新: 2026-08-29 · SoT: [`roadmap/24 §3`](../design/roadmap/24_internal_pages.md)（内部ページ crate の「残＝shell 固有型に依存するページの置き場」）＋[`roadmap/22 §4・§7.2`](../design/roadmap/22_resource_filter.md)（リソースポリシーのデータモデルと Android 配線）＋[`roadmap/06 §8`](../design/roadmap/06_http_state.md)（永続の共有機構）。本 doc は実装 Plan＋as-built（§8）。
 > **これは何か**: closure **`shell-state-core`**（前段・host 完結）と **`android-shell-state`**（後段・Android 配線＋実機検証）の実装計画。host にしか無い **shell 永続状態**——ブックマーク・閲覧履歴・per-site リソースポリシー——を **no_std core crate へ昇格**し、Android の shell（`hal-android`）が同じモデル・同じページ・同じ enforce で動くようにする。
 > **禁じ手（先に宣言）**: `crates/shell-host/src/resource_policy.rs`（370 行）を **Java へ再実装しない**。ポリシーの評価・掃除・昇格提案は no_std 純粋計算であって OS 依存が無く、2 実装に割ると「片方だけ直る」バグ族（[`DEVELOPMENT §4.1-4`](../design/DEVELOPMENT.md)）に必ず落ちる。Java に置くのは**入口のボタン**だけ。
 > **進め方**: [`DEVELOPMENT §5.1`](../design/DEVELOPMENT.md) のデモ段階特例（独立レビュー APPROVE＋ログ機構）に従う。
@@ -309,3 +309,50 @@ host の対応操作は既存 **Cmd+Shift+I**（`ToggleAutofetchSite`。Cmd+I �
 | N-3 `fmt_ts` は UTC 固定 | §3 に明記 |
 | N-4 2 つ目の `AndroidStorage` の構築順 | §2.1＝「最初の put より前に両方開く」を不変条件として明記 |
 | N-5 「TSV v1 に統一」は半分 | §1.2＝ヘッダ有無の実態を書き分け |
+
+## 8. as-built（実装・検証の記録 2026-08-29）
+
+commit＝`74a3aa5`（前段 `shell-state-core`）／`2b5f10a`（後段 `android-shell-state`）。
+`cargo test --workspace`（`--test-threads=1`）**572 緑**（着手前 521）。本 closure 由来の clippy ゼロ。
+
+### 8.1 計画から変えたこと（実装中に判明）
+
+| 変更 | 理由 |
+|---|---|
+| **確認ページを決定 prefix の外へ**（`about:history/clear` → ページは `about:history-clear`・決定は `about:history/clear`） | 計画どおり「1 段目も決定リンク」にすると、傍受ハンドラが確認ページを描くため**自分自身へ再ナビして無限再帰**する（実装中に stack overflow で検出）。**1 段目はただのページ遷移・2 段目だけが決定**と役割を割ると罠が構造的に消える |
+| **BACK/復帰も記録しない**（`navigate_restore`＋JNI `navigateRestore` を新設） | 計画は「reload と内部再ナビを除外」だったが、実機で **BACK のたびに履歴が 1 行増える**（host の `back()` は記録しない＝非対称）。push 性は Java が持っているので**発火側で確定して渡す**形にした |
+| **永続キーの綴りを `shellmin` へ**（`BOOKMARKS_KEY` 等） | キーは書式の一部。shell ごとに持つと「同じモデルなのに読めない store」ができる |
+| **`escape`/`unescape` を `storemin` へ昇格**（`escape_field`/`unescape_field`） | 設計レビュー MA-1 の回収（percent 方式・`\r` 込み）。fetchmin と shellmin が同一実装を共有する |
+| **トグルは独立した行**（`LoadingPanel`） | 横 1 行に 4 ボタンを並べると狭画面（360dp）で最後が画面外へ出て「押せないボタン」になる（実機で検出） |
+
+### 8.2 ミューテーション自己点検（12 種すべて検出）
+
+記録点（外部起点だけ true）／Android の autofetch 適用／blacklist 尊重（適用を `load_all_images` に置換）／
+トグルの永続／ブックマーク決定リンクの傍受／履歴決定リンクの傍受／操作 host の源（永続履歴）／
+連続重複の畳み込み／移行ガード（削除の復活）／全消去が空 blob（`remove` にしない）／host の決定リンク配線／
+永続キーの綴り一致——**いずれも壊すと対応するテストだけが落ちる**ことを実行で確認した。
+
+### 8.3 実機検証（KYV43 / Android 7.1.2 / API25・すべて ✅）
+
+判定は**サーバ側の受信ログ**と**画面**の両方で取った（画面だけでは wire が変わったか分からない）。
+
+1. パネルの「このページを追加」→ 一覧に出る（`about:bookmarks`）。**サーバのリクエスト数は増えない**（7→7）。
+2. **force-stop → 再起動**でブックマークが残る。
+3. 履歴が残り、**新しい順**・UTC 表示。**連続同一 URL は 1 行**（force-stop を挟んだ同じ URL の再訪が畳まれた）。
+4. 「常に画像取得」ON → force-stop → 再訪で**サーバが画像 2 枚を受信**（＝ポリシーが永続し自動取得が効く）。
+5. 履歴の全消去は**2 段**（確認ページ「3 件…元に戻せません」→「消す」）。**再起動しても空のまま**
+   （＝空 blob を put しているので旧形式から復活しない）。
+6. `about:cookies` の操作 host が**再起動後の素の起動でも `127.0.0.1` を出す**（＝母集合が永続履歴由来）。
+7. 回転（landscape→portrait）を挟んでも BACK が前ページへ戻る（アプリ終了・ページ飛ばしなし）。
+8. **判別力の実測**: `navigate_restore` の Java 分岐だけを revert した APK で同じ手順を踏むと、
+   履歴が **3 行**（Page One / Second Page / Page One）に戻る＝修正が no-op でないことを実機で示した。
+
+### 8.4 残（follow-up）
+
+- **`adb shell run-as` での state ファイル目視は未実施**（`AndroidManifest` に `debuggable` が無く、
+  検証のためにマニフェストを変えるのは本末転倒と判断）。永続の確認は UI（再起動後の一覧）と
+  サーバ受信ログで取った。
+- **履歴の書き込みコストは未実測**（1 ナビゲーションごとに最大 500 行を fsync 込みで書き直す）。
+  実機で体感の悪化は無かったが、**測ってはいない**。append 形式や `put_fast` への降格は測ってから。
+- ブックマークの並べ替え・フォルダ・履歴の検索/期間削除は範囲外のまま。
+- 「全取得」が blacklist を上書きする非対称（§3）は据え置き（P2 `policy-panel` で再判断）。
