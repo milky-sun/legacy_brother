@@ -29,6 +29,8 @@ fetchmin = { path = "../fetchmin" }
 storemin = { path = "../storemin" }
 # 内部ページ（エラー/egress 同意）の HTML と決定リンクの解釈＝host shell と共有（roadmap/24）
 pagemin = { path = "../pagemin" }
+# shell 永続状態のモデル（ブックマーク/履歴/リソースポリシー）と site キー抽出＝host shell と同一
+shellmin = { path = "../shellmin" }
 # --- 増分3: JNI 境界（Session が Engine を保持）---
 engine = { path = "../engine" }
 # JNI 型・vtable の定義のみ（no_std・vetted FFI bindings）。自前 extern 関数は静的解決のまま

@@ -76,6 +76,53 @@ pub fn is_temp_name(name: &str) -> bool {
     name.starts_with('.') && name.contains(TEMP_INFIX)
 }
 
+/// 永続化書式（行指向テキスト）の**フィールド escape**＝TAB/CR/LF/`%` を `%XX` に。
+///
+/// **なぜ storemin に置くか**: 直列化する値（cookie の name/value・履歴の title 等）は、
+/// 区切り文字（`\t`）や行区切り（`\n`）を含むと**行がずれて別のレコードに化ける**。
+/// 壊れ方は OS にも値の意味にも依らない——∴ 述語は 1 実装に集約する
+/// （[`KeyStore`] が「キーとファイル名の字種」を集約するのと同じ理由）。
+/// 実装の出自は `fetchmin::cookie`（v1 TSV の cookie jar）で、そこから昇格した。
+///
+/// **`\r` を必ず含める**のが要点: `str::lines()` は行末 CR を落とすため、CR を素通しすると
+/// round-trip で値が無言で変わる。`%` を escape するのは `%XX` 自体を曖昧にしないため。
+pub fn escape_field(s: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut bytes: Vec<u8> = Vec::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'\t' | b'\r' | b'\n' | b'%' => {
+                bytes.push(b'%');
+                bytes.push(HEX[usize::from(b >> 4)]);
+                bytes.push(HEX[usize::from(b & 0xf)]);
+            }
+            _ => bytes.push(b),
+        }
+    }
+    // 入力は UTF-8・escape 対象は ASCII のみ→常に有効 UTF-8
+    String::from_utf8(bytes).unwrap_or_default()
+}
+
+/// [`escape_field`] の逆。壊れた `%XX`・非 UTF-8 は `None`＝**その行を捨てる**
+/// （寛容回復＝1 行の破損で store 全体を失わない）。
+pub fn unescape_field(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = bytes.get(i + 1..i + 3)?;
+            let v = u8::from_str_radix(core::str::from_utf8(hex).ok()?, 16).ok()?;
+            out.push(v);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// atomic put の中間ファイル名に使う一意タグ。**生成は [`next_tag`]** を使う
 /// （連番を実装ごとに持つと、同一ディレクトリに 2 インスタンスを作った瞬間に
 /// temp 名が衝突する＝pid+seq 方式の目的が失われる）。
@@ -439,6 +486,35 @@ mod tests {
             Err(StoreError::Rename { .. })
         ));
         assert_eq!(s.get("cache_index").as_deref(), Some(&b"v2"[..]), "本体は無改変");
+    }
+
+    /// フィールド escape は TAB/CR/LF/% を round-trip する。
+    /// **`\r` が要点**——`lines()` が行末 CR を落とすので、素通しすると値が無言で変わる。
+    #[test]
+    fn escape_field_round_trips_separators() {
+        for v in [
+            "plain",
+            "tab\there",
+            "cr\rhere",
+            "lf\nhere",
+            "pct%20here",
+            "全部\t\r\n%混在",
+            "",
+        ] {
+            let e = escape_field(v);
+            assert!(!e.contains('\t') && !e.contains('\r') && !e.contains('\n'), "{v:?} → {e:?}");
+            assert_eq!(unescape_field(&e).as_deref(), Some(v));
+        }
+    }
+
+    /// 壊れた `%XX` は None＝呼び手がその行を捨てる（寛容回復）
+    #[test]
+    fn unescape_field_rejects_broken_escapes() {
+        assert_eq!(unescape_field("%"), None);
+        assert_eq!(unescape_field("%2"), None);
+        assert_eq!(unescape_field("%zz"), None);
+        // 非 UTF-8 になる byte 列も None（%FF 単独）
+        assert_eq!(unescape_field("%FF"), None);
     }
 
     /// next_tag はプロセス内で単調＝別インスタンス間でも temp 名が衝突しない

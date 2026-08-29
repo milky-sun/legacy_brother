@@ -10,7 +10,8 @@ use alloc::vec::Vec;
 
 use urlmin::Url;
 
-use crate::cookie::{escape, parse_cookie_date, unescape};
+use crate::cookie::parse_cookie_date;
+use storemin::{escape_field, unescape_field};
 
 // ---- 稼働に効く値（roadmap/06 §9） ----
 
@@ -96,12 +97,12 @@ impl CacheEntry {
     /// blob へ（テキストヘッダ部＋空行＋body——roadmap/06 §7）
     pub fn encode(&self) -> Vec<u8> {
         let opt = |v: &Option<String>| match v {
-            Some(s) => escape(s),
+            Some(s) => escape_field(s),
             None => String::from("-"),
         };
         let head = format!(
             "v1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n\n",
-            escape(&self.url),
+            escape_field(&self.url),
             self.stored_at,
             self.initial_age,
             self.lifetime,
@@ -126,7 +127,7 @@ impl CacheEntry {
         if it.next() != Some("v1") {
             return None;
         }
-        let url = unescape(it.next()?)?;
+        let url = unescape_field(it.next()?)?;
         let stored_at = it.next()?.parse().ok()?;
         let initial_age = it.next()?.parse().ok()?;
         let lifetime = it.next()?.parse().ok()?;
@@ -136,7 +137,7 @@ impl CacheEntry {
             if s == "-" {
                 Some(None)
             } else {
-                unescape(s).map(Some)
+                unescape_field(s).map(Some)
             }
         };
         let content_type = opt(it.next()?)?;

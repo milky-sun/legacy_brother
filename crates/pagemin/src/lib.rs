@@ -9,7 +9,9 @@
 //! `#![no_std]`＋alloc。依存＝`engine`（**`escape_html` 1 関数のため**——複製すると内部ページの
 //! エスケープ規則が 2 つになるので依存を張る）・`httpmin`（`RequestSpec`/`Source`/`to_curl`/
 //! `strip`/`apply_edit`）・`fetchmin`（`RequestRecord`/`CookieView`/`CookiePolicy`）・
-//! `urlmin`（`Url::parse`＝操作キー抽出）。
+//! `shellmin`（`Bookmark`/`HistoryRecord`＝ブックマーク/履歴ページが描く対象の型）・
+//! `urlmin`（テストの `RequestSpec` 組み立て）。**操作キー（URL→host）の抽出は
+//! `shellmin::site_key`**＝リソースポリシーの site キーと 1 実装（closure `shell-state-core`）。
 //! hal-android は 4 つとも直接（または既存の依存経由で）到達済み、shell-host は `engine` に直接
 //! 依存し httpmin/fetchmin 型には hal-host の再エクスポート経由で届く（同一 crate インスタンス）
 //! ＝**新規の依存辺は増えない**（新規辺は 2 つの shell → pagemin のみ）。逆流も循環も無い。
@@ -22,7 +24,7 @@
 //!
 //! ## モジュール
 //! ページ 1 つにつき 1 モジュール（[`egress`]＝同意・[`network`]＝通信ログ・[`cookies`]＝Cookie
-//! 設定）。各モジュールが **そのページの URL 定数・HTML 生成・決定リンクのパース**を一緒に持つ
+//! 設定・[`bookmarks`]＝ブックマーク・[`history`]＝閲覧履歴）。各モジュールが **そのページの URL 定数・HTML 生成・決定リンクのパース**を一緒に持つ
 //! （生成と解釈が隣り合っていれば片方だけ変えて silently ineffective にならない）。
 //! shell からは crate 直下の再エクスポートで引ける。
 
@@ -30,14 +32,18 @@
 
 extern crate alloc;
 
+pub mod bookmarks;
 pub mod cookies;
 pub mod egress;
+pub mod history;
 pub mod network;
 
+pub use bookmarks::{bookmarks_page, BOOKMARKS_PAGE_URL, HINT_ADD_DESKTOP};
 pub use cookies::{
-    cookie_policy_label, cookies_page, merge_policy_hosts, parse_cookie_decision, policy_host,
+    cookie_policy_label, cookies_page, merge_policy_hosts, parse_cookie_decision,
     COOKIES_PAGE_URL, COOKIE_POLICY_CHOICES, COOKIE_PREFIX,
 };
+pub use history::{history_page, HISTORY_PAGE_URL};
 pub use egress::{
     egress_consent_page, EgressDecision, EGRESS_DECISIONS, EGRESS_PAGE_URL, EGRESS_PREFIX,
 };

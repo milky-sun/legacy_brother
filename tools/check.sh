@@ -5,7 +5,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 
-CORE="dom html css style layout paint imagedec urlmin httpmin hal engine"
+# core 群＋**両 shell が共有する crate**（charsetmin/storemin/fetchmin/pagemin/shellmin）。
+# 共有 crate に std が混ざると Android 側だけビルド不能になる＝ここで機械的に止める。
+CORE="dom html css style layout paint imagedec urlmin httpmin hal engine \
+charsetmin storemin fetchmin pagemin shellmin"
 BARE_TARGET="thumbv7em-none-eabihf"
 
 echo "== 1/3 workspace build =="

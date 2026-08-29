@@ -1,29 +1,37 @@
-//! resource_policy — per-site リソース・フィルタのポリシー（roadmap/22 §4）。
+//! resource — per-site リソース・フィルタのポリシー（roadmap/22 §4）。
 //!
-//! 純ロジック＋serde。永続（`hal::Storage`）は `EngineWorker` が担う
-//! （architecture/02: 値の JSON 化は shell 責務）。前身 `autofetch-policy`
-//! （roadmap/21 §6）の二値（placeholder / 常に全取得）を、per-site の
-//! {画像モード＋URL blacklist} へ発展させる。**engine/fetchmin 非依存**
-//! （resource_policy store は cookie/egress の fetchmin `StateStore` とは別）。
+//! **純ロジック＋行指向テキストの直列化**。永続（`hal::Storage`）は各 shell が担う。
+//! 前身 `autofetch-policy`（roadmap/21 §6）の二値（placeholder / 常に全取得）を、
+//! per-site の {画像モード＋URL blacklist} へ発展させたもの。**engine の状態にも
+//! fetchmin の状態層にも属さない**（resource policy の store は cookie/egress の
+//! fetchmin `StateStore` とは別）。
 //!
-//! site キーは host 近似（`urlmin::Url::host`。PSL 不採用——roadmap/06 §6・
-//! roadmap/21 §2）。auto-fetch は安全性でなく利便性の選択ゆえ host 近似で足りる。
+//! site キーは host 近似（[`crate::site_key`]。PSL 不採用——roadmap/06 §6・roadmap/21 §2）。
+//! auto-fetch は安全性でなく利便性の選択ゆえ host 近似で足りる。
+//!
+//! 出自: `crates/shell-host/src/resource_policy.rs`（closure `resource-policy`）から
+//! closure `shell-state-core` で昇格。意図的変更＝直列化を JSON から行指向テキストへ・
+//! 可視性（`insert_blacklist_pattern` の追加）・ポリシーの**適用**（[`apply_image_policy`]）の同居。
 
-use std::collections::BTreeMap;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
-use serde::{Deserialize, Serialize};
+use storemin::{escape_field, unescape_field};
+
+use crate::{v1_lines, FORMAT_V1};
+
 
 /// wildcard 昇格提案の閾値（同一 host の `Exact` がこの数以上で `HostSuffix` を提案）。
 ///
-/// blacklist の作成・昇格適用は P2 `policy-panel`（Android overlay パネル）の UI が
-/// 駆動する（roadmap/22 §7.2）。P1（host）はこの純ロジックとデータモデルを提供し
-/// ユニットテストで裏取りする（§7.1 の deliverable）が、production の呼び手は P2 で
-/// 加わるため、それまで dead_code を許容する（`add_blacklist_url`/`promotion_suggestions`）。
-#[allow(dead_code)]
+/// blacklist の作成・昇格適用は P2 `policy-panel`（overlay パネル）の UI が駆動する
+/// （roadmap/22 §7.2）。本 module は純ロジックとデータモデルを提供しユニットテストで
+/// 裏取りする（production の呼び手は P2 で加わる）。
 const PROMOTE_THRESHOLD: usize = 3;
 
 /// per-site の画像取得モード（§4 種別既定表の「画像」軸）。
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum ImageMode {
     /// 現行既定: 未取得はプレースホルダ、タップ/許可で個別取得（roadmap/20）。
     #[default]
@@ -34,7 +42,7 @@ pub enum ImageMode {
 }
 
 /// blacklist の URL パターン（§4）。`Exact` 起点、閾値超で wildcard 昇格提案。
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Pattern {
     /// 絶対 URL 完全一致。
     Exact(String),
@@ -75,11 +83,9 @@ fn host_suffix_match(host: &str, suffix: &str) -> bool {
 }
 
 /// per-site ポリシー（§4）。
-#[derive(Serialize, Deserialize, Clone, Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct SitePolicy {
-    #[serde(default)]
     pub image: ImageMode,
-    #[serde(default)]
     pub blacklist: Vec<Pattern>,
 }
 
@@ -91,9 +97,8 @@ impl SitePolicy {
 }
 
 /// リソース・フィルタのポリシー store（host 近似キー → per-site）。
-#[derive(Serialize, Deserialize, Clone, Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct ResourcePolicy {
-    #[serde(default)]
     sites: BTreeMap<String, SitePolicy>,
 }
 
@@ -147,7 +152,6 @@ impl ResourcePolicy {
 
     /// 当該 site の blacklist に `Exact` URL を追加（重複・既存 wildcard 包含は無視）。
     /// production の呼び手は P2 `policy-panel`（roadmap/22 §7.2）。
-    #[allow(dead_code)]
     pub fn add_blacklist_url(&mut self, host: &str, url: &str) {
         // 既に該当 wildcard で塞がれているなら追加しない（冪等）
         if self.is_blacklisted(host, url) {
@@ -161,7 +165,6 @@ impl ResourcePolicy {
     /// 同一 host が閾値以上かつ既存 `HostSuffix` に未包含なら `HostSuffix(host)` を返す。
     /// 提案の適用（blacklist への追加）は UI/呼び出し側の判断（本関数は提案のみ）。
     /// production の呼び手は P2 `policy-panel`（roadmap/22 §7.2）。
-    #[allow(dead_code)]
     pub fn promotion_suggestions(&self, host: &str) -> Vec<Pattern> {
         let Some(site) = self.sites.get(host) else {
             return Vec::new();
@@ -194,6 +197,43 @@ impl ResourcePolicy {
             .collect()
     }
 
+    /// blacklist へ**任意のパターン**を追加する（重複は無視）。
+    ///
+    /// `add_blacklist_url`（`Exact` 限定・既存 wildcard 包含なら追加しない）と違い、
+    /// **`HostSuffix`/`PathPrefix` を外から入れられる唯一の口**。用途は
+    /// ①直列化からの復元 ②旧 JSON からの移行（データを落とさない）③昇格提案の適用。
+    /// これが無いと「移行でデータを失わない」と宣言できない（implement/37 §1.7）。
+    pub fn insert_blacklist_pattern(&mut self, host: &str, p: Pattern) {
+        if host.is_empty() {
+            return;
+        }
+        let site = self.sites.entry(host.to_string()).or_default();
+        if !site.blacklist.contains(&p) {
+            site.blacklist.push(p);
+        }
+    }
+
+    /// 当該 site の画像モードを直接指定する（直列化からの復元・移行用）。
+    /// 既定（`Placeholder`）は記憶せず、site が空になれば掃除する（`toggle_image_always` と同基準）。
+    pub fn set_image_mode(&mut self, host: &str, mode: ImageMode) {
+        if host.is_empty() {
+            return;
+        }
+        let site = self.sites.entry(host.to_string()).or_default();
+        site.image = mode;
+        if site.is_default() {
+            self.sites.remove(host);
+        }
+    }
+
+    /// 記憶している site の一覧（安定順＝BTreeMap 順）。UI・直列化・テスト用。
+    pub fn sites(&self) -> Vec<(&str, ImageMode, &[Pattern])> {
+        self.sites
+            .iter()
+            .map(|(h, s)| (h.as_str(), s.image, s.blacklist.as_slice()))
+            .collect()
+    }
+
     /// 移行（§4 実装契約・包含読み）: 旧 `autofetch_sites` の各 host を
     /// `image=Always` にする。**既存 SitePolicy の blacklist は保持**（上書きしない）
     /// ＝データ喪失回避。移行で書き換えたら呼び出し側が旧キーを撤去する。
@@ -203,6 +243,127 @@ impl ResourcePolicy {
                 continue;
             }
             self.sites.entry(h.clone()).or_default().image = ImageMode::Always;
+        }
+    }
+}
+
+/// 行の種別トークン（生成と解釈をこの 1 箇所に置く＝片方だけ変えられない）。
+const KIND_IMAGE: &str = "image";
+const KIND_BLOCK: &str = "block";
+const MODE_ALWAYS: &str = "always";
+const PAT_EXACT: &str = "exact";
+const PAT_HOSTSUFFIX: &str = "hostsuffix";
+const PAT_PATHPREFIX: &str = "pathprefix";
+
+impl ResourcePolicy {
+    /// 行指向テキスト（`v1` ヘッダ＋1 行 1 事実）へ直列化する。
+    ///
+    /// - `<host>\timage\talways`（**既定 `Placeholder` の行は書かない**＝store 肥大化防止）
+    /// - `<host>\tblock\texact\t<url>` / `...\thostsuffix\t<suffix>` /
+    ///   `...\tpathprefix\t<host>\t<prefix>`
+    ///
+    /// 1 行 1 パターンにするのは、壊れの影響を当該行だけに閉じ込めるため（JSON のネストだと全滅）。
+    pub fn serialize(&self) -> Vec<u8> {
+        let mut out = String::from(FORMAT_V1);
+        out.push('\n');
+        for (host, site) in &self.sites {
+            let h = escape_field(host);
+            if site.image == ImageMode::Always {
+                out.push_str(&format!("{h}\t{KIND_IMAGE}\t{MODE_ALWAYS}\n"));
+            }
+            for p in &site.blacklist {
+                match p {
+                    Pattern::Exact(u) => out.push_str(&format!(
+                        "{h}\t{KIND_BLOCK}\t{PAT_EXACT}\t{}\n",
+                        escape_field(u)
+                    )),
+                    Pattern::HostSuffix(sfx) => out.push_str(&format!(
+                        "{h}\t{KIND_BLOCK}\t{PAT_HOSTSUFFIX}\t{}\n",
+                        escape_field(sfx)
+                    )),
+                    Pattern::PathPrefix { host: ph, prefix } => out.push_str(&format!(
+                        "{h}\t{KIND_BLOCK}\t{PAT_PATHPREFIX}\t{}\t{}\n",
+                        escape_field(ph),
+                        escape_field(prefix)
+                    )),
+                }
+            }
+        }
+        out.into_bytes()
+    }
+
+    /// 直列化 blob から復元する。**壊れた行・未知の種別は skip して継続**
+    /// （1 行の破損で全ポリシーを失わない＝寛容回復）。ヘッダ不一致は空ポリシー。
+    pub fn deserialize(blob: &[u8]) -> ResourcePolicy {
+        let mut p = ResourcePolicy::default();
+        let Some(lines) = v1_lines(blob) else {
+            return p;
+        };
+        for line in lines {
+            if line.is_empty() {
+                continue;
+            }
+            let f: Vec<&str> = line.split('\t').collect();
+            let (Some(host), Some(kind)) = (f.first().and_then(|h| unescape_field(h)), f.get(1))
+            else {
+                continue;
+            };
+            match *kind {
+                KIND_IMAGE if f.get(2) == Some(&MODE_ALWAYS) => {
+                    p.set_image_mode(&host, ImageMode::Always);
+                }
+                KIND_BLOCK => {
+                    let Some(pat) = parse_pattern(&f) else { continue };
+                    p.insert_blacklist_pattern(&host, pat);
+                }
+                _ => {} // 未知の種別（前方互換）
+            }
+        }
+        p
+    }
+}
+
+/// `block` 行のフィールド列（`[host, "block", 種別, ...]`）を `Pattern` へ。
+/// 生成（[`ResourcePolicy::serialize`]）と同じモジュールに置き、綴りを 1 箇所に保つ。
+fn parse_pattern(f: &[&str]) -> Option<Pattern> {
+    match *f.get(2)? {
+        PAT_EXACT => Some(Pattern::Exact(unescape_field(f.get(3)?)?)),
+        PAT_HOSTSUFFIX => Some(Pattern::HostSuffix(unescape_field(f.get(3)?)?)),
+        PAT_PATHPREFIX => Some(Pattern::PathPrefix {
+            host: unescape_field(f.get(3)?)?,
+            prefix: unescape_field(f.get(4)?)?,
+        }),
+        _ => None,
+    }
+}
+
+/// ポリシーに従って doc へ画像を載せる（**判定と適用を同居させる**＝implement/37 §1.1）。
+///
+/// blacklist が空なら現行どおり `load_all_images`（byte 一致・非回帰）、blacklist があれば
+/// manifest を per-item にゲートして許可分のみ既存 `load_image` で取得（roadmap/22 §3.2）。
+/// engine メソッドは全て `&self` ゆえ engine は不変借用のみ（doc は呼び手が可変借用を分離して渡す）。
+///
+/// 注: 解決不能 src の見え方は 2 経路でわずかに異なる（許容）。高速路（`load_all_images`）は
+/// 解決不能 img を Failed 記録し alt 表示、gated 経路は `image_manifest` が解決不能候補を
+/// 列挙除外するため placeholder のまま残る。blacklist を 1 件足すだけで壊れ img の表示が
+/// 変わる内部差だが、既定（policy 無）経路の非回帰ではなく実害は無い（roadmap/22 §7）。
+///
+/// ⚠️ **ユーザーが明示的に押す「全取得」はこの関数を通さない**（両 shell とも
+/// `load_all_images` を直接呼ぶ）＝「明示操作 > ポリシー」（implement/37 §3）。
+pub fn apply_image_policy(
+    engine: &engine::Engine,
+    net: &dyn hal::Net,
+    doc: &mut engine::Document,
+    host: &str,
+    policy: &ResourcePolicy,
+) {
+    if policy.site_blacklist_empty(host) {
+        engine.load_all_images(doc, net);
+    } else {
+        for c in engine.image_manifest(doc) {
+            if !policy.is_blacklisted(host, &c.url) {
+                engine.load_image(doc, c.node, net);
+            }
         }
     }
 }
@@ -232,9 +393,8 @@ mod tests {
         let mut p = ResourcePolicy::default();
         p.toggle_image_always("ex.jp"); // ON
         p.toggle_image_always("ex.jp"); // OFF・blacklist 空 → 掃除
-        // JSON へ空 sites で落ちる（肥大化しない）
-        let json = serde_json::to_string(&p).unwrap();
-        assert_eq!(json, r#"{"sites":{}}"#);
+        // 直列化は v1 ヘッダのみ（肥大化しない）
+        assert_eq!(p.serialize(), b"v1\n".to_vec());
         // blacklist があれば掃除しない
         p.add_blacklist_url("ex.jp", "https://ads.ex.jp/x.png");
         p.toggle_image_always("ex.jp"); // ON
@@ -341,30 +501,84 @@ mod tests {
     }
 
     #[test]
-    fn json_roundtrip() {
+    fn text_roundtrip_keeps_all_pattern_kinds() {
         let mut p = ResourcePolicy::default();
         p.toggle_image_always("ex.jp");
         p.add_blacklist_url("ex.jp", "https://ads.ex.jp/a.png");
-        p.sites.get_mut("ex.jp").unwrap().blacklist.push(Pattern::PathPrefix {
-            host: String::from("cdn.ex.jp"),
-            prefix: String::from("/track"),
-        });
-        let json = serde_json::to_vec(&p).unwrap();
-        let back: ResourcePolicy = serde_json::from_slice(&json).unwrap();
+        p.insert_blacklist_pattern(
+            "ex.jp",
+            Pattern::PathPrefix {
+                host: String::from("cdn.ex.jp"),
+                prefix: String::from("/track"),
+            },
+        );
+        p.insert_blacklist_pattern("other.jp", Pattern::HostSuffix(String::from("trk.net")));
+        let blob = p.serialize();
+        let back = ResourcePolicy::deserialize(&blob);
         assert!(back.is_always("ex.jp"));
         assert!(back.is_blacklisted("ex.jp", "https://ads.ex.jp/a.png"));
         assert!(back.is_blacklisted("ex.jp", "https://cdn.ex.jp/track/1.js"));
+        assert!(back.is_blacklisted("other.jp", "https://x.trk.net/t.gif"));
+        // 再直列化で byte 一致（安定順・冪等）
+        assert_eq!(back.serialize(), blob);
     }
 
-    /// 前方互換: 未知フィールドを無視し、欠落フィールドは default で埋まる
+    /// 既定（Placeholder）の site 行は書かない＝store が肥大化しない
     #[test]
-    fn deserialize_tolerates_partial_json() {
-        // sites だけ・SitePolicy は image 省略（default=Placeholder）
-        let json = r#"{"sites":{"ex.jp":{"blacklist":[]}}}"#;
-        let p: ResourcePolicy = serde_json::from_str(json).unwrap();
-        assert_eq!(p.image_mode("ex.jp"), ImageMode::Placeholder);
-        // 空オブジェクトも default
-        let p2: ResourcePolicy = serde_json::from_str("{}").unwrap();
-        assert!(!p2.is_always("ex.jp"));
+    fn serialize_omits_default_image_mode() {
+        let mut p = ResourcePolicy::default();
+        p.add_blacklist_url("ex.jp", "https://ads.ex.jp/a.png");
+        let text = String::from_utf8(p.serialize()).unwrap();
+        assert!(!text.contains("image"), "既定モードの行は出ない: {text:?}");
+        assert!(text.contains("block\texact"));
+    }
+
+    /// 区切り文字を含む URL も round-trip する（escape の要・storemin と同一実装）
+    #[test]
+    fn fields_with_separators_round_trip() {
+        let nasty = "https://ex.jp/a?q=tab\there&lf=\n&cr=\r&pct=%20";
+        let mut p = ResourcePolicy::default();
+        p.insert_blacklist_pattern("ex.jp", Pattern::Exact(String::from(nasty)));
+        let blob = p.serialize();
+        let text = core::str::from_utf8(&blob).unwrap();
+        assert_eq!(text.lines().count(), 2, "改行が行を割らない: {text:?}");
+        assert!(ResourcePolicy::deserialize(&blob).is_blacklisted("ex.jp", nasty));
+    }
+
+    /// 寛容回復: 壊れた行・未知の種別・未知のバージョンで全損しない
+    #[test]
+    fn deserialize_is_tolerant() {
+        // 壊れた行（フィールド不足・未知種別・壊れた %XX）に挟まれても有効行は生きる
+        let blob = concat!(
+            "v1\n",
+            "ex.jp\timage\n",             // モード欠落 → skip
+            "ex.jp\tfuture\tsomething\n", // 未知の種別 → skip（前方互換）
+            "ex.jp\timage\talways\n",     // 有効
+            "ex.jp\tblock\texact\n",      // URL 欠落 → skip
+            "ex.jp\tblock\texact\thttps://ads.ex.jp/a.png\n", // 有効
+            "%zz\timage\talways\n",       // 壊れた escape → skip
+            "\n",                          // 空行 → skip
+        );
+        let p = ResourcePolicy::deserialize(blob.as_bytes());
+        assert!(p.is_always("ex.jp"));
+        assert!(p.is_blacklisted("ex.jp", "https://ads.ex.jp/a.png"));
+        assert_eq!(p.sites().len(), 1, "壊れた行から site を作らない");
+
+        // ヘッダ不一致・空 blob は空ポリシー（起動不能にしない）
+        assert!(ResourcePolicy::deserialize(b"v2\nex.jp\timage\talways\n").sites().is_empty());
+        assert!(ResourcePolicy::deserialize(b"").sites().is_empty());
+    }
+
+    /// 重複パターンは足さない（冪等・store が単調増加しない）
+    #[test]
+    fn insert_blacklist_pattern_is_idempotent() {
+        let mut p = ResourcePolicy::default();
+        let pat = Pattern::HostSuffix(String::from("trk.net"));
+        p.insert_blacklist_pattern("ex.jp", pat.clone());
+        p.insert_blacklist_pattern("ex.jp", pat);
+        assert_eq!(p.sites()[0].2.len(), 1);
+        // 空 host は無視（キーにならない）
+        p.insert_blacklist_pattern("", Pattern::Exact(String::from("https://x/")));
+        assert_eq!(p.sites().len(), 1);
     }
 }

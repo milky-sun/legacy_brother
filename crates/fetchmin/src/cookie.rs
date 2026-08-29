@@ -8,6 +8,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use storemin::{escape_field, unescape_field};
 use urlmin::Url;
 
 use crate::policy::CookiePolicy;
@@ -373,17 +374,17 @@ impl Jar {
             // name・value は最後の 2 フィールド（TSV 11 列——roadmap/06 §5）
             out.push_str(&format!(
                 "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-                escape(&c.domain),
+                escape_field(&c.domain),
                 u8::from(c.host_only),
-                escape(&c.path),
+                escape_field(&c.path),
                 u8::from(c.secure),
                 u8::from(c.http_only),
                 c.same_site.as_str(),
                 expiry,
                 c.created_unix,
                 c.last_access_unix,
-                escape(&c.name),
-                escape(&c.value),
+                escape_field(&c.name),
+                escape_field(&c.value),
             ));
         }
         out.into_bytes()
@@ -406,7 +407,7 @@ impl Jar {
                 continue;
             }
             let (Some(domain), Some(path), Some(name), Some(value)) =
-                (unescape(f[0]), unescape(f[2]), unescape(f[9]), unescape(f[10]))
+                (unescape_field(f[0]), unescape_field(f[2]), unescape_field(f[9]), unescape_field(f[10]))
             else {
                 continue;
             };
@@ -706,41 +707,4 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146097 + doe - 719468
-}
-
-// ---- 永続化書式の escape（TAB/CR/LF/% を %XX に） ----
-
-pub(crate) fn escape(s: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut bytes: Vec<u8> = Vec::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'\t' | b'\r' | b'\n' | b'%' => {
-                bytes.push(b'%');
-                bytes.push(HEX[usize::from(b >> 4)]);
-                bytes.push(HEX[usize::from(b & 0xf)]);
-            }
-            _ => bytes.push(b),
-        }
-    }
-    // 入力は UTF-8・escape 対象は ASCII のみ→常に有効 UTF-8
-    String::from_utf8(bytes).unwrap_or_default()
-}
-
-pub(crate) fn unescape(s: &str) -> Option<String> {
-    let bytes = s.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hex = bytes.get(i + 1..i + 3)?;
-            let v = u8::from_str_radix(core::str::from_utf8(hex).ok()?, 16).ok()?;
-            out.push(v);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
 }

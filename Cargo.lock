@@ -431,6 +431,7 @@ name = "fetchmin"
 version = "0.1.0"
 dependencies = [
  "httpmin",
+ "storemin",
  "urlmin",
 ]
 
@@ -578,6 +579,7 @@ dependencies = [
  "log",
  "pagemin",
  "rustls",
+ "shellmin",
  "storemin",
  "urlmin",
  "webpki-roots 0.26.11",
@@ -1186,6 +1188,7 @@ dependencies = [
  "engine",
  "fetchmin",
  "httpmin",
+ "shellmin",
  "urlmin",
 ]
 
@@ -1528,9 +1531,20 @@ dependencies = [
  "png",
  "serde",
  "serde_json",
+ "shellmin",
  "softbuffer",
  "urlmin",
  "winit",
+]
+
+[[package]]
+name = "shellmin"
+version = "0.1.0"
+dependencies = [
+ "engine",
+ "hal",
+ "storemin",
+ "urlmin",
 ]
 
 [[package]]

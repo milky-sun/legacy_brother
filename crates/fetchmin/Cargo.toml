@@ -10,3 +10,5 @@ license.workspace = true
 [dependencies]
 httpmin = { path = "../httpmin" }
 urlmin = { path = "../urlmin" }
+# 永続化書式のフィールド escape（`escape_field`）＝直列化する crate 間で 1 実装に保つ
+storemin = { path = "../storemin" }

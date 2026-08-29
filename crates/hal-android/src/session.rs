@@ -192,7 +192,7 @@ impl Session {
 
     /// 成功した top-level ナビの host を憶える（重複排除・上限で古い順に捨てる）。
     fn remember_visited(&mut self, final_url: &str) {
-        let Some(host) = pagemin::policy_host(final_url) else {
+        let Some(host) = shellmin::site_key(final_url) else {
             return; // about: や file:// は操作対象外
         };
         if self.visited_hosts.iter().any(|h| h == &host) {

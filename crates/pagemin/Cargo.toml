@@ -16,6 +16,7 @@ httpmin = { path = "../httpmin" }
 # RequestRecord / CookieView / CookiePolicy / Disposition（診断ページが読む状態層の型）。
 # shell-host・hal-android はどちらも fetchmin へ既に依存しているので新規の依存辺は増えない。
 fetchmin = { path = "../fetchmin" }
-# URL→操作キー（host）の抽出。**cookie マネージャの操作キーと enforce キーは同一でなければ
-# silently ineffective**（roadmap/21 §4 の設計 Major-1）ゆえ、抽出も両 shell で 1 実装にする。
+# テスト内で RequestSpec を組むための URL 型（操作キー抽出は shellmin::site_key へ一本化した）
 urlmin = { path = "../urlmin" }
+# shell 永続状態のモデル（Bookmark/HistoryRecord）＝ページが描く対象の型（implement/37 §1.1）
+shellmin = { path = "../shellmin" }

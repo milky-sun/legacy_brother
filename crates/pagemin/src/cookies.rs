@@ -11,7 +11,6 @@ use alloc::vec::Vec;
 
 use engine::escape_html;
 use fetchmin::{CookiePolicy, CookieView};
-use urlmin::Url;
 
 /// cookie 設定ページの URL（shell が内部ページとして組む）。
 /// 決定リンクの [`COOKIE_PREFIX`]（単数形）とは**別綴り**（同綴りだと一覧自身が傍受に食われる）。
@@ -28,18 +27,11 @@ pub const COOKIE_POLICY_CHOICES: [CookiePolicy; 3] = [
     CookiePolicy::SessionOnly,
 ];
 
-/// URL から cookie マネージャの操作キー（**request host**）を得る。
-///
-/// `about:`・host 空（`file://`）・parse 不能は `None`（操作対象外）。**この抽出が
-/// enforce 側（`Jar` の policy 評価キー）とずれると、UI で「拒否」しても効かない**
-/// （roadmap/21 §4 の設計 Major-1）。∴ 両 shell がこの 1 実装を共有する。
-pub fn policy_host(url: &str) -> Option<String> {
-    let u = Url::parse(url)?;
-    if u.host.is_empty() {
-        return None;
-    }
-    Some(u.host)
-}
+// 操作キー（URL→host 近似）の抽出は **`shellmin::site_key` が唯一の実装**。
+// UI の表示キーと enforce キー（`Jar` の policy 評価キー）が同一キー空間でないと
+// 「拒否」しても効かない（roadmap/21 §4 の設計 Major-1）。closure `shell-state-core` で
+// リソースポリシーの site キーと 1 実装に揃えた（厳密性の差＝PSL 採用時の再判断は
+// `shellmin::site_key` の注記を見よ）。
 
 /// `about:cookie/` の残り（`<policy>/<host>`）を純粋にパースする。
 ///
@@ -294,13 +286,4 @@ mod tests {
         assert!(page.contains(expected), "実出力:\n{page}");
     }
 
-    /// 操作キーは request host。about:／host 空／parse 不能は対象外。
-    #[test]
-    fn policy_host_extracts_request_host() {
-        assert_eq!(policy_host("http://www.e.jp/p?a=1"), Some("www.e.jp".to_string()));
-        assert_eq!(policy_host("https://e.jp:8443/"), Some("e.jp".to_string()));
-        assert_eq!(policy_host("about:network"), None);
-        assert_eq!(policy_host("file:///tmp/x.html"), None);
-        assert_eq!(policy_host(""), None);
-    }
 }

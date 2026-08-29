@@ -1,0 +1,18 @@
+[package]
+name = "shellmin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# shell が持つ永続状態のモデル（ブックマーク・閲覧履歴・per-site リソースポリシー）と
+# その直列化・適用。設計: docs/implement/37_shell_state_android_plan.md §1。
+# no_std＋alloc・OS 非依存（永続の byte 面は hal::Storage・呼び手は各 shell）。
+[dependencies]
+# site キー（URL→host 近似）の抽出
+urlmin = { path = "../urlmin" }
+# 行指向テキストのフィールド escape（fetchmin と同一実装＝壊れ方を 1 つに保つ）
+storemin = { path = "../storemin" }
+# ポリシーの **適用**（どの画像を取るか）まで同居させる＝判定だけ共有すると
+# 片方の shell が適用を忘れてもテストが全緑になる（implement/37 §1.1）
+engine = { path = "../engine" }
+hal = { path = "../hal" }

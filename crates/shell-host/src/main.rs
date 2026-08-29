@@ -17,14 +17,14 @@
 //! Cmd+[ ]=戻る/進む（Alt+←→も可） / Cmd+D=ブックマーク追加 /
 //! Cmd+B=ブックマーク一覧 / Cmd+Y=履歴
 
-mod resource_policy;
+mod legacy_state;
 
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender};
 
 use hal::{Clock, Storage};
-use serde::{Deserialize, Serialize};
+use shellmin::{apply_image_policy, site_key, Bookmarks, HistoryLog, ResourcePolicy};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -107,38 +107,15 @@ enum ClickAction {
 }
 
 // ============================================================
-// 永続化の記録型（値は shell が JSON 化——architecture/02 の契約）
+// 永続化キー（値の形は `shellmin` が持つ——implement/37 §1.2）
 // ============================================================
 
-#[derive(Serialize, Deserialize, Clone)]
-struct Bookmark {
-    url: String,
-    title: String,
-}
-
-#[derive(Serialize, Deserialize, Clone)]
-struct HistoryRecord {
-    url: String,
-    title: String,
-    /// UNIX ms（hal::Clock）
-    ts: u64,
-}
-
-/// 閲覧履歴の保持上限（古い順に破棄）
-const HISTORY_CAP: usize = 500;
-
-// --- autofetch-policy（roadmap/21 §6）: site キーと集合遷移の純ロジック ---
-
-/// URL から autofetch の site キー（host）を得る。`about:`・host 空（file://）・
-/// parse 不能は None（記憶対象外）。auto-fetch は利便性の選択ゆえ host 近似で足りる
-/// （登録ドメイン厳密性は cookie/egress の課題——roadmap/21 §2）。
-fn site_key(url: &str) -> Option<String> {
-    let u = urlmin::Url::parse(url)?;
-    if u.host.is_empty() {
-        return None;
-    }
-    Some(u.host)
-}
+/// ブックマーク（行指向 v1）。旧 JSON キー `bookmarks` からの移行は `legacy_state`。
+const BOOKMARKS_KEY: &str = "bookmarks_v1";
+/// 閲覧履歴（行指向 v1）。
+const HISTORY_KEY: &str = "history_v1";
+/// per-site リソースポリシー（行指向 v1）。
+const RESOURCE_POLICY_KEY: &str = "resource_policy_v1";
 
 /// 表示中ページ（履歴に積む本体）
 struct Entry {
@@ -196,109 +173,46 @@ impl EngineWorker {
             pending_egress: None,
             pending_egress_top: None,
         };
-        // 旧 autofetch_sites → resource_policy 移行（起動時一度・冪等）
-        w.migrate_autofetch_sites();
+        // 旧 JSON キー → 行指向 v1 キーへの移行（起動時一度・冪等・implement/37 §1.3）
+        legacy_state::migrate_legacy_state(&mut w.storage);
         Ok(w)
     }
 
-    // --- 永続化 ---
+    // --- 永続化（値の形は shellmin・byte は hal::Storage）---
 
-    fn load_bookmarks(&self) -> Vec<Bookmark> {
+    fn load_bookmarks(&self) -> Bookmarks {
         self.storage
-            .get("bookmarks")
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default() // 壊れた JSON は空扱い（寛容）
+            .get(BOOKMARKS_KEY)
+            .map(|b| Bookmarks::deserialize(&b))
+            .unwrap_or_default() // 未作成・壊れた blob は空扱い（寛容）
     }
 
-    fn save_bookmarks(&mut self, list: &[Bookmark]) {
-        if let Ok(json) = serde_json::to_vec(list) {
-            self.storage.put("bookmarks", &json);
-        }
+    fn save_bookmarks(&mut self, list: &Bookmarks) {
+        self.storage.put(BOOKMARKS_KEY, &list.serialize());
     }
 
-    fn load_history_log(&self) -> Vec<HistoryRecord> {
+    fn load_history_log(&self) -> HistoryLog {
         self.storage
-            .get("history")
-            .and_then(|b| serde_json::from_slice(&b).ok())
+            .get(HISTORY_KEY)
+            .map(|b| HistoryLog::deserialize(&b))
             .unwrap_or_default()
     }
 
-    /// リソース・フィルタのポリシー（roadmap/22 §4）を読む（壊れ JSON は default）。
-    /// 値の JSON 化は shell 責務（architecture/02）・fetchmin 非依存の別 store。
-    fn load_resource_policy(&self) -> resource_policy::ResourcePolicy {
+    fn save_history_log(&mut self, log: &HistoryLog) {
+        self.storage.put(HISTORY_KEY, &log.serialize());
+    }
+
+    /// リソース・フィルタのポリシー（roadmap/22 §4）を読む（壊れ blob は default）。
+    /// 判定ロジックは `shellmin`＝Android shell と同一コード・fetchmin 非依存の別 store。
+    fn load_resource_policy(&self) -> ResourcePolicy {
         self.storage
-            .get("resource_policy")
-            .and_then(|b| serde_json::from_slice(&b).ok())
+            .get(RESOURCE_POLICY_KEY)
+            .map(|b| ResourcePolicy::deserialize(&b))
             .unwrap_or_default()
     }
 
-    fn save_resource_policy(&mut self, p: &resource_policy::ResourcePolicy) {
-        if let Ok(json) = serde_json::to_vec(p) {
-            self.storage.put("resource_policy", &json);
-        }
-    }
-
-    /// 旧 `autofetch-policy`（roadmap/21 §6）の「常に全取得」site（host）集合。
-    /// 移行読みにのみ使う（現在は書き込まない——resource_policy へ一本化）。
-    fn load_autofetch_sites(&self) -> Vec<String> {
-        self.storage
-            .get("autofetch_sites")
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default() // 壊れた JSON は空扱い（寛容・bookmarks と同型）
-    }
-
-    /// 旧 `autofetch_sites` を `resource_policy`（画像モード=Always）へ **包含読み**で
-    /// 移行し、旧キーを撤去する（roadmap/22 §4 実装契約）。起動時に一度だけ実効化
-    /// （移行後は旧キーが無く冪等 no-op）。既存 resource_policy の blacklist は保持。
-    fn migrate_autofetch_sites(&mut self) {
-        let legacy = self.load_autofetch_sites();
-        if legacy.is_empty() {
-            return;
-        }
-        let mut p = self.load_resource_policy();
-        p.merge_autofetch(&legacy);
-        self.save_resource_policy(&p);
-        // 旧キーの撤去は「新 store が実際に永続した」ことを **読み戻して確認**してから
-        // 行う（`Storage::put` は失敗しても戻り値が無く成否を返さない——確認せず remove
-        // すると put 失敗時に Always 指定が恒久喪失する）。未確認なら旧キーを残し、次回
-        // 起動で再移行＝冪等にリトライ（データ喪失回避・memory: atomic-persistence-review-lens）。
-        let persisted = self.load_resource_policy();
-        let all_persisted = legacy
-            .iter()
-            .filter(|h| !h.is_empty())
-            .all(|h| persisted.is_always(h));
-        if all_persisted {
-            self.storage.remove("autofetch_sites");
-        }
-    }
-
-    /// host のポリシー（Always 前提）に従い doc へ画像を載せる。blacklist が空なら
-    /// 現行どおり `load_all_images`（byte 一致・非回帰）、blacklist があれば manifest
-    /// を per-item にゲートして許可分のみ既存 `load_image` で取得（roadmap/22 §3.2）。
-    /// engine メソッドは全て `&self` ゆえ engine は不変借用のみ（doc は呼び手が可変
-    /// 借用を分離して渡す）。
-    ///
-    /// 注: 解決不能 src の見え方は 2 経路でわずかに異なる（許容）。高速路
-    /// （`load_all_images`）は解決不能 img を Failed 記録し alt 表示、gated 経路は
-    /// `image_manifest` が解決不能候補を列挙除外するため placeholder のまま残る。
-    /// blacklist を 1 件足すだけで壊れ img の表示が変わる内部差だが、既定（policy 無）
-    /// 経路の非回帰ではなく実害は無い（P2 で揃えるか判断——roadmap/22 §7）。
-    fn fetch_images_for(
-        engine: &engine::Engine,
-        net: &hal_host::HostNet,
-        doc: &mut engine::Document,
-        host: &str,
-        policy: &resource_policy::ResourcePolicy,
-    ) {
-        if policy.site_blacklist_empty(host) {
-            engine.load_all_images(doc, net);
-        } else {
-            for c in engine.image_manifest(doc) {
-                if !policy.is_blacklisted(host, &c.url) {
-                    engine.load_image(doc, c.node, net);
-                }
-            }
-        }
+    fn save_resource_policy(&mut self, p: &ResourcePolicy) {
+        self.storage.put(RESOURCE_POLICY_KEY, &p.serialize());
     }
 
     /// 当該 URL の site が「常に全取得」指定なら doc に画像を載せる（blacklist 尊重）
@@ -309,7 +223,7 @@ impl EngineWorker {
         };
         let policy = self.load_resource_policy();
         if policy.is_always(&host) {
-            Self::fetch_images_for(&self.engine, &self.net, doc, &host, &policy);
+            apply_image_policy(&self.engine, &self.net, doc, &host, &policy);
         }
     }
 
@@ -321,35 +235,19 @@ impl EngineWorker {
         else {
             return;
         };
-        if url.starts_with("about:") {
-            return;
-        }
         let mut list = self.load_bookmarks();
-        if let Some(b) = list.iter_mut().find(|b| b.url == url) {
-            b.title = title;
-        } else {
-            list.push(Bookmark { url, title });
+        // 重複排除・`about:` の拒否は `shellmin`（両 shell で同じ意味論）
+        if list.add(&url, &title) {
+            self.save_bookmarks(&list);
         }
-        self.save_bookmarks(&list);
     }
 
-    /// 成功 load のみ記録（about:・エラーは記録しない——Plan）
+    /// 成功 load のみ記録（`about:`・エラーは記録しない）。上限適用・内部ページの
+    /// 除外は `shellmin::HistoryLog`＝Android shell と同じ意味論。
     fn record_history(&mut self, url: &str, title: &str) {
-        if url.starts_with("about:") {
-            return;
-        }
         let mut log = self.load_history_log();
-        log.push(HistoryRecord {
-            url: String::from(url),
-            title: String::from(title),
-            ts: self.clock.unix_millis(),
-        });
-        if log.len() > HISTORY_CAP {
-            let drop = log.len() - HISTORY_CAP;
-            log.drain(..drop);
-        }
-        if let Ok(json) = serde_json::to_vec(&log) {
-            self.storage.put("history", &json);
+        if log.record(url, title, self.clock.unix_millis()) {
+            self.save_history_log(&log);
         }
     }
 
@@ -656,7 +554,7 @@ impl EngineWorker {
                 .overlay
                 .as_mut()
                 .or_else(|| self.history.get_mut(self.pos).map(|e| &mut e.doc))?;
-            Self::fetch_images_for(&self.engine, &self.net, doc, &host, &policy);
+            apply_image_policy(&self.engine, &self.net, doc, &host, &policy);
         }
         self.make_rendered(width, scale, false)
     }
@@ -684,8 +582,11 @@ impl EngineWorker {
                  <p><a href=\"https://example.com/\">example.com を開く</a></p>\
                  </body></html>",
             )),
-            "about:bookmarks" => Some(bookmarks_page(&self.load_bookmarks())),
-            "about:history" => Some(history_page(&self.load_history_log())),
+            pagemin::BOOKMARKS_PAGE_URL => Some(pagemin::bookmarks_page(
+                self.load_bookmarks().list(),
+                pagemin::HINT_ADD_DESKTOP,
+            )),
+            pagemin::HISTORY_PAGE_URL => Some(pagemin::history_page(self.load_history_log().list())),
             // net-inspector（roadmap/22 §7.3・roadmap/23 §4.3）: Net 実装内の fetch ログを
             // dogfood レンダリング。about: は net を経由せず組む（load_or_internal）ゆえ
             // 自分自身をログ汚染しない。
@@ -706,8 +607,12 @@ impl EngineWorker {
     /// **Domain 属性ではなく request host** でキーする（policy 評価と一致・設計 Major-1）。
     /// cookie 一覧の domain は情報表示のみで actionable にしない（別キー空間だから）。
     fn cookie_policy_hosts(&self) -> Vec<String> {
+        // host shell は表示予算を設けない（デスクトップの画面で押せる）。Android は
+        // 一覧の長さ＝タップ対象の数ゆえ新しい順に上限を掛ける（`Session::MAX_POLICY_HOSTS`）
+        // ——資源/可読性の予算は OS 依存の量なので共有 crate で縛らない（implement/37 §2.6）。
         let history_hosts: Vec<String> = self
             .load_history_log()
+            .list()
             .iter()
             .filter_map(|r| site_key(&r.url))
             .collect();
@@ -765,71 +670,6 @@ fn run_worker(rx: Receiver<Request>, proxy: EventLoopProxy<UserEvent>) {
 // ============================================================
 // about: ページ・エラーページ・ツールバー HTML（自前エンジンで描画）
 // ============================================================
-
-fn bookmarks_page(list: &[Bookmark]) -> String {
-    let mut body = String::from("<h1>ブックマーク</h1>");
-    if list.is_empty() {
-        body.push_str("<p>まだありません。Cmd+D で現在のページを追加。</p>");
-    } else {
-        body.push_str("<ul>");
-        for b in list {
-            body.push_str(&format!(
-                "<li><a href=\"{}\">{}</a></li>",
-                engine::escape_html(&b.url),
-                engine::escape_html(&b.title)
-            ));
-        }
-        body.push_str("</ul>");
-    }
-    format!(
-        "<html><head><title>ブックマーク</title></head><body>{body}</body></html>"
-    )
-}
-
-fn history_page(log: &[HistoryRecord]) -> String {
-    let mut body = String::from("<h1>履歴</h1>");
-    if log.is_empty() {
-        body.push_str("<p>まだありません。</p>");
-    } else {
-        body.push_str("<ul>");
-        for r in log.iter().rev() {
-            // 新しい順
-            body.push_str(&format!(
-                "<li>{} <a href=\"{}\">{}</a></li>",
-                fmt_ts(r.ts),
-                engine::escape_html(&r.url),
-                engine::escape_html(&r.title)
-            ));
-        }
-        body.push_str("</ul>");
-    }
-    format!(
-        "<html><head><title>履歴</title></head><body>{body}</body></html>"
-    )
-}
-
-/// UNIX ms → "YYYY-MM-DD hh:mm"（UTC）
-fn fmt_ts(ms: u64) -> String {
-    let secs = ms / 1000;
-    let (y, m, d) = civil_from_days((secs / 86400) as i64);
-    let rem = secs % 86400;
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", rem / 3600, (rem % 3600) / 60)
-}
-
-/// 日数（epoch 起点）→ (年, 月, 日)。Howard Hinnant の civil_from_days
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y }, m, d)
-}
-
 
 fn toolbar_html(address: &str, loading_hint: &str) -> String {
     format!(
@@ -1383,52 +1223,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn fmt_ts_known_values() {
-        assert_eq!(fmt_ts(0), "1970-01-01 00:00");
-        assert_eq!(fmt_ts(31 * 86_400_000), "1970-02-01 00:00");
-        // うるう年境界（2000-02-29 = epoch から 11016 日）
-        assert_eq!(fmt_ts(11_016 * 86_400_000), "2000-02-29 00:00");
-    }
-
-    #[test]
-    fn bookmarks_page_escapes_html() {
-        let page = bookmarks_page(&[Bookmark {
-            url: String::from("https://e.jp/?a=1&b=2"),
-            title: String::from("A<B>"),
-        }]);
-        assert!(page.contains("?a=1&amp;b=2"));
-        assert!(page.contains("A&lt;B&gt;"));
-        assert!(!page.contains("A<B>"));
-    }
-
-    #[test]
-    fn history_page_newest_first() {
-        let page = history_page(&[
-            HistoryRecord {
-                url: String::from("https://old.jp/"),
-                title: String::from("古い"),
-                ts: 0,
-            },
-            HistoryRecord {
-                url: String::from("https://new.jp/"),
-                title: String::from("新しい"),
-                ts: 86_400_000,
-            },
-        ]);
-        let new_pos = page.find("新しい").unwrap();
-        let old_pos = page.find("古い").unwrap();
-        assert!(new_pos < old_pos);
-    }
-
-    #[test]
-    fn empty_pages_render_hint() {
-        assert!(bookmarks_page(&[]).contains("まだありません"));
-        assert!(history_page(&[]).contains("まだありません"));
-    }
-
-    // --- net-inspector: about:network（roadmap/22 §7.3・roadmap/23 §4.3） ---
-
     /// **内部ページのリンクは「描ける」だけでなく「押せる」**——`about:*` を基底に render して
     /// `Frame.links` に載ることを固定する（roadmap/24）。engine の about: フォールバックが
     /// 壊れると、about:network の再送・about:cookies の per-host 操作・egress の 5 択が
@@ -1523,8 +1317,8 @@ mod tests {
             b.add_bookmark();
             let list = b.load_bookmarks();
             assert_eq!(list.len(), 1);
-            assert_eq!(list[0].url, "https://t.jp/");
-            assert_eq!(list[0].title, "テスト頁");
+            assert_eq!(list.list()[0].url, "https://t.jp/");
+            assert_eq!(list.list()[0].title, "テスト頁");
             // 重複追加は title 更新のみ
             b.add_bookmark();
             assert_eq!(b.load_bookmarks().len(), 1);
@@ -1651,42 +1445,6 @@ mod tests {
 
     // --- autofetch-policy（roadmap/21 §6） ---
 
-    /// site_key は http(s) の host を返し、host を持たない URL は None
-    #[test]
-    fn site_key_extracts_host_only() {
-        assert_eq!(site_key("https://example.com/a/b?x=1").as_deref(), Some("example.com"));
-        assert_eq!(site_key("http://Sub.Example.COM:8080/").as_deref(), Some("sub.example.com")); // urlmin が host を小文字化
-        assert_eq!(site_key("about:home"), None);
-        assert_eq!(site_key("file:///tmp/x.html"), None); // file:// は host 空
-        assert_eq!(site_key("not a url"), None);
-    }
-
-    /// 旧 autofetch_sites → resource_policy 移行: Always 写像・旧キー撤去・
-    /// 既存 resource_policy の blacklist を壊さない（roadmap/22 §4）
-    #[test]
-    fn migrate_autofetch_sites_to_resource_policy() {
-        let _p = TestProfile::new("lb_shell_migrate_test");
-        {
-            // 旧キー autofetch_sites を仕込み、resource_policy には別 site の
-            // blacklist を先置き（移行が壊さないことの確認用）
-            let mut seed = hal_host::HostStorage::new().expect("storage");
-            let legacy = vec![String::from("keep.jp"), String::from("ex.jp")];
-            seed.put("autofetch_sites", &serde_json::to_vec(&legacy).unwrap());
-            let mut pol = resource_policy::ResourcePolicy::default();
-            pol.add_blacklist_url("ex.jp", "https://ads.ex.jp/a.png");
-            seed.put("resource_policy", &serde_json::to_vec(&pol).unwrap());
-        }
-        // worker 構築で移行が走る
-        let w = EngineWorker::new().expect("worker");
-        let p = w.load_resource_policy();
-        assert!(p.is_always("keep.jp"), "移行で Always");
-        assert!(p.is_always("ex.jp"), "移行で Always");
-        // 既存 blacklist が保持されている（包含読み）
-        assert!(p.is_blacklisted("ex.jp", "https://ads.ex.jp/a.png"));
-        // 旧キーは撤去済み（再移行しない）
-        assert!(w.load_autofetch_sites().is_empty(), "旧キー撤去");
-    }
-
     /// 既定（policy 空）では auto-fetch が発火せず画像は未取得のまま（非回帰）
     #[test]
     fn navigate_without_policy_does_not_autofetch() {
@@ -1717,11 +1475,11 @@ mod tests {
         let manifest = w.engine.image_manifest(&doc);
         assert_eq!(manifest.len(), 2, "候補 2 枚を列挙");
         // host "h" を Always にし、2 枚目（photo）だけ blacklist（解決済み絶対 URL で一致）
-        let mut policy = resource_policy::ResourcePolicy::default();
+        let mut policy = ResourcePolicy::default();
         assert!(policy.toggle_image_always("h"));
         policy.add_blacklist_url("h", &manifest[1].url);
         assert!(!policy.site_blacklist_empty("h"), "gated 経路に入る");
-        EngineWorker::fetch_images_for(&w.engine, &w.net, &mut doc, "h", &policy);
+        apply_image_policy(&w.engine, &w.net, &mut doc, "h", &policy);
         // blacklist していない 1 枚目のみ取得（画像ストア 1・ref 1）
         assert_eq!(doc.images.len(), 1, "blacklist した 1 枚は取得しない");
         assert_eq!(doc.image_refs.len(), 1);
