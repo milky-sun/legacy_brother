@@ -30,8 +30,9 @@ pub const HISTORY_PREFIX: &str = "about:history/";
 /// 2 段目だけが決定、と役割を分けるとこの罠が構造的に消える。
 pub const HISTORY_CLEAR_PAGE_URL: &str = "about:history-clear";
 
-/// 全消去の実行（2 段目・決定リンク）。
-pub const HISTORY_CLEAR_CONFIRM_URL: &str = "about:history/clear";
+/// 全消去の**実行**（2 段目・決定リンク）。`..._PAGE_URL`（確認ページ）と取り違えないよう
+/// 名前で役割を分ける（`CONFIRM` は「確認ページ」とも「確認済み実行」とも読めて危うい）。
+pub const HISTORY_CLEAR_EXEC_URL: &str = "about:history/clear";
 
 /// 閲覧履歴ページ（**新しい順**に表示）。
 pub fn history_page(log: &[HistoryRecord]) -> String {
@@ -62,7 +63,7 @@ pub fn history_clear_confirm_page(count: usize) -> String {
         "<html><head><title>履歴を消す</title></head><body>\
          <h1>履歴を消す</h1>\
          <p>{count} 件の閲覧履歴をすべて消します。元に戻せません。</p>\
-         <ul><li><a href=\"{HISTORY_CLEAR_CONFIRM_URL}\">消す</a></li>\
+         <ul><li><a href=\"{HISTORY_CLEAR_EXEC_URL}\">消す</a></li>\
          <li><a href=\"{HISTORY_PAGE_URL}\">やめる</a></li></ul>\
          </body></html>"
     )
@@ -154,10 +155,10 @@ mod tests {
     fn clear_is_two_step() {
         let page = history_page(&[rec("https://a.jp/", "a", 0)]);
         assert!(page.contains(HISTORY_CLEAR_PAGE_URL));
-        assert!(!page.contains(HISTORY_CLEAR_CONFIRM_URL));
+        assert!(!page.contains(HISTORY_CLEAR_EXEC_URL));
         let confirm = history_clear_confirm_page(3);
         assert!(confirm.contains("3 件"));
-        assert!(confirm.contains(HISTORY_CLEAR_CONFIRM_URL));
+        assert!(confirm.contains(HISTORY_CLEAR_EXEC_URL));
         assert!(confirm.contains(HISTORY_PAGE_URL), "やめる導線");
     }
 
@@ -177,7 +178,7 @@ mod tests {
     /// 生成したリンクが自分のパーサへ戻る（綴りの片側変更を落とす）
     #[test]
     fn generated_confirm_link_parses_back() {
-        let rest = HISTORY_CLEAR_CONFIRM_URL.strip_prefix(HISTORY_PREFIX).unwrap();
+        let rest = HISTORY_CLEAR_EXEC_URL.strip_prefix(HISTORY_PREFIX).unwrap();
         assert_eq!(parse_history_decision(rest), Some(HistoryAction::Clear));
     }
 

@@ -295,10 +295,12 @@ impl EngineWorker {
         if let Some(rest) = url.strip_prefix(pagemin::BOOKMARK_PREFIX) {
             return self.handle_bookmark_decision(rest, width, scale);
         }
-        if url != pagemin::HISTORY_PAGE_URL {
-            if let Some(rest) = url.strip_prefix(pagemin::HISTORY_PREFIX) {
-                return self.handle_history_decision(rest, width, scale);
-            }
+        // 一覧 `about:history` は prefix `about:history/` に**一致しない**（`/` の有無）ので
+        // 傍受に食われない。確認ページ `about:history-clear` も同様（綴りを分けた理由＝
+        // ハンドラ自身の着地先を prefix 配下に置かない・DEVELOPMENT §4.1-6）。
+        // 綴りの不変条件は `pagemin` の `confirm_page_url_is_not_under_decision_prefix` が固定する。
+        if let Some(rest) = url.strip_prefix(pagemin::HISTORY_PREFIX) {
+            return self.handle_history_decision(rest, width, scale);
         }
         match self.load_or_internal(url) {
             Ok(mut doc) => {
@@ -1529,6 +1531,39 @@ mod tests {
 
     // --- autofetch-policy（roadmap/21 §6） ---
 
+    /// **トグル ON の即時取得も blacklist を尊重する**（独立コードレビュー MA-3）。
+    /// navigate 着地経路（`maybe_autofetch`）だけを見ていると、`toggle_autofetch_site` の
+    /// `apply_image_policy` を `load_all_images` に置き換えても全緑で通ってしまう。
+    #[test]
+    fn toggle_autofetch_on_respects_blacklist() {
+        let _p = TestProfile::new("lb_shell_toggle_bl");
+        let mut w = EngineWorker::new().expect("worker");
+        let base = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/");
+        let base_url = format!("file://{base}");
+        let html =
+            br#"<body><img src="img/stripes_48x32.png"><img src="img/photo_48x32.jpg"></body>"#;
+        let doc = w.engine.parse_html(html, &base_url);
+        let manifest = w.engine.image_manifest(&doc);
+        assert_eq!(manifest.len(), 2);
+        // 表示中ページとして積み、2 枚目だけ blacklist（host キーは file:// なので site_key は None
+        // ——ここでは http scheme の doc を使う必要がある）
+        let http_html = format!(
+            "<body><img src=\"{}\"><img src=\"{}\"></body>",
+            manifest[0].url, manifest[1].url
+        );
+        let doc = w.engine.parse_html(http_html.as_bytes(), "http://ex.jp/");
+        w.history.push(Entry { doc });
+        w.pos = 0;
+        let mut policy = ResourcePolicy::default();
+        policy.add_blacklist_url("ex.jp", &manifest[1].url);
+        w.save_resource_policy(&policy);
+        // トグル ON＝即時取得（blacklist 済みは取らない）
+        w.toggle_autofetch_site(800, 1.0);
+        let doc = &w.history[w.pos].doc;
+        assert_eq!(doc.images.len(), 1, "blacklist した 1 枚は取得しない");
+        assert!(w.load_resource_policy().is_always("ex.jp"), "永続まで届く");
+    }
+
     /// 共有ページの決定リンクは host でも**効く**（押せるだけで no-op にしない）:
     /// 追加→削除・履歴の 2 段消去。Android と同じ綴り・同じ意味論（implement/37 §2.3）。
     #[test]
@@ -1555,7 +1590,7 @@ mod tests {
         assert_eq!(w.load_history_log().len(), 1);
         w.navigate(pagemin::HISTORY_CLEAR_PAGE_URL, 800, 1.0);
         assert_eq!(w.load_history_log().len(), 1, "確認だけでは消さない");
-        w.navigate(pagemin::HISTORY_CLEAR_CONFIRM_URL, 800, 1.0);
+        w.navigate(pagemin::HISTORY_CLEAR_EXEC_URL, 800, 1.0);
         assert!(w.load_history_log().is_empty());
         // **remove でなく空 blob**（キーの存在＝移行済みの証拠を消さない）
         assert_eq!(
@@ -1564,14 +1599,31 @@ mod tests {
         );
     }
 
-    /// 一覧ページ（`about:history`）が決定リンクの傍受に食われない（綴りの分離）
+    /// 一覧ページ（`about:history`）が決定リンクの傍受に食われない（綴りの分離）。
+    /// **`navigate()` 経由**で確かめる——`internal_page_html` を直接呼ぶと prefix 判定を
+    /// 一度も通らず、傍受が一覧を食っても緑のままになる（独立コードレビュー MI-1）。
     #[test]
     fn history_list_url_is_not_eaten_by_decision_prefix() {
         let _p = TestProfile::new("lb_shell_hist_list");
-        let w = EngineWorker::new().expect("worker");
+        let mut w = EngineWorker::new().expect("worker");
+        w.record_history("https://t.jp/", "頁");
+        w.navigate(pagemin::HISTORY_PAGE_URL, 800, 1.0);
+        let doc = w.display_doc().expect("一覧が描かれる");
+        assert_eq!(doc.final_url, pagemin::HISTORY_PAGE_URL);
+        assert!(doc.title.contains("履歴"));
+        // 一覧には「すべて消す」（確認ページへのリンク）が在り、実行リンクは無い
         let html = w.internal_page_html(pagemin::HISTORY_PAGE_URL).expect("一覧");
-        assert!(html.contains("履歴"));
+        assert!(html.contains(pagemin::HISTORY_CLEAR_PAGE_URL));
         assert!(!html.contains("元に戻せません"), "確認ページではない");
+        // **傍受に食われていない**＝一覧を開くだけでは履歴が消えない
+        assert_eq!(w.load_history_log().len(), 1);
+        // 確認ページも同様（`about:history-clear` は決定 prefix の外）。ここまで見ないと
+        // 「prefix を `about:history` に広げる」退行が緑で通る（どちらも一覧に倒れるため）。
+        w.navigate(pagemin::HISTORY_CLEAR_PAGE_URL, 800, 1.0);
+        let confirm = w.display_doc().expect("確認ページ");
+        assert_eq!(confirm.final_url, pagemin::HISTORY_CLEAR_PAGE_URL);
+        assert!(confirm.title.contains("履歴を消す"), "確認ページが出る");
+        assert_eq!(w.load_history_log().len(), 1, "確認だけでは消さない");
     }
 
     /// 既定（policy 空）では auto-fetch が発火せず画像は未取得のまま（非回帰）

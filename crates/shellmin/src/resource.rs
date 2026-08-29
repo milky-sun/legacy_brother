@@ -22,7 +22,6 @@ use storemin::{escape_field, unescape_field};
 
 use crate::{v1_lines, FORMAT_V1};
 
-
 /// wildcard 昇格提案の閾値（同一 host の `Exact` がこの数以上で `HostSuffix` を提案）。
 ///
 /// blacklist の作成・昇格適用は P2 `policy-panel`（overlay パネル）の UI が駆動する
@@ -117,6 +116,9 @@ impl ResourcePolicy {
     /// （旧 `toggle_autofetch` 相当）。Placeholder へ戻り blacklist も空なら
     /// site エントリを掃除（store 肥大化防止・冪等）。
     pub fn toggle_image_always(&mut self, host: &str) -> bool {
+        if host.is_empty() {
+            return false; // 空 host はキーにしない（`set_image_mode` 等と揃える）
+        }
         let site = self.sites.entry(host.to_string()).or_default();
         site.image = match site.image {
             ImageMode::Always => ImageMode::Placeholder,
@@ -153,6 +155,10 @@ impl ResourcePolicy {
     /// 当該 site の blacklist に `Exact` URL を追加（重複・既存 wildcard 包含は無視）。
     /// production の呼び手は P2 `policy-panel`（roadmap/22 §7.2）。
     pub fn add_blacklist_url(&mut self, host: &str, url: &str) {
+        // 空 host はキーにしない（直列化に空 host 行を書ける口を残さない）
+        if host.is_empty() {
+            return;
+        }
         // 既に該当 wildcard で塞がれているなら追加しない（冪等）
         if self.is_blacklisted(host, url) {
             return;
@@ -567,6 +573,18 @@ mod tests {
         // ヘッダ不一致・空 blob は空ポリシー（起動不能にしない）
         assert!(ResourcePolicy::deserialize(b"v2\nex.jp\timage\talways\n").sites().is_empty());
         assert!(ResourcePolicy::deserialize(b"").sites().is_empty());
+    }
+
+    /// 空 host はどの入口からもキーにならない（直列化に空 host 行を出さない）
+    #[test]
+    fn empty_host_is_never_stored() {
+        let mut p = ResourcePolicy::default();
+        assert!(!p.toggle_image_always(""));
+        p.add_blacklist_url("", "https://x/y.png");
+        p.set_image_mode("", ImageMode::Always);
+        p.insert_blacklist_pattern("", Pattern::HostSuffix(String::from("x")));
+        assert!(p.sites().is_empty());
+        assert_eq!(p.serialize(), b"v1\n".to_vec());
     }
 
     /// 重複パターンは足さない（冪等・store が単調増加しない）

@@ -360,6 +360,11 @@ final class EngineThread {
             final Listener l = listener;
             if (handle == 0) {
                 notifyEngineUnavailable();
+                // **状態も返す**（-1＝出さない）。返さないとボタンが押す前のラベルのまま残り、
+                // ユーザーには「押したのに何も起きない」に見える（独立コードレビュー MI-2）。
+                if (l != null) {
+                    mainHandler.post(() -> l.onImageAlwaysState(-1));
+                }
                 return;
             }
             int state = NativeEngine.toggleImageAlways(handle, cssWidth, scale);

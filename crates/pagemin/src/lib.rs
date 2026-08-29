@@ -48,7 +48,7 @@ pub use cookies::{
 };
 pub use history::{
     history_clear_confirm_page, history_page, parse_history_decision, HistoryAction,
-    HISTORY_CLEAR_CONFIRM_URL, HISTORY_CLEAR_PAGE_URL, HISTORY_PAGE_URL, HISTORY_PREFIX,
+    HISTORY_CLEAR_EXEC_URL, HISTORY_CLEAR_PAGE_URL, HISTORY_PAGE_URL, HISTORY_PREFIX,
 };
 pub use egress::{
     egress_consent_page, EgressDecision, EGRESS_DECISIONS, EGRESS_PAGE_URL, EGRESS_PREFIX,

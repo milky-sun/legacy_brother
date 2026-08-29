@@ -186,7 +186,11 @@ impl Session {
         if let Some(suffix) = url.strip_prefix(pagemin::EGRESS_PREFIX) {
             // 綴り→決定の解釈は pagemin が唯一の正（生成側と同じ 1 箇所・未知は Cancel）
             let decision = pagemin::EgressDecision::parse_suffix(suffix);
-            return self.handle_egress_decision(decision, css_width, scale);
+            // **record を引き継ぐ**——gate は「中断されたナビの再開」なので、元のナビが
+            // BACK/復帰（記録しない）だったなら決定後の再ナビも記録しない。Java は
+            // `gatePush` で決定リンクへ push 性を引き継いでおり（implement/36 §1.7）、
+            // ここで捨てると Rust 側だけが情報を落とす（独立コードレビュー MA-2）。
+            return self.handle_egress_decision(decision, css_width, scale, record);
         }
         self.pending_top = None;
         self.pending_host = None;
@@ -205,10 +209,11 @@ impl Session {
         if let Some(rest) = url.strip_prefix(pagemin::BOOKMARK_PREFIX) {
             return self.handle_bookmark_decision(rest, css_width, scale);
         }
-        if url != pagemin::HISTORY_PAGE_URL {
-            if let Some(rest) = url.strip_prefix(pagemin::HISTORY_PREFIX) {
-                return self.handle_history_decision(rest, css_width, scale);
-            }
+        // 一覧 `about:history` は prefix `about:history/` に**一致しない**（`/` の有無）ので
+        // 傍受に食われない。確認ページ `about:history-clear` も同様（綴りを分けた理由＝
+        // ハンドラ自身の着地先を prefix 配下に置かない・DEVELOPMENT §4.1-6）。
+        if let Some(rest) = url.strip_prefix(pagemin::HISTORY_PREFIX) {
+            return self.handle_history_decision(rest, css_width, scale);
         }
         // **新しい訪問だけ履歴に記録する**（reload・決定後の内部再ナビ・BACK 復帰は記録しない
         // ＝implement/37 §2.2。host shell の記録条件と揃える）。
@@ -407,6 +412,7 @@ impl Session {
         decision: pagemin::EgressDecision,
         css_width: u32,
         scale: f32,
+        record: bool,
     ) -> i32 {
         let top = self.pending_top.take();
         let host = self.pending_host.take();
@@ -429,9 +435,8 @@ impl Session {
                 return CODE_EGRESS_CANCELLED;
             }
         }
-        // 同意決定後の再ナビは**中断されたナビの再開**なので、着地したら記録する
-        // （ユーザーから見て 1 回の訪問＝host の「元 top_url へ再ナビ」と同じ扱い）。
-        self.navigate_inner(&top, css_width, scale, true)
+        // 中断されたナビの**再開**なので、記録可否は元のナビ（発火側）が決めた `record` に従う。
+        self.navigate_inner(&top, css_width, scale, record)
     }
 
     /// リロード＝**キャッシュの強制検証つき** navigate（roadmap/06 §7 の `ForceRevalidate`）。
@@ -439,9 +444,13 @@ impl Session {
     /// フラグの寿命を**このメソッド内に閉じる**（Java へ setter を露出しない）——ナビ 1 回は
     /// ページ＋サブリソースの複数 fetch から成るため one-shot では効かず、逆に Java 側で
     /// 立てて戻す設計にすると「戻し忘れ＝以後ずっと no-cache」の漏れが起き得る。
+    /// **閲覧履歴には記録しない**（同じページの取り直し＝新しい訪問ではない。host shell の
+    /// `reload` が通常枝で `record_history` を呼ばないのと同じ意味論・implement/37 §2.2）。
+    /// ⚠️ 連続重複の畳み込み（`shellmin`）に頼ってはいけない——直前が別 URL（BACK 直後など）なら
+    /// 畳まれず行が増える（独立コードレビュー MA-1・2026-08-29）。
     pub fn navigate_reload(&mut self, url: &str, css_width: u32, scale: f32) -> i32 {
         self.net.set_force_revalidate(true);
-        let code = self.navigate(url, css_width, scale);
+        let code = self.navigate_common(url, css_width, scale, false);
         self.net.set_force_revalidate(false);
         code
     }
@@ -1745,6 +1754,118 @@ mod tests {
         );
     }
 
+    /// **Java の入口 URL と `pagemin` の定数が一致している**ことを固定する（独立コードレビュー MI-3）。
+    ///
+    /// 決定リンクの綴りがずれても native 側は「不正形＝安全 no-op で一覧へ」に倒すので、
+    /// **押せるのに効かない**形で黙って壊れる（roadmap/24 が塞いだ欠陥と同形）。Java 側には
+    /// テスト機構が無いため、ソースを読み込んで綴りの一致だけを機械的に見る（drift ガード）。
+    #[test]
+    fn java_entry_urls_match_pagemin_constants() {
+        let panel = include_str!("../../../android/src/jp/legacybrother/shell/LoadingPanel.java");
+        for url in [
+            pagemin::BOOKMARKS_PAGE_URL,
+            pagemin::HISTORY_PAGE_URL,
+            pagemin::BOOKMARK_ADD_URL,
+            pagemin::NETWORK_PAGE_URL,
+            pagemin::COOKIES_PAGE_URL,
+        ] {
+            assert!(
+                panel.contains(&alloc::format!("\"{url}\"")),
+                "LoadingPanel.java に {url} が無い（綴りが drift した）"
+            );
+        }
+    }
+
+    /// **⟳（reload）は履歴を増やさない**——畳み込みに頼らない並び（BACK の直後に ⟳）で固定する。
+    /// 独立コードレビュー MA-1: `navigate_reload` が `navigate`（record=true）を呼んでおり、
+    /// 直前レコードが別 URL のとき実際に 1 行増えていた。
+    #[test]
+    fn reload_after_back_does_not_grow_history() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let store = MemStore::default();
+        let (mut s, _h) = diag_session_with_store(&font, store.clone());
+        assert_eq!(s.navigate("http://e/a", 320, 1.0), CODE_OK);
+        assert_eq!(s.navigate("http://e/b", 320, 1.0), CODE_OK);
+        assert_eq!(s.navigate_restore("http://e/a", 320, 1.0), CODE_OK); // BACK
+        assert_eq!(s.navigate_reload("http://e/a", 320, 1.0), CODE_OK); // ⟳
+        let log = HistoryLog::deserialize(&store.get(HISTORY_KEY).unwrap());
+        assert_eq!(log.len(), 2, "⟳ で行が増えない: {:?}", log.list());
+        assert_eq!(log.list()[1].url, "http://e/b");
+    }
+
+    /// **gate 決定後の再ナビは元のナビの記録可否に従う**（独立コードレビュー MA-2）。
+    ///
+    /// Java は同意ページ上のリンク（＝決定リンク）に**中断中のナビの push 性を引き継がせる**
+    /// （`BrowserActivity.onLink` の `gatePush`・implement/36 §1.7）ので、決定リンクは
+    /// BACK 由来なら `navigate_restore` で届く。Session はその `record` を再ナビへ流すだけでよい
+    /// ——**着地側で「gate 由来か」を解釈しない**（前 closure で穴になった形）。
+    /// ⚠️ この対応が崩れると（Java が常に `navigate` で決定リンクを送ると）BACK のたびに履歴が増える。
+    #[test]
+    fn egress_decision_inherits_record_from_originating_navigation() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let store = MemStore::default();
+        let (mut s, _h) = gate_session(&font);
+        s.store = Box::new(store.clone());
+        // BACK 由来のナビが gate で止まる
+        assert_eq!(
+            s.navigate_restore("http://site.test/track", 320, 1.0),
+            CODE_EGRESS_BLOCKED
+        );
+        // 「今回だけ許可」＝Java は gatePush（=false）を引き継いで restore で送る
+        assert_eq!(s.navigate_restore("about:egress/allow", 320, 1.0), CODE_OK);
+        let log = store
+            .get(HISTORY_KEY)
+            .map(|b| HistoryLog::deserialize(&b))
+            .unwrap_or_default();
+        assert!(log.is_empty(), "BACK 由来の gate 決定で記録しない: {:?}", log.list());
+
+        // 対照: 新しい訪問（navigate）由来なら記録する（＝常に false に倒していない）
+        let (mut s2, _h2) = gate_session(&font);
+        s2.store = Box::new(store.clone());
+        assert_eq!(
+            s2.navigate("http://site.test/track", 320, 1.0),
+            CODE_EGRESS_BLOCKED
+        );
+        assert_eq!(s2.navigate("about:egress/allow", 320, 1.0), CODE_OK);
+        assert_eq!(
+            HistoryLog::deserialize(&store.get(HISTORY_KEY).unwrap()).len(),
+            1
+        );
+    }
+
+    /// **トグル ON の即時取得も blacklist を尊重する**（独立コードレビュー MA-3）。
+    /// navigate 着地経路だけを見ていると、トグル経路の `apply_image_policy` を
+    /// `load_all_images` に置き換えても全緑で通ってしまう。判定は **wire**（fetch した URL）で。
+    #[test]
+    fn toggle_on_respects_blacklist_on_the_wire() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let store = MemStore::default();
+        let mut policy = ResourcePolicy::default();
+        policy.add_blacklist_url("e", "http://e/ads.png");
+        store
+            .map
+            .borrow_mut()
+            .insert(String::from(RESOURCE_POLICY_KEY), policy.serialize());
+
+        let (net, fetched) = image_page_net();
+        let mut s = session_with_store(&font, net, store.clone());
+        assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
+        fetched.borrow_mut().clear(); // ページ取得ぶんを落として、以降は画像だけを見る
+        assert_eq!(s.toggle_image_always(320, 1.0), 1);
+        let got = fetched.borrow().clone();
+        assert!(got.iter().any(|u| u == "http://e/a.png"), "許可分は取る: {got:?}");
+        assert!(
+            !got.iter().any(|u| u == "http://e/ads.png"),
+            "blacklist は取らない: {got:?}"
+        );
+    }
+
     /// `about:cookies` の操作 host は**永続履歴**由来（プロセスを跨いでも同じ母集合）。
     #[test]
     fn cookie_policy_hosts_come_from_persisted_history() {
@@ -1857,25 +1978,42 @@ mod tests {
             1,
             "確認だけでは消さない"
         );
-        assert!(hrefs(&s).iter().any(|h| h == pagemin::HISTORY_CLEAR_CONFIRM_URL));
+        assert!(hrefs(&s).iter().any(|h| h == pagemin::HISTORY_CLEAR_EXEC_URL));
         // 2 段目: 実行
-        assert_eq!(s.navigate(pagemin::HISTORY_CLEAR_CONFIRM_URL, 320, 1.0), CODE_OK);
+        assert_eq!(s.navigate(pagemin::HISTORY_CLEAR_EXEC_URL, 320, 1.0), CODE_OK);
         let blob = store.get(HISTORY_KEY).expect("キーは残す（空 blob を put）");
         assert!(HistoryLog::deserialize(&blob).is_empty());
         assert_eq!(blob, b"v1\n".to_vec(), "remove でなく空 blob（移行済みの証拠を消さない）");
     }
 
     /// 一覧ページ（`about:history`）が決定リンクの傍受に食われない（prefix の綴り分離）。
+    /// **`navigate()` 経由で**確かめ、**一覧を開くだけでは消えない**ことまで見る
+    /// （`internal_page_html` を直接呼ぶ形では傍受が一覧を食っても緑・独立コードレビュー MI-1）。
     #[test]
     fn history_list_url_is_not_eaten_by_decision_prefix() {
         let Some(font) = load_font_bytes() else {
             return;
         };
-        let (mut s, _h) = diag_session(&font);
+        let store = MemStore::default();
+        let (mut s, _h) = diag_session_with_store(&font, store.clone());
+        assert_eq!(s.navigate("http://e/p", 320, 1.0), CODE_OK);
         assert_eq!(s.navigate(pagemin::HISTORY_PAGE_URL, 320, 1.0), CODE_OK);
-        let html = s.internal_page_html(pagemin::HISTORY_PAGE_URL).unwrap();
-        assert!(html.contains("履歴"));
-        assert!(!html.contains("元に戻せません"), "確認ページではない");
+        // 一覧が描かれ（確認ページではない）、履歴は消えていない
+        assert!(hrefs(&s).iter().any(|h| h == pagemin::HISTORY_CLEAR_PAGE_URL));
+        assert!(!hrefs(&s).iter().any(|h| h == pagemin::HISTORY_CLEAR_EXEC_URL));
+        assert_eq!(
+            HistoryLog::deserialize(&store.get(HISTORY_KEY).unwrap()).len(),
+            1
+        );
+        // **確認ページも傍受に食われない**（`about:history-clear` は決定 prefix の外）。
+        // ここまで見ないと「prefix を `about:history` に広げる」退行が緑で通る
+        // ——一覧も確認ページも「不正形→一覧へ」に倒れて同じ絵が出るため。
+        assert_eq!(s.navigate(pagemin::HISTORY_CLEAR_PAGE_URL, 320, 1.0), CODE_OK);
+        assert!(
+            hrefs(&s).iter().any(|h| h == pagemin::HISTORY_CLEAR_EXEC_URL),
+            "確認ページが出る: {:?}",
+            hrefs(&s)
+        );
     }
 
     /// 「常に画像取得」トグルは**永続**し、次のナビで自動取得が効く（配線の両端）。

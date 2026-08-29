@@ -11,9 +11,11 @@
 //!    ∴ 各 shell の「全消去」は `Storage::remove` でなく**空の v1 blob を put** する。
 //! 2. **旧キーの撤去は読み戻し確認の後**（`Storage::put` は成否を返さない）。確認できなければ
 //!    旧キーを残し、次回起動で再試行する（冪等）。
-//! 3. **新キーが在るなら、内容に依らず毎起動で旧キーを `remove`**——put 成功〜remove 前に
-//!    プロセスが落ちると旧キーが残り、以後は 1 の判定で移行が走らないため
-//!    **remove が二度と再試行されない**（旧キーが永久に居座る）。
+//! 3. **新キーが在るなら、毎起動で旧キーを `remove`**——put 成功〜remove 前にプロセスが落ちると
+//!    旧キーが残り、以後は 1 の判定で移行が走らないため **remove が二度と再試行されない**
+//!    （旧キーが永久に居座る）。
+//! 4. ただし**撤去するのは「読める」旧 blob だけ**。parse 不能な blob を空へ潰したうえで消すと
+//!    手作業での復旧余地まで失う（「データを失わない」の宣言と噛み合わない）。
 
 use std::collections::BTreeMap;
 
@@ -82,40 +84,49 @@ pub fn migrate_legacy_state(storage: &mut dyn Storage) {
 
 fn migrate_bookmarks(storage: &mut dyn Storage) {
     if storage.get(BOOKMARKS_KEY).is_some() {
-        storage.remove(LEGACY_BOOKMARKS_KEY); // 不変条件 3
+        // 不変条件 3。**撤去するのは「読めた」旧 blob だけ**——parse 不能な blob は
+        // 手作業での復旧余地として残す（不変条件 4・独立コードレビュー MI-4）。
+        remove_if_parsable::<Vec<LegacyBookmark>>(storage, LEGACY_BOOKMARKS_KEY);
         return;
     }
     let Some(raw) = storage.get(LEGACY_BOOKMARKS_KEY) else {
         return;
     };
-    let legacy: Vec<LegacyBookmark> = serde_json::from_slice(&raw).unwrap_or_default();
+    // **parse 不能なら旧キーを残す**（新キーは書く）。空へ潰したうえで旧 blob を消すと
+    // 手作業での復旧余地まで失う＝「データを失わない」の宣言と噛み合わない
+    // （独立コードレビュー MI-4）。
+    let parsed: Result<Vec<LegacyBookmark>, _> = serde_json::from_slice(&raw);
+    let corrupt = parsed.is_err();
+    let legacy = parsed.unwrap_or_default();
     let mut list = Bookmarks::default();
     for b in &legacy {
         list.add(&b.url, &b.title);
     }
     let blob = list.serialize();
     storage.put(BOOKMARKS_KEY, &blob);
-    if storage.get(BOOKMARKS_KEY).as_deref() == Some(blob.as_slice()) {
+    if !corrupt && storage.get(BOOKMARKS_KEY).as_deref() == Some(blob.as_slice()) {
         storage.remove(LEGACY_BOOKMARKS_KEY); // 不変条件 2
     }
 }
 
 fn migrate_history(storage: &mut dyn Storage) {
     if storage.get(HISTORY_KEY).is_some() {
-        storage.remove(LEGACY_HISTORY_KEY);
+        remove_if_parsable::<Vec<LegacyHistoryRecord>>(storage, LEGACY_HISTORY_KEY);
         return;
     }
     let Some(raw) = storage.get(LEGACY_HISTORY_KEY) else {
         return;
     };
-    let legacy: Vec<LegacyHistoryRecord> = serde_json::from_slice(&raw).unwrap_or_default();
+    let parsed: Result<Vec<LegacyHistoryRecord>, _> = serde_json::from_slice(&raw);
+    let corrupt = parsed.is_err();
+    let legacy = parsed.unwrap_or_default();
     let mut log = HistoryLog::default();
     for r in &legacy {
         log.record(&r.url, &r.title, r.ts);
     }
     let blob = log.serialize();
     storage.put(HISTORY_KEY, &blob);
-    if storage.get(HISTORY_KEY).as_deref() == Some(blob.as_slice()) {
+    if !corrupt && storage.get(HISTORY_KEY).as_deref() == Some(blob.as_slice()) {
         storage.remove(LEGACY_HISTORY_KEY);
     }
 }
@@ -124,8 +135,8 @@ fn migrate_history(storage: &mut dyn Storage) {
 /// 鎖を保つため、両方を**包含読み**して 1 つの v1 blob へ畳む（既存 blacklist は保持）。
 fn migrate_resource_policy(storage: &mut dyn Storage) {
     if storage.get(RESOURCE_POLICY_KEY).is_some() {
-        storage.remove(LEGACY_RESOURCE_POLICY_KEY);
-        storage.remove(LEGACY_AUTOFETCH_KEY);
+        remove_if_parsable::<LegacyResourcePolicy>(storage, LEGACY_RESOURCE_POLICY_KEY);
+        remove_if_parsable::<Vec<String>>(storage, LEGACY_AUTOFETCH_KEY);
         return;
     }
     let legacy_json = storage.get(LEGACY_RESOURCE_POLICY_KEY);
@@ -134,8 +145,11 @@ fn migrate_resource_policy(storage: &mut dyn Storage) {
         return;
     }
     let mut p = ResourcePolicy::default();
+    let mut corrupt = false;
     if let Some(raw) = &legacy_json {
-        let legacy: LegacyResourcePolicy = serde_json::from_slice(raw).unwrap_or_default();
+        let parsed: Result<LegacyResourcePolicy, _> = serde_json::from_slice(raw);
+        corrupt |= parsed.is_err();
+        let legacy = parsed.unwrap_or_default();
         for (host, site) in &legacy.sites {
             if site.image == LegacyImageMode::Always {
                 p.set_image_mode(host, ImageMode::Always);
@@ -146,14 +160,26 @@ fn migrate_resource_policy(storage: &mut dyn Storage) {
         }
     }
     if let Some(raw) = &legacy_autofetch {
-        let hosts: Vec<String> = serde_json::from_slice(raw).unwrap_or_default();
-        p.merge_autofetch(&hosts);
+        let parsed: Result<Vec<String>, _> = serde_json::from_slice(raw);
+        corrupt |= parsed.is_err();
+        p.merge_autofetch(&parsed.unwrap_or_default());
     }
     let blob = p.serialize();
     storage.put(RESOURCE_POLICY_KEY, &blob);
-    if storage.get(RESOURCE_POLICY_KEY).as_deref() == Some(blob.as_slice()) {
+    if !corrupt && storage.get(RESOURCE_POLICY_KEY).as_deref() == Some(blob.as_slice()) {
         storage.remove(LEGACY_RESOURCE_POLICY_KEY);
         storage.remove(LEGACY_AUTOFETCH_KEY);
+    }
+}
+
+/// 移行済みの状態で残っている旧キーを掃除する（不変条件 3）。**読める blob だけ**消す
+/// ——parse 不能な blob は「移行で空へ潰れた可能性がある」ので、復旧余地として残す（不変条件 4）。
+fn remove_if_parsable<T: serde::de::DeserializeOwned>(storage: &mut dyn Storage, key: &str) {
+    let Some(raw) = storage.get(key) else {
+        return;
+    };
+    if serde_json::from_slice::<T>(&raw).is_ok() {
+        storage.remove(key);
     }
 }
 
@@ -295,14 +321,28 @@ mod tests {
         assert!(s.get(LEGACY_BOOKMARKS_KEY).is_none(), "居座った旧キーは撤去される");
     }
 
-    /// 壊れた JSON でも起動不能にしない（空扱いで移行し、旧キーは撤去）
+    /// 壊れた JSON でも起動不能にしない（空扱いで移行）が、**旧 blob は残す**
+    /// ——空へ潰したうえで消すと手作業の復旧余地まで失う（独立コードレビュー MI-4）。
     #[test]
-    fn corrupt_legacy_json_degrades_to_empty() {
+    fn corrupt_legacy_json_degrades_to_empty_but_keeps_raw() {
         let mut s = MemStorage::default();
         s.map.insert(LEGACY_BOOKMARKS_KEY.to_string(), b"{not json".to_vec());
         migrate_legacy_state(&mut s);
         assert!(Bookmarks::deserialize(&s.get(BOOKMARKS_KEY).unwrap()).is_empty());
-        assert!(s.get(LEGACY_BOOKMARKS_KEY).is_none());
+        assert_eq!(
+            s.get(LEGACY_BOOKMARKS_KEY).as_deref(),
+            Some(&b"{not json"[..]),
+            "壊れた旧 blob は消さない"
+        );
+        // 2 回目以降の起動でも**壊れた blob は残る**（不変条件 4）。読める blob なら掃除される。
+        migrate_legacy_state(&mut s);
+        assert!(s.get(LEGACY_BOOKMARKS_KEY).is_some(), "壊れた blob は掃除しない");
+        s.map.insert(
+            LEGACY_BOOKMARKS_KEY.to_string(),
+            br#"[{"url":"https://x.jp/","title":"X"}]"#.to_vec(),
+        );
+        migrate_legacy_state(&mut s);
+        assert!(s.get(LEGACY_BOOKMARKS_KEY).is_none(), "読める旧 blob は掃除する");
     }
 
     /// 旧キーが無ければ何も書かない（新規プロファイル＝Android と同じ初期状態）
