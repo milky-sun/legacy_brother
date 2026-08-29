@@ -6,10 +6,16 @@
 //!
 //! **HTTP 状態層（closure `android-http-state`・roadmap/06 §8）**: fetch は `fetchmin::fetch`
 //! を通り、Cookie jar・HTTP キャッシュ・egress guard を host（hal-host）と**同一ロジック**で
-//! 通す（永続先は [`crate::AndroidStorage`]）。egress は **常に非対話**（`interactive=false`）＝
-//! cross-site 追跡 redirect の cookie/tracking を silent strip する（同意 overlay は後続 closure
-//! ゆえ「停止して尋ねる」はしない——implement/34 §1.3）。`file://` は非対応で httpmin が
-//! `UnsupportedScheme`。
+//! 通す（永続先は [`crate::AndroidStorage`]）。`file://` は非対応で httpmin が `UnsupportedScheme`。
+//!
+//! **egress の対話 gate（closure `egress-consent-android`）**: `interactive` は **URL アンカー方式**で
+//! fetch ごとに決まる——`Session` が `arm_egress_gate` した top-level URL と **byte 一致**する fetch
+//! だけが対話（＝cross-site 追跡 hop で停止して同意ページを出す）で、サブリソースや再送は非対話
+//! （silent strip）。host（`HostNet`）と同じ分界（roadmap/21 §5・implement/35 §1.3）。
+//!
+//! **診断/操作ページの読み口（closure `android-diagnostics`）**: fetch ログ・cookie の一覧/policy・
+//! spec 再送を inherent メソッドで開ける（`hal::Net` trait は無改変）。`Session` は `SessionNet`
+//! 経由で読む（implement/36 §1.1・§1.5）。
 //!
 //! net-probe-api19 の socket/tls_stream/TimeProvider 雛形（実機 E2E 済み）からの移植。
 //! 本実装での改良（コードレビュー注意 2 点・roadmap/02:59-61）:
@@ -1586,9 +1592,13 @@ mod tests {
 
     /// **`SessionNet` の転送そのもの**を締める（設計レビュー MA-2）。`Session` は
     /// `Box<dyn SessionNet>` 越しにしか `AndroidNet` を触らないが、trait 既定は
-    /// 「空／`Err(Io)`」＝**silently ineffective に倒れる**。∴ inherent を呼ぶテストだけでは
+    /// 「no-op／空／`Err(Io)`」＝**silently ineffective に倒れる**。∴ inherent を呼ぶテストだけでは
     /// `impl SessionNet for AndroidNet` の 1 行削除が全緑で通り、実機で機能が丸ごと死ぬ。
     /// ここは **必ず `&dyn SessionNet` 越しに**呼ぶ（本番＝`jni.rs` の生成箇所と同じ seam）。
+    ///
+    /// ⚠️ **効果まで assert する**こと。`arm_egress_gate` は戻り値が無いので「呼べた」だけでは
+    /// 転送を締められない（既定が no-op なので削除しても呼べてしまう）＝コードレビュー MA-2 で
+    /// 実測された穴。gate が実際に停止し spec が回収できるところまで見る。
     #[test]
     fn session_net_forwarding_is_wired() {
         let (port, _hits) = spawn_server(|_p| {
@@ -1603,7 +1613,6 @@ mod tests {
         let boxed: Box<dyn SessionNet> = Box::new(android_net("forward"));
         let net: &dyn SessionNet = boxed.as_ref();
 
-        // arm→fetch（既存 egress 系の転送もここで一緒に締まる）
         let url = alloc::format!("http://127.0.0.1:{port}/p?utm_source=ad");
         net.arm_egress_gate(Some(&url));
         net.as_net().fetch(&url).unwrap();
@@ -1629,5 +1638,99 @@ mod tests {
 
         // set_force_revalidate は戻り値を持たないので、ここでは呼べることだけ確認する
         net.set_force_revalidate(false);
+    }
+
+    /// **egress 4 転送（`arm_egress_gate`／`take_pending_request`／`set_egress_once`／
+    /// `set_egress_policy`）を `&dyn SessionNet` 越しに、効果まで**締める（コードレビュー MA-2）。
+    ///
+    /// これらは既定が no-op／`None` なので、転送を丸ごと削っても「呼べる」テストは全緑になる
+    /// ——実測で 4 転送を削除しても 79 本すべて通った。本番で壊れると Android の対話 egress gate が
+    /// **常時 silent strip へ無音で回帰**する（closure `egress-consent-android` が丸ごと死ぬ）。
+    #[test]
+    fn session_net_egress_forwarding_has_effect() {
+        // ⚠️ ハンドラ列は**接続順**に消費されるので、gate で停止する回（hop1 を出さない）が
+        // 混ざると以降の対応がずれる。∴ ここは**パスで応答を決める**ハンドラを並べる。
+        let (port, _hits) = spawn_server(|p| {
+            (0..5)
+                .map(|_| -> Handler {
+                    Box::new(move |r: &str| {
+                        if r.starts_with("GET /track") {
+                            alloc::format!(
+                                "HTTP/1.1 302 Found\r\nLocation: http://localhost:{p}/land?utm_source=ad\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            )
+                        } else {
+                            String::from("HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                        }
+                    })
+                })
+                .collect()
+        });
+        let boxed: Box<dyn SessionNet> = Box::new(android_net("forward_egress"));
+        let net: &dyn SessionNet = boxed.as_ref();
+        let url = alloc::format!("http://127.0.0.1:{port}/track");
+
+        // ① arm_egress_gate の転送: arm した URL の fetch は **停止する**
+        //    （転送が無い＝既定 no-op なら interactive にならず素通りする）
+        net.arm_egress_gate(Some(&url));
+        assert_eq!(
+            net.as_net().fetch(&url).unwrap_err(),
+            NetError::EgressBlocked,
+            "arm_egress_gate の転送が効いていない（gate が立たない）"
+        );
+        // ② take_pending_request の転送: 停止した hop の spec が回収できる
+        //    （既定 None なら同意ページが「確認対象がありません」になり 5 択が消える）
+        net.arm_egress_gate(None);
+        let spec = net
+            .take_pending_request()
+            .expect("take_pending_request の転送が効いていない（spec が回収できない）");
+        assert_eq!(spec.url.host, "localhost");
+
+        // ③ set_egress_once の転送: 「今回だけ許可」で同じ chain が通る
+        //    （既定 no-op なら再び EgressBlocked になる）
+        net.set_egress_once(OnceDecision::Allow);
+        net.arm_egress_gate(Some(&url));
+        let res = net
+            .as_net()
+            .fetch(&url)
+            .expect("set_egress_once の転送が効いていない（once で許可されない）");
+        assert!(res.final_url.contains("utm_source"), "許可なので param が残る");
+        net.arm_egress_gate(None);
+
+        // ④ set_egress_policy の転送: 「常に許可」を入れると once 無しでも通る
+        //    （既定 no-op なら EgressBlocked のまま）
+        net.set_egress_policy("localhost", EgressPolicy::AlwaysAllow);
+        net.arm_egress_gate(Some(&url));
+        net.as_net()
+            .fetch(&url)
+            .expect("set_egress_policy の転送が効いていない（AlwaysAllow が入らない）");
+        net.arm_egress_gate(None);
+    }
+
+    /// `fetch_spec` も**上限まで詰める**（`Net::fetch` 経路だけ cap すると、再送を繰り返した
+    /// ときにログが無制限に伸びる＝§1.1 の資源予算が効かなくなる・コードレビュー MI-3）。
+    #[test]
+    fn fetch_spec_respects_log_cap() {
+        let n = MAX_REQUEST_LOG + 6;
+        let (port, _hits) = spawn_server(move |_p| {
+            (0..n + 1)
+                .map(|_| -> Handler {
+                    Box::new(|_r: &str| {
+                        String::from("HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                    })
+                })
+                .collect()
+        });
+        let net = android_net("spec_cap");
+        let url = alloc::format!("http://127.0.0.1:{port}/p");
+        net.fetch(&url).unwrap();
+        let spec = net.request_log()[0].spec.clone().unwrap();
+        for _ in 0..n {
+            net.fetch_spec(&spec).unwrap();
+        }
+        assert_eq!(
+            net.request_log().len(),
+            MAX_REQUEST_LOG,
+            "fetch_spec が cap_log を通っていない（再送でログが無制限に伸びる）"
+        );
     }
 }

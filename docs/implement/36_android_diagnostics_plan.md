@@ -135,6 +135,15 @@ BACK でアプリが終了する**（1 ページ消える）。
 （従来は `pendingPush=true` で上書きされ、BACK 由来の「積まない」が失われていた＝**先行 closure の潜在バグも同時に解消**）
 ③Java 側の分岐が 1 つ減る。
 
+**⚠️ 追補（コードレビュー MA-1）**: 上の②が成り立つのは **BLOCKED がナビゲーション由来のとき**だけ。
+同意ページ表示中の**回転・HOME 復帰**は `rerender` → `CODE_EGRESS_BLOCKED` で `onNavigated` に再入し、
+そこでは `pendingPush` が既に消費済みで `push=false`。∴ 無条件に `setGatePush(push)` すると退避値が
+**false に潰れ**、その後「許可」を踏んでも履歴が積まれず **1 ページ消える**（＝§1.7 が塞いだのと同じ故障族）。
+`onNavigated` の冒頭で `boolean fromNavigation = navInFlight;` を取り、**`fromNavigation` のときだけ
+`setGatePush(push)`** する。`rerender` は `loadUrl` を通らないので `navInFlight` を立てず、この 1 つの
+述語で「ナビ由来 / 再レイアウト由来」が正確に分かれる（`egressShown` の遷移ガードで代用すると、
+同意ページ中に始まった**新しいナビが gate された**ときに古い push 性を使ってしまう）。
+
 **却下案**: (A) `onOpenPage` だけで `setGatePush(push)` する＝入口ごとの手当てが要り、次の入口で同じ穴に落ちる。
 (B) native が「決定 re-nav の着地」を示すコードを返す＝コードが増え、再 gate の push 性は別途手当てが要る。
 (C) 同意ページ中はパネルのボタンを無効化＝「gate 中に通信ログを見る」ができなくなる（診断が要る場面はまさにそこ）。
@@ -173,10 +182,21 @@ BACK でアプリが終了する**（1 ページ消える）。
 10. `fetch_spec_resends_edited_and_appends_log`（loopback）: 再送が **wire を変え**（Cookie が消える）ログが増える。
 11. `cookie_policy_is_readable_and_persisted`（loopback・**store を消さずに開き直す**）: policy が **force-stop 跨ぎで残る**。
 12. `cookie_views_expose_metadata_without_values`: 値を持たない型で返る。
-13. **`session_net_forwarding_is_wired`**: `&dyn SessionNet` 越しに全メソッドを呼ぶ（設計レビュー MA-2）。
+13. **`session_net_forwarding_is_wired`**: `&dyn SessionNet` 越しに `request_log`／`cookie_views`／
+    `cookie_policy_list`／`set_cookie_policy`／`fetch_spec` を呼び**戻り値まで**見る（設計レビュー MA-2）。
     trait 既定は「空／`Err(Io)`」＝**silently ineffective に倒れる**ので、inherent を呼ぶテストだけでは
     `impl SessionNet for AndroidNet` の 1 行削除が全緑で通る（本番＝`jni.rs` だけがこの seam を通る）。
-14. `pagemin`: 前段 closure で網羅済み（**27 本**＝egress 5／lib 2／cookies 10／network 10）。
+14. **`session_net_egress_forwarding_has_effect`**: egress 4 転送（`arm_egress_gate`／
+    `take_pending_request`／`set_egress_once`／`set_egress_policy`）を `&dyn SessionNet` 越しに
+    **効果まで**締める（コードレビュー MA-2）。これらは既定が **no-op／`None`** なので「呼べた」
+    だけでは転送を締められず、4 転送を削除しても 79 本すべて緑だった（実測）。壊れると Android の
+    対話 egress gate が**常時 silent strip へ無音で回帰**する。
+    ⚠️ サーバのハンドラ列は**接続順**に消費されるので、gate で停止する回（hop1 を出さない）が
+    混ざると以降の対応がずれる。∴ ここは**パスで応答を決める**ハンドラを並べる。
+15. `fetch_spec_respects_log_cap`: 再送でもログ上限が効く（`Net::fetch` 経路だけ cap すると
+    再送でログが無制限に伸びる＝§1.1 の資源予算が効かなくなる・コードレビュー MI-3）。
+16. `pagemin`: **27 本**（egress 5／lib 2／cookies 10／network 10）。うち 26 本が前段 closure、
+    `policy_host_extracts_request_host` が本 closure。
 
 **ミューテーション自己点検**（配線が死んでも全緑にならないことの確認）:
 
@@ -188,6 +208,14 @@ BACK でアプリが終了する**（1 ページ消える）。
 | ④ | `internal_page_html` を常に `None` にする | ✅ 5 本 |
 | ⑤ | `about:cookie/` の傍受を削る | ✅ 1 本 |
 | ⑥ | `about:request/` の傍受を削る | ✅ 1 本 |
+| ⑦ | `impl SessionNet for AndroidNet` の **egress 4 転送**を削る | ✅ 1 本（**当初は 0 本＝コードレビュー MA-2 で発覚**） |
+| ⑧ | 内部ページ分岐の `egress_shown = false` を削る | ✅ 1 本（同 MI-2） |
+| ⑨ | `fetch_spec` の `cap_log()` を削る | ✅ 1 本（同 MI-3） |
+| ⑩ | `network_page` の param ループを `.take(1)` にする | ✅ 1 本（同 MI-4） |
+
+⚠️ **③（`request_log` 転送）が落ちても ⑦ は落ちなかった**——`request_log` は戻り値があるので
+「呼べた」テストで締まるが、`arm_egress_gate` のように**戻り値の無い転送は効果を assert しないと
+締まらない**。転送テストを書くときは「呼べる」で満足しないこと。
 
 **実機（KYV43）**:
 
@@ -205,7 +233,9 @@ BACK でアプリが終了する**（1 ページ消える）。
 
 ## 4. honest scope（本 closure でやらないこと・受け入れる劣化）
 
-- **Android の履歴・ブックマークの永続**（次項目②）。訪問 host はプロセス内のみ。
+- **Android の履歴・ブックマークの永続**（次項目②）。訪問 host はプロセス内のみ・上限 32 の
+  **FIFO（初回訪問順）で LRU ではない**。溢れても policy 設定済みの host は `Jar` 側に残るので
+  設定の解除ができなくなることは無い。
 - `about:bookmarks`／`about:history` は Android に出さない（**データが無い**）。`about:home` も出さない
   （**入口をパネルに一本化したから**——理由が違う。`about:home` 自体は host では静的 HTML で永続を要さない）。
 - **両 shell で一覧の母集合が違う**: `about:cookies` の操作 host は host＝永続履歴 ∪ policy、Android＝
@@ -254,6 +284,12 @@ gate した URL は `currentUrl` にならないので、戻るスタックに�
 | 9 | `about:network` で BACK → 元ページへ（Android の「戻る＝再フェッチ」契約どおり再取得） | ✅ |
 | 10 | **§1.7 の回帰**: `/page`→`/flaky`→`/echo` と進み BACK で `/flaky` が gate（`disp=egress-blocked`）→ 同意ページ中に `≡`→「Cookie 設定」→ BACK で **`/echo` へ戻る** | ✅ |
 
+| 11 | **コードレビュー MA-1 の回帰**: `/page` の `/track` リンク tap で gate → **回転**（rerender→BLOCKED 再入）→「このまま行く」→ `/land?utm_source=ad&keep=1` に到達 → BACK で **`/page` へ戻る** | ✅ |
+
 **10 の判別力を実測で確認した**（修正が no-op でないことの立証）: §1.7 の Java 変更だけを一時的に
 revert して APK を作り直し同じ手順を踏むと、BACK が `/echo` を飛ばして **`/page`** を表示した
 （＝設計レビュー MA-1 が指摘した「履歴から 1 ページ消える」を実機で再現）。確認後に修正を戻して再ビルド。
+
+**11 は「回転を挟む」ことが本質**。10 と同じ手順でも回転を挟まなければ通ってしまう（＝10 だけでは
+コードレビュー MA-1 を捕まえられなかった）。`rerender` 由来の `CODE_EGRESS_BLOCKED` 再入が
+`gatePush` を潰す経路は、**同意ページ表示中に画面構成が変わる操作**を混ぜて初めて踏める。

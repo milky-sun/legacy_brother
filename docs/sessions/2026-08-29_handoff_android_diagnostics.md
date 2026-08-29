@@ -9,9 +9,9 @@
 | closure | commit | 一言 |
 |---|---|---|
 | `internal-pages-shared` | `19bee26` | `about:network`／`about:cookies` の生成と決定リンクの解釈・適用を `pagemin` へ移設（host 完結・挙動保存を機械的に立証） |
-| `android-diagnostics` | `1110678` ほか | Android で `about:network`（通信ログ＋再送）と `about:cookies`（per-host cookie 可否）を出す。**実機 10 項目検証済** |
+| `android-diagnostics` | `1110678` ほか | Android で `about:network`（通信ログ＋再送）と `about:cookies`（per-host cookie 可否）を出す。**実機 11 項目検証済** |
 
-`cargo test --workspace`（`--test-threads=1`）**519 緑**（セッション開始時 496）。APK ビルド成功・**本セッション由来 clippy ゼロ**。
+`cargo test --workspace`（`--test-threads=1`）**521 緑**（セッション開始時 496）。APK ビルド成功・**本セッション由来 clippy ゼロ**。
 
 ## 1. `internal-pages-shared`（前段・host 完結）
 
@@ -62,7 +62,25 @@ Minor では「§1.4 の根拠が事実誤認（Android に永続層は**在る*
 §7.3 だけでなく **§2 が SoT**」「`about:network` は cookie 値と curl を平文表示する（`about:cookies` の
 秘匿方針と非対称）」などを回収した。
 
-## 4. 実機検証（KYV43・10 項目・すべて ✅）
+### 3.1 コードレビューも REQUEST_CHANGES（Major 2）
+
+- **MA-1（実機で再現）**: §1.7 の修正には**穴が残っていた**。同意ページ表示中の**回転・HOME 復帰**は
+  `rerender` → `CODE_EGRESS_BLOCKED` で `onNavigated` に再入し、そこでは `pendingPush` が消費済みで
+  `push=false`。∴ 無条件の `setGatePush(push)` が退避値を潰し、**§1.7 が塞いだのと同じ「1 ページ消える」**が
+  回転を挟むと起きる。回収＝`onNavigated` 冒頭で `boolean fromNavigation = navInFlight;` を取り、
+  **ナビ由来のときだけ** `setGatePush`（`rerender` は `loadUrl` を通らないので `navInFlight` を立てない）。
+- **MA-2（実測）**: 「回収した」と宣言していた転送テストは `arm_egress_gate` を**呼ぶだけ**で効果を見て
+  おらず、**egress 4 転送を丸ごと削除しても 79 本すべて緑**だった。壊れると Android の対話 egress gate が
+  **常時 silent strip へ無音で回帰**する。回収＝`session_net_egress_forwarding_has_effect`（gate が実際に
+  停止し spec が回収でき、`once`／`AlwaysAllow` で通ることまで assert）。
+- Minor＝`net.rs` モジュール doc が「egress は常に非対話」と嘘のまま（先行 closure の取りこぼし）／
+  内部ページ着地の `egress_shown=false` が無テスト／`fetch_spec` の `cap_log` が無テスト／
+  移設で pagemin 側の assert が 3 件弱まっていた（挙動保存自体は独立に byte オラクルで再検証され成立）。
+
+**教訓**: **戻り値の無い転送は「呼べた」では締まらない**。`request_log`（戻り値あり）の削除は落ちるのに、
+`arm_egress_gate`（no-op 既定）の削除は落ちなかった。転送テストは**効果**まで assert する。
+
+## 4. 実機検証（KYV43・11 項目・すべて ✅）
 
 詳細は [`implement/36 §6`](../implement/36_android_diagnostics_plan.md)。判定は**サーバ側のリクエストログ**で行った
 （画面だけ見ても「本当に wire が変わったか」は分からない）。
@@ -73,7 +91,9 @@ Minor では「§1.4 の根拠が事実誤認（Android に永続層は**在る*
   gate した URL は `currentUrl` にならないので、「BACK で戻った先が gate する」状況は
   **一度は着地する endpoint** が無いと作れない。
 - **修正の判別力も実測**: §1.7 の Java 変更だけを revert した APK では BACK が `/echo` を飛ばして
-  `/page` を表示した（＝MA-1 を実機で再現）。
+  `/page` を表示した（＝設計レビュー MA-1 を実機で再現）。
+- **コードレビュー MA-1 の回帰（項目 11）は「回転を挟む」ことが本質**。同じ手順でも回転が無ければ
+  通ってしまう＝項目 10 だけでは捕まえられなかった。
 
 ## 5. 次のおすすめ順
 
@@ -121,6 +141,12 @@ Minor では「§1.4 の根拠が事実誤認（Android に永続層は**在る*
 - **修正が no-op でないことを実機で示す**: 修正版が通っただけでは「元から通っていた」可能性が残る。
   変更だけを revert した APK で**同じ手順が落ちる**ことを確認して初めて、試験に判別力があると言える
   （ホスト側のミューテーション自己点検と同じ発想を実機へ持ち込む）。
+- **戻り値の無い転送は「呼べた」では締まらない**: `request_log`（戻り値あり）の転送を削ると落ちるのに、
+  `arm_egress_gate`（既定 no-op）の転送は削っても全緑だった。**既定が silently ineffective に倒れる
+  trait メソッドは、効果まで assert しないとテストが存在しないのと同じ**。
+- **穴を塞いだ形が、別の入口で同じ穴を作っていないか**: §1.7 は「入口が増えても正しい」形にしたが、
+  `rerender` という**ナビでない通知**が同じ枝に再入することを見落としていた。「入口」を数えるとき、
+  ユーザー操作だけでなく**システム由来の再入**（回転・復帰）も入口として数える。
 - **判定はサーバ側のログで取る**: 「cookie を外して再送」が効いたかは画面では分からない。
   **受信側が何を受けたか**を出すエンドポイント（`/echo`）を用意すると、UI の見た目と enforce の実態を
   切り分けられる。

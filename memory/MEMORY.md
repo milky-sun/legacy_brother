@@ -12,11 +12,11 @@
 
 ## 現在の入口
 
-- **セッション再開はまず handoff**: `docs/sessions/2026-08-29_handoff_android_diagnostics.md`（**現在の入口・夜間=無人/自律実行想定**）＝本セッションで **2 closure 完遂**（`internal-pages-shared`＋`android-diagnostics`・**519 緑**・セッション開始時 496・後者は**実機 10 項目検証済**）。
+- **セッション再開はまず handoff**: `docs/sessions/2026-08-29_handoff_android_diagnostics.md`（**現在の入口・夜間=無人/自律実行想定**）＝本セッションで **2 closure 完遂**（`internal-pages-shared`＋`android-diagnostics`・**521 緑**・セッション開始時 496・後者は**実機 11 項目検証済**）。
   - **⚠️user 確定（2026-08-29）＝Android 4 機体は調達不可・手元最低は Android 6（API23）・実機は KYV43/Android 7.1.2/API25**。∴ 下限 API19 の担保はビルド＋bionic シンボル照合のみ、**実機検証は API25 が下限**（正典＝roadmap/02 冒頭・[[android-build-toolchain]]）。
   - **`internal-pages-shared`（前段・host 完結）**: `about:network`／`about:cookies` の生成と**決定リンクの解釈・適用**を `pagemin` へ移設し、ページ 1 つ 1 モジュール（egress/network/cookies）へ整理（[[shared-crate-scope-lens]]）。挙動保存＝関数単位 diff で残差ゼロ＋唯一の非機械的変更は byte 同一テストで固定。
   - **`android-diagnostics`**: Android で `about:network`（通信ログ＋再送）と `about:cookies`（per-host cookie 可否）が出る。`AndroidNet` に host と対称な読み口（log/cookie/`fetch_spec`）・`Session` に **net を経由しない内部ページ経路**と 2 傍受・Java は**入口ボタン 2 つだけ**（表は Java で書かない）。**roadmap/22 §2・§7.3 の「タブ」からの意図的逸脱**。
-  - **設計レビュー最重要 MA-1**＝同意ページからパネル経由で抜けると**履歴が 1 ページ消え BACK でアプリ終了**。回収＝`gatePush` を着地側でなく**発火側で消費**（`onLink` が決定リンクへ引き継ぐ）＝入口が増えても壊れず、再 gate 時の push 性喪失（先行 closure の潜在バグ）も解消。実機で**修正前の欠陥再現まで実測**（[[device-regression-discrimination]]）。
+  - **設計レビュー最重要 MA-1**＝同意ページからパネル経由で抜けると**履歴が 1 ページ消え BACK でアプリ終了**。回収＝`gatePush` を着地側でなく**発火側で消費**（`onLink` が決定リンクへ引き継ぐ）＝入口が増えても壊れず、再 gate 時の push 性喪失（先行 closure の潜在バグ）も解消。実機で**修正前の欠陥再現まで実測**（[[device-regression-discrimination]]）。**コードレビューはさらに 2 Major**＝①その修正にも穴（同意ページ中の**回転**は `rerender`→BLOCKED 再入で `gatePush` を潰す）→ナビ由来のときだけ書く ②**戻り値の無い転送は「呼べた」では締まらない**（egress 4 転送を全削除しても全緑だった）。
   - **次のおすすめ順＝①Android shell 永続（⚠️`shell-host/src/resource_policy.rs` 370 行を Java へ再実装しない＝no_std core へ昇格＋狭い JNI 操作）②architecture 昇格（roadmap/24 は実3・06/21/22/23 も検証済部分あり）③host follow-up（後続 hop spec ログ化・same-site 再付与の enforce・内部ページの `#` アンカー・内部ページを履歴に積まない検討）④C ビューポート描画／POST・Referer**。
   - ⚠️既知フレーク＝並列複数 crate 実行で稀に shell-host 既存永続テストが env ベース TestProfile 競合で失敗（`--test-threads=1` は常緑）。
 

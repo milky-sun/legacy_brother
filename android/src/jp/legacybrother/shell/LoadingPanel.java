@@ -20,7 +20,7 @@ import java.util.List;
  * ユーザー確定の overlay 形式）。動画オーバーレイ（{@link VideoOverlayManager}）と同じく通常 View
  * として SurfaceView コンテンツの上に合成される。本増分は **Loading タブ（画像）のみ**——
  * 現ページの画像候補 manifest を列挙し、per-item「取得」＋「全取得」で opt-in ローダーとして
- * 取得させる（roadmap/22 §3・§6 no-JS では自動取得しない＝止まっているので「Pause して選ぶ」が自明）。
+ * 取得させる（本文リストは画像のみ。診断/設定は下記の入口ボタン 2 つ）（roadmap/22 §3・§6 no-JS では自動取得しない＝止まっているので「Pause して選ぶ」が自明）。
  *
  * <p><b>繰り延べ（follow-up policy-store-android）</b>: 「常に全取得」の再訪保持・blacklist・
  * wildcard 昇格は Android 永続層（未実装）が要るため本増分では出さない。

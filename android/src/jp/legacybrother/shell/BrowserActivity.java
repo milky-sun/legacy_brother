@@ -336,6 +336,11 @@ public final class BrowserActivity extends Activity
 
     @Override
     public void onNavigated(String url, String title, int code, boolean truncated) {
+        // **この通知がナビゲーション由来か再レイアウト（rerender）由来か**。rerender は
+        // loadUrl を通らないので navInFlight を立てない。同意ページ表示中の回転・HOME 復帰は
+        // rerender→CODE_EGRESS_BLOCKED で再入するため、この区別が無いと gate の退避値
+        // （gatePush）を「ナビでない通知」が上書きしてしまう（コードレビュー MA-1）。
+        boolean fromNavigation = navInFlight;
         navInFlight = false;
         // pendingPush は必ず先頭で消費する（cancel 経路で持ち越すと再取得先自身を積んでしまう）。
         boolean push = app.takePendingPush();
@@ -346,9 +351,14 @@ public final class BrowserActivity extends Activity
             if (!app.isEgressShown()) {
                 app.setSavedScrollY(lastScrollY);
             }
-            // gate されたナビの push 性を退避する（決定後の着地で復元）。捨てると、BACK 由来や
-            // ⟳ 由来（push しないナビ）が gate された後の着地で**余計な履歴が積まれる**。
-            app.setGatePush(push);
+            // gate で中断したナビの push 性を退避する（決定リンクが onLink で引き継ぐ）。捨てると、
+            // BACK 由来や ⟳ 由来（push しないナビ）が gate された後の着地で**余計な履歴が積まれる**。
+            // ⚠️ **ナビ由来の通知でだけ書く**——rerender 由来（回転・復帰）では push が常に false
+            // （pendingPush は最初の gate で消費済み）で、書くと退避値が潰れて逆に**履歴が
+            // 1 ページ消える**（コードレビュー MA-1・実機は「リンクで gate→回転→許可→BACK」で再現）。
+            if (fromNavigation) {
+                app.setGatePush(push);
+            }
             app.setEgressShown(true);
             // cancel の再取得**自身が gate した**場合、この枝で早期 return するため、
             // 復元フラグを落としておかないと次に着地した別ページへ scrollTo が飛ぶ。

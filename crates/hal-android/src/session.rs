@@ -36,8 +36,12 @@ pub const CODE_EGRESS_BLOCKED: i32 = -10;
 /// Java が gate 前ページを push 無しで再取得する（implement/35 §1.4）。
 pub const CODE_EGRESS_CANCELLED: i32 = -12;
 
-/// `about:cookies` の操作対象として憶える top-level host の上限（古い順に捨てる）。
-/// 一覧の長さ＝タップ対象の数なので、大きすぎると押せない UI になる（RAM ではなく可読性の上限）。
+/// `about:cookies` の操作対象として憶える top-level host の上限。一覧の長さ＝タップ対象の数
+/// なので、大きすぎると押せない UI になる（RAM ではなく可読性の上限）。
+///
+/// **FIFO（初回訪問順）であって LRU ではない**——再訪しても順序を更新しないので、
+/// 32 件を超えると「よく行くが最初に訪れた host」から落ちる。落ちても **policy を設定済みなら
+/// `Jar::policy_list()` 側に残って一覧に出る**ので、設定の解除ができなくなることは無い。
 const MAX_VISITED_HOSTS: usize = 32;
 
 /// フォントバイト列を貸すだけの FontProvider（create で受けた TTF を ensure_font に渡す用）。
@@ -1490,6 +1494,14 @@ mod tests {
         assert_eq!(s.navigate("http://site.test/track", 320, 1.0), CODE_EGRESS_BLOCKED);
         // 同意ページを離れる遷移（cookie 決定）
         assert_eq!(s.navigate("about:cookie/deny/e.jp", 320, 1.0), CODE_OK);
+        // **`egress_shown` も落ちている**——残ると回転（rerender）で BLOCKED を返し、Java が
+        // 「同意ページ表示中」に戻ってアドレスバー更新が止まり BACK が「やめる」扱いになる
+        // （コードレビュー MI-2）。code に状態が載っているのでここで観測できる。
+        assert_eq!(
+            s.rerender(320, 1.0),
+            CODE_OK,
+            "内部ページ着地後も egress_shown が立ったまま（回転で同意ページ扱いに戻る）"
+        );
         // 以後の決定リンクは「揃わない」＝cancel 扱いで、古い top へ再ナビしない
         assert_eq!(
             s.navigate("about:egress/allow", 320, 1.0),

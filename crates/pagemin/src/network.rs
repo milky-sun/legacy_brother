@@ -229,7 +229,9 @@ mod tests {
         assert!(!page.contains(REQUEST_PREFIX));
     }
 
-    /// 送出記述子がある行には 4 種の再送リンクが出る（綴りは REQUEST_PREFIX が唯一の正）
+    /// 送出記述子がある行には 4 種の再送リンクが出る（綴りは REQUEST_PREFIX が唯一の正）。
+    /// **param 個別除去は 2 個目以降にも出す**（ループを `.take(1)` にしても気付けるように固定
+    /// ＝コードレビュー MI-4 で移設時に落ちていた assert の復元）。
     #[test]
     fn record_lists_resend_links() {
         let page = network_page(&[rec()]);
@@ -237,6 +239,10 @@ mod tests {
         assert!(page.contains(&format!("{REQUEST_PREFIX}nocookie/0")));
         assert!(page.contains(&format!("{REQUEST_PREFIX}noparams/0")));
         assert!(page.contains(&format!("{REQUEST_PREFIX}dropparam/0/0")));
+        assert!(
+            page.contains(&format!("{REQUEST_PREFIX}dropparam/0/1")),
+            "2 個目の param にも個別除去リンクが要る: {page}"
+        );
     }
 
     /// `parse_resend` の全分岐と不正形（未知 action・非数値・余剰要素・欠落）

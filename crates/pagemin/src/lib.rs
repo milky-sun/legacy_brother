@@ -8,10 +8,11 @@
 //!
 //! `#![no_std]`＋alloc。依存＝`engine`（**`escape_html` 1 関数のため**——複製すると内部ページの
 //! エスケープ規則が 2 つになるので依存を張る）・`httpmin`（`RequestSpec`/`Source`/`to_curl`/
-//! `strip`/`apply_edit`）・`fetchmin`（`RequestRecord`/`CookieView`/`CookiePolicy`）。
-//! hal-android は 3 つとも直接依存済み、shell-host は `engine` に直接依存し httpmin/fetchmin 型には
-//! hal-host の再エクスポート経由で届く（同一 crate インスタンス）＝**engine/httpmin/fetchmin への
-//! 新規の依存辺は増えない**（新規辺は 2 つの shell → pagemin のみ）。逆流も循環も無い。
+//! `strip`/`apply_edit`）・`fetchmin`（`RequestRecord`/`CookieView`/`CookiePolicy`）・
+//! `urlmin`（`Url::parse`＝操作キー抽出）。
+//! hal-android は 4 つとも直接（または既存の依存経由で）到達済み、shell-host は `engine` に直接
+//! 依存し httpmin/fetchmin 型には hal-host の再エクスポート経由で届く（同一 crate インスタンス）
+//! ＝**新規の依存辺は増えない**（新規辺は 2 つの shell → pagemin のみ）。逆流も循環も無い。
 //!
 //! ## 決定リンクの契約
 //! 内部ページのリンクは `about:<page>/<decision>` 形で、**shell が prefix で傍受**する

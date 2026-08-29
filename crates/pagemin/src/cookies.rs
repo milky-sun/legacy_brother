@@ -195,12 +195,15 @@ mod tests {
         }
     }
 
-    /// 対象 host ゼロなら決定リンクを出さない（押せない選択肢を偽らない）
+    /// 対象 host ゼロなら決定リンクを出さない（押せない選択肢を偽らない）。
+    /// **3 つの空 hint をすべて固定**する（コードレビュー MI-4 で移設時に落ちていた assert の復元）。
     #[test]
     fn no_hosts_no_links() {
         let page = cookies_page(&[], &[], &[]);
         assert!(!page.contains(COOKIE_PREFIX));
-        assert!(page.contains("設定対象のサイトがありません"));
+        assert!(page.contains("すべて既定"), "ポリシー無しの hint");
+        assert!(page.contains("設定対象のサイトがありません"), "操作 host 無しの hint");
+        assert!(page.contains("まだありません"), "cookie 無しの hint");
     }
 
     /// 保管 cookie は **値を出さない**（domain/name/path/フラグのみ）
@@ -238,13 +241,16 @@ mod tests {
         assert_eq!(merge_policy_hosts(&hist, &pol), vec!["a.jp", "b.jp", "c.jp"]);
     }
 
-    /// host・cookie 名は HTML エスケープされる
+    /// host・cookie domain・**cookie 名**は HTML エスケープされる
+    /// （name の検査はコードレビュー MI-4 で移設時に落ちていた assert の復元）。
     #[test]
     fn cookies_page_escapes() {
         let page = cookies_page(&["<b>".to_string()], &[view("<i>", "<s>")], &[]);
         assert!(!page.contains("<b>"));
         assert!(!page.contains("<i>"));
+        assert!(!page.contains("<s>"), "cookie 名を escape");
         assert!(page.contains("&lt;b&gt;"));
+        assert!(page.contains("&lt;s&gt;"));
     }
 
     #[test]
