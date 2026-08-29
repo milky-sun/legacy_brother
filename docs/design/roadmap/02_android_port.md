@@ -165,7 +165,11 @@ Content-Encoding ＝ いずれも `Io`（redirect 上限超過を `Io` にする
   - `void destroy(long h)` — Session 解放（以後そのハンドルは無効）。
   - **エラーコード表**（navigate/rerender の戻り値。負値は必ず Java 側で `Log.e`）:
     0=成功／-1 Dns／-2 Connect／-3 Tls／-4 Timeout／-5 Io／-6 UnsupportedScheme／
-    -7 UnsupportedContent／-8 InvalidUrl／-9 内部状態エラー（rerender で Document 未保持等）。
+    -7 UnsupportedContent／-8 InvalidUrl／-9 内部状態エラー（rerender で Document 未保持等）／
+    **-10 egress gate 停止＝同意ページ表示中**（`navigate` だけでなく **`rerender` もこの状態では返す**
+    ——Java が code から状態を導出できるように。closure `egress-consent-android`）／
+    **-12 egress 同意「やめる」**（画面は同意ページのまま。Java が gate 前ページを push 無しで再取得する）。
+    ⚠️ `framePixels` の戻り値は**別コード空間**で -10=非 direct／-11=容量不足を使う（上記と無関係）。
     `create` の失敗（フォント parse 不能等）はハンドル 0 を返す。
   - シンボルは JNI 命名規約の静的解決（`Java_jp_legacybrother_shell_NativeEngine_create` 形式・
     RegisterNatives 不使用）。`JNI_OnLoad` は `JNI_VERSION_1_6` を返す（API19 で可）。Java 側は

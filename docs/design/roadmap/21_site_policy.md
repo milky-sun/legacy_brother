@@ -90,25 +90,26 @@ cookie 可否と自動取得は既存フックへの gate 追加で素直に済�
 
 **サブリソースは prompt しない**（scope）: 画像・CSS の redirect が Gate 該当なら silent に Strip（既定）または deny。全画像の egress を尋ねると使い物にならないため。top-level のみ対話。
 
-### ⚠️ Android の platform 逸脱（起票・closure `egress-consent-android` 待ち） [2026-8-29-android-http-state]
+### Android の実装（as-built・closure `egress-consent-android`） [2026-8-29-egress-consent-android]
 
-🔗依存: android-http-state（Android を fetchmin 経路へ載せた＝[`roadmap/06 §8.1`](06_http_state.md)）
+🔗依存: android-http-state（Android を fetchmin 経路へ載せた＝[`roadmap/06 §8.1`](06_http_state.md)）; internal-pages（内部ページのリンク解決＝[`roadmap/24`](24_internal_pages.md)）
 
-Android（hal-android）は fetchmin 経由になった（2026-08-29）が、**同意 overlay をまだ持たない**ため
-`EgressGuard.interactive` を **常に false に固定**している。∴ 上記の確定契約に対して次の逸脱がある:
+Android も **本節の確定契約どおり**に動く（2026-08-29・実機 KYV43 検証済・[`implement/35`](../../implement/35_egress_consent_android_plan.md)）。
+`android-http-state` の時点で残っていた逸脱（同意 UI が無いため top-level でも silent strip・
+「今回だけ許可」も「常に許可」も選べない）は**解消済み**。
 
-- **top-level でも Gate（停止して尋ねる）が起きない**——cross-site 追跡 hop は top-level でも silent Strip。
-  ナビゲーションが詰まらない代わりに、**ユーザーは「今回だけ許可」も「常に許可」も選べない**
-  （host には Stop＋同意＋`AlwaysAllow`/`AlwaysStrip` がある）。
-- 機能面の帰結: リンク短縮・クリック計測を経由する cross-site redirect の着地で**セッション cookie が
-  黙って落ち、回避手段が無い**（そのサイトへログイン状態で入れない）。fail-closed（privacy 側）ではあるが、
-  [`DEVELOPMENT §1.2`](../DEVELOPMENT.md)「何を運ぶかを site 単位でユーザーが選べる」は Android では未成立。
-- **観測は可能**: strip が起きた回数は logcat の `egress_strip=N` に出る（`EgressGuard::take_stripped`）。
-  「黙って剥がしたことすら分からない」状態は避けてある。
-
-解消＝**同意 overlay（Android）closure**で `arm_egress_gate`／`take_pending_request`／`set_egress_once`／
-`set_egress_policy` を JNI＋Java overlay へ配線し、host と同じ 5 択（go/strip/常に許可/常に strip/やめる）を出す。
-`policy-panel` 系の Android UI（cookie/network タブ）と同じ increment に載せるのが自然。
+- **同意 UI は Java の overlay でなく、host と同じ「内部生成 HTML＋`about:egress/*` リンク傍受」**。
+  `Session::navigate` が決定リンクを傍受し、ページ生成と決定の解釈は共有 crate `pagemin` が持つ
+  （両 shell が同一の文言・選択肢・綴りを使う＝drift しない）。**Java に新規 UI はゼロ**。
+- gate のアンカーは host と同じ URL 方式（`Session::navigate_inner` が `engine.load` へ渡すのと
+  **byte 同一**の URL で `arm_egress_gate`）。arm の寿命は 1 ナビゲーション。
+- **「やめる」は Java が gate 前ページを push 無しで再取得**する（Session に Document を退避しない＝
+  [`architecture/01 §8`](../architecture/01_engine_pipeline.md) の「Android は Document を保持せず再フェッチ」と整合）。
+  スクロール位置は Java が gate 着地時に退避して復元する。
+- 履歴は **「着地してから積む」**（gate で着地しなかったナビが戻るスタックに幽霊を残さない）。
+  同意ページでの BACK は「やめる」と同義。
+- 残（本 closure の範囲外）: `about:network`/`about:cookies` の Android 対応・cookie/resource policy の
+  操作 UI・`EgressPolicy` を `Prompt` へ戻す UI（host にも無い）・cancel での動画再生状態の復元。
 
 ## 6. auto-fetch の per-site 記憶 [2026-7-22-site-policy]
 

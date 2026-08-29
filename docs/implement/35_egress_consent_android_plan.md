@@ -1,6 +1,6 @@
 # implement/35 — Android の egress 同意（内部ページ機構の修理＋pagemin 共有化）
 
-> 状態: 実1 Plan済（改訂 5・独立設計レビュー Round1〜5 の REQUEST_CHANGES を反映。engine 修理＝ステップ 1 は実装済 commit `3906604`・`pagemin`＝ステップ 2 は作業中） · 最終更新: 2026-08-29 · SoT: [`roadmap/21 §5`](../design/roadmap/21_site_policy.md)（egress gate の確定契約・Android 逸脱の起票）＋[`roadmap/24`](../design/roadmap/24_internal_pages.md)（内部ページ機構＝本 closure で起票）
+> 状態: 実3 検証済（実機 KYV43・2026-08-29） · 最終更新: 2026-08-29 · SoT: [`roadmap/21 §5`](../design/roadmap/21_site_policy.md)＋[`roadmap/24`](../design/roadmap/24_internal_pages.md)（本 doc は実装記録） · 最終更新: 2026-08-29 · SoT: [`roadmap/21 §5`](../design/roadmap/21_site_policy.md)（egress gate の確定契約・Android 逸脱の起票）＋[`roadmap/24`](../design/roadmap/24_internal_pages.md)（内部ページ機構＝本 closure で起票）
 > **これは何か**: closure **`egress-consent-android`** の実装計画。`android-http-state`（[`implement/34`](34_android_http_state_plan.md) §1.4）で Android の egress を **常時非対話 silent strip** に固定した platform 逸脱を解消する。
 > **⚠️ 着手前の実測で、より深い欠陥が見つかった**（§1.0）——`about:` 内部ページのリンクは **engine で解決されず消える**ため、host 側の `about:egress`／`about:network`／`about:cookies` の**決定リンクは元からクリック不能**だった。本 closure はまずそこを直す。
 > 実機＝KYV43 / Android 7.1.2 / API25（serial `179609313184`）。
@@ -338,3 +338,52 @@ scroll 復元）を行う。Android のダイアログの作法（BACK＝取り�
 - **cancel の再フェッチを避ける最適化**（Document 退避）——architecture/01 §8 の Android 契約
   「Document を保持せず再フェッチ」に沿って**採らない**判断（§1.4）。
 - architecture/01 のリンク契約の昇格（検証後・[`roadmap/24`](../design/roadmap/24_internal_pages.md) の昇格予約）。
+
+## 7. as-built（実装済み・commit）
+
+| commit | 内容 |
+|---|---|
+| `3906604` | fix(engine): 内部生成ページの `about:` リンクが消える欠陥を修理（`make_link` の `about:` 限定フォールバック＋テスト 2 本） |
+| `cd37cef` | feat: `crates/pagemin` 新設（内部ページの HTML と決定リンクの解釈・テスト 7 本） |
+| `1ae6060` | refactor: shell-host の内部ページ生成を pagemin へ移設（意図的変更 2 点を宣言・残差ゼロ） |
+| `890622a` | feat: Android の同意フロー配線（`AndroidNet` の gate・`Session` の状態機械・Java の code 分岐） |
+| `5f60c88` | fix: 独立コードレビュー回収（`AndroidNet` の E2E テスト・履歴 push の取りこぼし ほか） |
+
+`cargo test --workspace`（`--test-threads=1`）**496 緑**。engine 以外の core（dom/html/css/style/layout/
+paint/hal/httpmin/fetchmin/storemin/urlmin）**差分ゼロ**。本 closure 由来 clippy ゼロ。
+
+### 7.1 実機検証（KYV43・API25・2026-08-29）
+
+| # | 検証 | 実測 |
+|---|---|---|
+| 1 | gate 停止＋開示 | logcat `disp=egress-blocked`／画面に宛先・`Cookie: sid=abc123`・`param: utm_source=ad`・curl 相当 |
+| 2 | **5 択がタップできる** | 5 本ともリンクとして描画（engine 修理が効いている＝roadmap/24 §2） |
+| 3 | このまま行く | `/land?utm_source=ad&keep=1` に **Cookie 付き**（`egress_strip=0`） |
+| 4 | 外して行く | `/land?keep=1`・**Cookie ヘッダ無し**（`egress_strip=1`） |
+| 5 | やめる | gate 前ページへ（cancel の再取得は `disp=cache-hit` で wire 不発） |
+| 6 | 常に許可 | 以後 gate 無し・**`am force-stop` → 再起動後も出ない**（policy 永続） |
+| 7 | 同意ページで BACK | 「やめる」と同義（gate 前ページへ）。さらに BACK で 1 つ前＝**履歴が壊れない** |
+| 8 | 回転 | 同意ページが新幅で再レイアウト／回転後の「やめる」も gate 前ページへ（`rerender` の BLOCKED が効いている） |
+| 9 | アドレスバー | gate 中も**回転後も** gate 前 URL のまま（`about:egress` にならない） |
+| 10 | **再 gate** | 2 段 chain で `once` 消費後に再び停止／その状態の「やめる」も gate 前ページへ |
+| 11 | **スクロール復元** | gate 前と cancel 後のスクリーンショットが **byte 同一** |
+| 12 | 履歴（回収後） | gate→許可→着地→BACK で gate 前→BACK で 1 つ前（1 ナビ 1 エントリ・幽霊も重複も無い） |
+
+### 7.2 実機でしか出なかった欠陥（ホストテストの穴を含む）
+
+1. **同意ページが「確認対象がありません」＝決定リンク 0 本**——`arm_egress_gate(None)`（解除）が
+   `clear_pending` も呼んでいたため、`EgressBlocked` 直後の解除で gate hop の spec が消えていた。
+   ⚠️ ホストテストは mock が**常に spec を返す**実装だったため取り逃がした。mock を実 `EgressGuard` の
+   意味論（on_gate で積む／take で 1 回／arm で消える）に直し、**テストの順序も実フロー
+   （fetch→arm 解除→spec 回収）に合わせて**初めてミューテーションで落ちるようになった。
+2. **回転でアドレスバーが `INITIAL_URL` に戻る**——Activity 再生成時の初期化が固定値だった。
+   `app.currentUrl()` から初期化する形へ。
+
+### 7.3 独立レビュー
+
+- **設計レビュー 5 ラウンド**（すべて REQUEST_CHANGES → 反映）。主な設計変更＝①決定リンクが engine で
+  消える欠陥の発見と修理方針の確定 ②`prev`（Document 退避）の廃止と「cancel は再取得」への転換
+  ③履歴 push の遅延 ④scroll 退避点の是正 ⑤`egress_shown` を Session に置き `rerender` も BLOCKED を返す。
+- **コードレビュー**＝**APPROVE with minor** → 全件回収（`5f60c88`）。最重要は **MA-1＝`AndroidNet` の
+  egress 配線が完全に無テスト**（機能を丸ごと殺す 3 ミューテーションが全緑のまま通った）で、
+  実 loopback を使った E2E テスト 3 本を追加し 3 件とも落ちることを実測した。

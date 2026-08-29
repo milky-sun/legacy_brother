@@ -1,6 +1,6 @@
 # 内部ページ機構（about: の生成・リンク解決・傍受） [2026-8-29-egress-consent-android]
 
-> 状態: 実2b 実装済・検証要（§2 の engine 修理は commit `3906604` で実装済＝テスト 2 本つき。`pagemin`〔§3 第 1 弾〕は crate＋テスト 7 本が commit `cd37cef` で入り、残は shell-host 移設と Android 配線＝closure `egress-consent-android`） · 最終更新: 2026-08-29 · SoT: このdoc
+> 状態: 実3 検証済（§2 の engine 修理＝commit `3906604`＋テスト 2 本／`pagemin` 第 1 弾＝`cd37cef`・移設 `1ae6060`／Android 配線＝`890622a`・レビュー回収 `5f60c88`。**実機 KYV43 で内部ページの 5 択タップまで検証済**） · 最終更新: 2026-08-29 · SoT: このdoc
 > **昇格予約**: 実装・検証済で ①[`architecture/01 §URL 解決`](../architecture/01_engine_pipeline.md) の**リンク契約**へ「内部生成ページ（基底パース不能）の `about:` href は verbatim に通す」を追記し、同 doc の「辿るのは http/https/file のみ」条項に「基底パース可能なページに適用。内部生成ページの `about:` 内部リンクは shell が傍受する例外」を明記 ②[`architecture/00 §クレート構成`](../architecture/00_overview.md) の crate 一覧へ `pagemin` を追記 ③[`GLOSSARY`](../GLOSSARY.md) の closure 台帳へ `egress-consent-android`（実施 closure）を追記し `pagemin` の在処を記す ④本 doc を撤去。
 > **核心**: shell が自前生成して描く「内部ページ」（エラーページ・`about:network`・`about:cookies`・egress 同意）は、**engine のリンク解決契約の穴に落ちていて決定リンクがクリックできない**。この穴を engine 側で塞ぎ、ページ生成を **shell 共通の no_std crate `pagemin`** に集約する。
 > 前提 doc: [`architecture/01`](../architecture/01_engine_pipeline.md)（URL 解決・リンク領域）・[`roadmap/21 §5`](21_site_policy.md)（egress 同意の 5 択）・[`roadmap/23`](23_request_spec.md)（再送リンク）。

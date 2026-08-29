@@ -1,7 +1,7 @@
 # Cookie と HTTP キャッシュ — HTTP 状態層 [2026-7-17-http-state]
 
 > 状態: 実3 検証済 · 最終更新: 2026-08-29 · SoT: このdoc（設計レビュー APPROVE→ホスト側は [`implement/14`](../../implement/14_http_state_plan.md)、**Android 配線（§8）は [`implement/34`](../../implement/34_android_http_state_plan.md)＝実装・独立レビュー回収・実機（KYV43/API25）検証まで完了**〔closure `android-http-state`・2026-08-29〕。残＝architecture 昇格 ratify のみ）
-> **昇格予約**: 設計確定・実装・検証済で [`architecture/02`](../architecture/02_hal_contract.md) へ吸収する——①§trait 契約の表へ `Storage::remove` 追記 ②§ホスト実装の Net 行を httpmin 経路へ書き換え ③新節「HTTP 状態層（Cookie・キャッシュ）」を追加 ④§Android 実装に `AndroidStorage`（libc・storemin 共有）と「Android は egress 常時非対話」を記録。crate 一覧（[`architecture/00 §クレート構成`](../architecture/00_overview.md)）へ **`fetchmin` と `storemin`** を追記し、本 doc を撤去。
+> **昇格予約**: 設計確定・実装・検証済で [`architecture/02`](../architecture/02_hal_contract.md) へ吸収する——①§trait 契約の表へ `Storage::remove` 追記 ②§ホスト実装の Net 行を httpmin 経路へ書き換え ③新節「HTTP 状態層（Cookie・キャッシュ）」を追加 ④§Android 実装に `AndroidStorage`（libc・storemin 共有）と「Android の egress は top-level 対話 gate／サブリソースは silent strip」を記録。crate 一覧（[`architecture/00 §クレート構成`](../architecture/00_overview.md)）へ **`fetchmin` と `storemin`** を追記し、本 doc を撤去。
 > **核心**: Cookie と HTTP キャッシュは「fetch の前後に挟まる HTTP の状態」であり、**エンジン外・`hal::Net` 実装の内側**に置く（trait 面・エンジンは無改変）。ロジックは新 core crate **`fetchmin`**（no_std 純粋計算）に一度だけ実装し、**hal-host の HTTP 経路を ureq から httpmin へ一本化**してホスト/Android が同一経路で同じ状態層を通る。
 > 前提 doc: [`roadmap/02 §no_std HTTP クライアント層`](02_android_port.md)（httpmin の契約）・[`architecture/02`](../architecture/02_hal_contract.md)（HAL 契約）。
 
@@ -160,10 +160,12 @@ freshness・egress 分類はすべて既に no_std 純粋計算（fetchmin）で
   libc は macOS/Linux でも同一 API ゆえ**全ターゲットでコンパイルし、ホストで実ファイル I/O を単体テスト**する。
 - **`AndroidNet`**: 状態層（jar・cache・egress policy・force_revalidate）を内包し `fetchmin::fetch` 経由。
   永続先は構築時注入（`create(fontTtf, filesDirUtf8)`・不正は fail-fast でハンドル 0）。
-- **Android の egress は常時 `interactive=false`**（同意 overlay 不在＝`Stop` させずナビを詰まらせない・
-  cross-site 追跡 hop は silent strip）。silent strip は観測点が無いと enforce の有無を確認できないため、
-  `EgressGuard` に **strip カウンタ＋`take_stripped`** を additive に足し logcat `egress_strip=N` に出す。
-  platform 逸脱は [`roadmap/21 §5`](21_site_policy.md) に起票。
+- **Android の egress**: 本 closure 時点では常時 `interactive=false`（同意 UI 不在）だったが、
+  **closure `egress-consent-android`（2026-08-29）で top-level は対話 gate になった**
+  （`Session` が `arm_egress_gate` で top-level URL をアンカーし、cross-site 追跡 redirect で停止して
+  同意ページを出す）。サブリソースは従来どおり非対話 silent strip。silent strip は観測点が無いと
+  enforce の有無を確認できないため、`EgressGuard` に **strip カウンタ＋`take_stripped`** を additive に
+  足し logcat `egress_strip=N` に出す。
 - **リロード導線（⟳）を同 closure に含めた**: キャッシュを入れてリロードが無いと、fresh な誤エントリを
   掴んだときアプリのデータ削除しか回復手段が無い。JNI `reload` はフラグの寿命を native 1 コールに閉じる
   （`Session::navigate_reload`）＝Java に setter を出さないので「戻し忘れで以後ずっと no-cache」が起きない。
