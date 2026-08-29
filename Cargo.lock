@@ -1184,6 +1184,7 @@ name = "pagemin"
 version = "0.1.0"
 dependencies = [
  "engine",
+ "fetchmin",
  "httpmin",
  "urlmin",
 ]

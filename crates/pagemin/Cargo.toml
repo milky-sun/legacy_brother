@@ -11,8 +11,11 @@ license.workspace = true
 [dependencies]
 # escape_html（内部ページのエスケープ規則を 2 つにしないため複製せず依存する）
 engine = { path = "../engine" }
-# RequestSpec / Source / to_curl（同意ページが「何を運ぶか」を開示する材料）
+# RequestSpec / Source / to_curl / strip / apply_edit（何を運ぶかの開示と再送編集の材料）
 httpmin = { path = "../httpmin" }
+# RequestRecord / CookieView / CookiePolicy / Disposition（診断ページが読む状態層の型）。
+# shell-host・hal-android はどちらも fetchmin へ既に依存しているので新規の依存辺は増えない。
+fetchmin = { path = "../fetchmin" }
 
 [dev-dependencies]
 urlmin = { path = "../urlmin" }

@@ -140,20 +140,6 @@ fn site_key(url: &str) -> Option<String> {
     Some(u.host)
 }
 
-/// 訪問履歴 host ∪ 設定済み policy host を重複排除・安定順（sort）で束ねる純ロジック
-/// （cookie マネージャの操作対象＝request host・roadmap/21 §4・設計 Major-1）。worker から
-/// 切り出して env（TestProfile）非依存で純テストできるようにする（設計レビュー Minor）。
-fn merge_policy_hosts(history_hosts: &[String], policy_hosts: &[String]) -> Vec<String> {
-    let mut hosts: Vec<String> = Vec::new();
-    for h in history_hosts.iter().chain(policy_hosts.iter()) {
-        if !hosts.contains(h) {
-            hosts.push(h.clone());
-        }
-    }
-    hosts.sort();
-    hosts
-}
-
 /// 表示中ページ（履歴に積む本体）
 struct Entry {
     doc: engine::Document,
@@ -404,13 +390,13 @@ impl EngineWorker {
             return self.handle_egress_decision(decision, width, scale);
         }
         // cookie ポリシー決定の傍受（`about:cookie/<policy>/<host>`・roadmap/21 §4）。
-        // `about:cookies`（複数形＝一覧ページ）とは prefix が異なる（`about:cookie/`）。
-        if let Some(rest) = url.strip_prefix("about:cookie/") {
+        // `about:cookies`（複数形＝一覧ページ）とは prefix が異なる（綴りは pagemin が正）。
+        if let Some(rest) = url.strip_prefix(pagemin::COOKIE_PREFIX) {
             return self.handle_cookie_decision(rest, width, scale);
         }
         // request-spec forward: 再送リンク傍受（`about:request/<action>/<idx>[/<paramidx>]`）。
-        // `about:network`（一覧ページ）とは prefix が異なる（`about:request/`）。
-        if let Some(rest) = url.strip_prefix("about:request/") {
+        // `about:network`（一覧ページ）とは prefix が異なる（綴りは pagemin が正）。
+        if let Some(rest) = url.strip_prefix(pagemin::REQUEST_PREFIX) {
             return self.handle_resend(rest, width, scale);
         }
         match self.load_or_internal(url) {
@@ -526,42 +512,29 @@ impl EngineWorker {
         scale: f32,
     ) -> Option<UserEvent> {
         // 不正形（host 欠落・未知トークン・host 空）は設定せず一覧へ戻す（安全側）。
-        if let Some((tok, host)) = rest.split_once('/') {
-            if let Some(policy) = hal_host::CookiePolicy::from_token(tok) {
-                if !host.is_empty() {
-                    self.net.set_cookie_policy(host, policy);
-                }
-            }
+        // 綴りの解釈は pagemin が唯一の正（生成側と同じ 1 箇所）。
+        if let Some((policy, host)) = pagemin::parse_cookie_decision(rest) {
+            self.net.set_cookie_policy(host, policy);
         }
-        self.navigate("about:cookies", width, scale)
+        self.navigate(pagemin::COOKIES_PAGE_URL, width, scale)
     }
 
     /// request-spec forward の再送（`about:request/<action>/<idx>[/<paramidx>]` リンク由来・
     /// roadmap/23 §4.4）。ログ済み spec を drop/strip 編集して `fetch_spec` で再送し、帰結を
     /// about:network の新しいログ行で見せる。不正形・範囲外・spec 無しは安全 no-op で一覧へ。
     fn handle_resend(&mut self, rest: &str, width: u32, scale: f32) -> Option<UserEvent> {
-        if let Some((idx, kind)) = parse_resend(rest) {
+        // 綴りの解釈（parse_resend）と編集の適用（apply_resend）は pagemin が唯一の正
+        // ——両 shell が同じ意味で再送する（範囲外 param は None＝再送しない）。
+        if let Some((idx, kind)) = pagemin::parse_resend(rest) {
             let log = self.net.request_log();
             if let Some(spec) = log.get(idx).and_then(|rec| rec.spec.as_ref()) {
-                // 編集を適用（範囲外 param は None＝再送しない）。値は spec 由来のみ＝
-                // 任意値注入面が無い（設計レビューの構造安全性）。
-                let edited = match kind {
-                    ResendKind::AsIs => Some(spec.clone()),
-                    ResendKind::NoCookie => Some(hal_host::strip(spec.clone(), true, false)),
-                    ResendKind::NoParams => Some(hal_host::strip(spec.clone(), false, true)),
-                    // 位置指定削除（重複キーの片方だけ外せる）。範囲ガードは温存必須:
-                    // 範囲外は「再送しない」であって「無編集で再送」ではない（DropParamAt の
-                    // no-op に委ねると未編集 spec が丸ごと再送されてしまう＝設計レビュー Minor-3）。
-                    ResendKind::DropParamAt(p) => (p < spec.query.params().len())
-                        .then(|| hal_host::apply_edit(spec.clone(), &hal_host::Edit::DropParamAt(p))),
-                };
-                if let Some(e) = edited {
+                if let Some(e) = pagemin::apply_resend(spec, kind) {
                     // 帰結はログに残る（戻り値は破棄・再送結果の描画は範囲外＝implement/32 §0）。
                     let _ = self.net.fetch_spec(&e);
                 }
             }
         }
-        self.navigate("about:network", width, scale)
+        self.navigate(pagemin::NETWORK_PAGE_URL, width, scale)
     }
 
     fn reload(&mut self, width: u32, scale: f32) -> Option<UserEvent> {
@@ -716,10 +689,10 @@ impl EngineWorker {
             // net-inspector（roadmap/22 §7.3・roadmap/23 §4.3）: Net 実装内の fetch ログを
             // dogfood レンダリング。about: は net を経由せず組む（load_or_internal）ゆえ
             // 自分自身をログ汚染しない。
-            "about:network" => Some(network_page(&self.net.request_log())),
+            pagemin::NETWORK_PAGE_URL => Some(pagemin::network_page(&self.net.request_log())),
             // cookie-policy（roadmap/21 §4）: per-host 可否設定＋保管 cookie 一覧を
             // dogfood レンダリング。about: は net を経由しないゆえ自分自身に cookie は無い。
-            "about:cookies" => Some(cookies_page(
+            pagemin::COOKIES_PAGE_URL => Some(pagemin::cookies_page(
                 &self.cookie_policy_hosts(),
                 &self.net.cookie_views(),
                 &self.net.cookie_policy_list(),
@@ -744,7 +717,7 @@ impl EngineWorker {
             .into_iter()
             .map(|(h, _)| h)
             .collect();
-        merge_policy_hosts(&history_hosts, &policy_hosts)
+        pagemin::merge_policy_hosts(&history_hosts, &policy_hosts)
     }
 }
 
@@ -833,256 +806,6 @@ fn history_page(log: &[HistoryRecord]) -> String {
     format!(
         "<html><head><title>履歴</title></head><body>{body}</body></html>"
     )
-}
-
-/// 再送アクション（`about:request/<action>/...` の意味・roadmap/23 §4.4 forward）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ResendKind {
-    /// そのまま再送。
-    AsIs,
-    /// Cookie ヘッダを外して再送。
-    NoCookie,
-    /// 親注入 query param を全て外して再送。
-    NoParams,
-    /// 指定位置（params() 内 index）の param を外して再送。
-    DropParamAt(usize),
-}
-
-/// `about:request/` の残り（`<action>/<idx>[/<paramidx>]`）を純粋にパースする。
-/// 不正形・未知 action・非数値・余剰要素は None（呼び手が安全 no-op で一覧へ落とす）。
-/// 純関数ゆえ net/env 非依存でテストできる（範囲判定は呼び手が実ログに対して行う）。
-fn parse_resend(rest: &str) -> Option<(usize, ResendKind)> {
-    let mut it = rest.split('/');
-    let action = it.next()?;
-    let idx: usize = it.next()?.parse().ok()?;
-    let kind = match action {
-        "resend" => ResendKind::AsIs,
-        "nocookie" => ResendKind::NoCookie,
-        "noparams" => ResendKind::NoParams,
-        "dropparam" => {
-            let pidx: usize = it.next()?.parse().ok()?;
-            ResendKind::DropParamAt(pidx)
-        }
-        _ => return None,
-    };
-    // 余剰要素があれば不正形（末尾ゴミを弾く）。
-    if it.next().is_some() {
-        return None;
-    }
-    Some((idx, kind))
-}
-
-/// net-inspector（roadmap/22 §7.3・roadmap/23 §4.3）: fetch ログを自作エンジンで描画。
-/// 各レコードの帰結（Network/キャッシュ/再検証）・status・サイズ・URL と、送出リクエストの
-/// 「親注入の前提条件」（送った Cookie・query param）を由来タグ付きで見せる。読み取り専用
-/// （編集・再送・エクスポート実行は後続 closure＝egress-consent／forward）。
-fn network_page(log: &[hal_host::RequestRecord]) -> String {
-    let mut body = String::from("<h1>通信ログ</h1>");
-    if log.is_empty() {
-        body.push_str("<p>まだ取得がありません。</p>");
-        return format!(
-            "<html><head><title>通信ログ</title></head><body>{body}</body></html>"
-        );
-    }
-    // 新しい順（記録は古い順ゆえ逆順表示）。idx は記録順の位置＝再送リンクのキー
-    // （about: は net 非経由でログ不変ゆえ、描画〜クリック間で idx は有効・§handle_resend）。
-    for (idx, rec) in log.iter().enumerate().rev() {
-        body.push_str("<ul>");
-        let label = match rec.disposition {
-            hal_host::Disposition::Network => "Network",
-            hal_host::Disposition::CacheHit => "キャッシュ",
-            hal_host::Disposition::NotModified => "再検証(304)",
-            hal_host::Disposition::EgressBlocked => "egress 停止",
-        };
-        body.push_str(&format!(
-            "<li>[{}] {} {}</li>",
-            label,
-            rec.status,
-            engine::escape_html(&rec.url)
-        ));
-        // spec が Cookie/QueryParam を運ぶか（redirect 開示警告と再送リンク導線で共用＝
-        // 判定重複を 1 箇所に集約・コードレビュー Minor-1）。
-        let (has_cookie, has_param) = match &rec.spec {
-            Some(s) => (
-                s.headers.iter().any(|h| h.source == hal_host::Source::Cookie),
-                s.query.params().iter().any(|p| p.source == hal_host::Source::QueryParam),
-            ),
-            None => (false, false),
-        };
-        // 真に redirect を辿った時のみ最終 URL を出す（判定は fetchmin が正規化して確定
-        // ＝rec.redirected。生比較は末尾スラッシュ差で偽陽性になる——コードレビュー Minor）。
-        if rec.redirected && !rec.final_url.is_empty() {
-            // 後続 hop の送出は表示 spec（first-hop）と異なり得る。spec が Cookie/QueryParam
-            // を運ぶ redirect の strip 再送は、cross-site 追跡 hop なら egress guard が実際に
-            // 抑止する（enforce・fetch_spec を非対話で通す）。ただし宛先を AlwaysAllow にして
-            // いれば classify は Auto ゆえ抑止されず、same-site 遷移も egress 対象外で cookie が
-            // 再付与される。network_page は宛先 policy を持たないため、宛先非依存で真になる
-            // hedge 文言で開示する（設計レビュー Major＝AlwaysAllow 先で断定を虚偽にしない）。
-            let sensitive = has_cookie || has_param;
-            let note = if sensitive {
-                "（リダイレクト有り・strip 再送時 cross-site 追跡は原則 egress guard が抑止〔AlwaysAllow 指定先は除く〕／same-site は cookie 再付与）"
-            } else {
-                "（リダイレクト・表示 spec は元リクエスト）"
-            };
-            body.push_str(&format!(
-                "<li>→ {}{}</li>",
-                engine::escape_html(&rec.final_url),
-                note
-            ));
-        }
-        body.push_str(&format!("<li>サイズ: {} バイト</li>", rec.body_len));
-        if let Some(spec) = &rec.spec {
-            // 送出ヘッダ: クライアント既定（Intrinsic）は畳み、親注入/機微なもの
-            // （Cookie/QueryParam/Conditional/UserEdited）を強調表示。
-            let mut intrinsic = 0usize;
-            for h in &spec.headers {
-                match h.source {
-                    hal_host::Source::Intrinsic => intrinsic += 1,
-                    _ => body.push_str(&format!(
-                        "<li>{}: {}: {}</li>",
-                        pagemin::source_label(h.source),
-                        engine::escape_html(&h.name),
-                        engine::escape_html(&h.value)
-                    )),
-                }
-            }
-            if intrinsic > 0 {
-                body.push_str(&format!(
-                    "<li>クライアント既定ヘッダ {intrinsic} 種</li>"
-                ));
-            }
-            for p in spec.query.params() {
-                let v = p.value.as_deref().unwrap_or("");
-                body.push_str(&format!(
-                    "<li>param: {}={}</li>",
-                    engine::escape_html(&p.key),
-                    engine::escape_html(v)
-                ));
-            }
-            body.push_str(&format!(
-                "<li>curl: {}</li>",
-                engine::escape_html(&hal_host::to_curl(spec))
-            ));
-            // 再送リンク（roadmap/23 §4.4 forward）。host は drop/strip 編集＋再送のみ
-            // （任意値 Set 編集は text 入力を要し Android パネルへ・§implement/32 §0）。
-            body.push_str(&format!(
-                "<li><a href=\"about:request/resend/{idx}\">そのまま再送</a></li>"
-            ));
-            if has_cookie {
-                body.push_str(&format!(
-                    "<li><a href=\"about:request/nocookie/{idx}\">cookie 無しで再送</a></li>"
-                ));
-            }
-            let params = spec.query.params();
-            if has_param {
-                body.push_str(&format!(
-                    "<li><a href=\"about:request/noparams/{idx}\">param 無しで再送</a></li>"
-                ));
-                for (pidx, p) in params.iter().enumerate() {
-                    if p.source == hal_host::Source::QueryParam {
-                        body.push_str(&format!(
-                            "<li><a href=\"about:request/dropparam/{idx}/{pidx}\">この param を外して再送: {}</a></li>",
-                            engine::escape_html(&p.key)
-                        ));
-                    }
-                }
-            }
-        } else {
-            body.push_str("<li>（wire リクエスト無し）</li>");
-        }
-        body.push_str("</ul>");
-    }
-    format!(
-        "<html><head><title>通信ログ</title></head><body>{body}</body></html>"
-    )
-}
-
-/// cookie 管理ページ（roadmap/21 §4）。per-host の可否設定（Allow/Deny/SessionOnly）と
-/// 保管中の cookie 一覧（**値は出さない**——診断ページに秘密を晒さない）を dogfood 描画する。
-/// 決定リンクは `about:cookie/<policy>/<host>` で shell が傍受する（handle_cookie_decision）。
-///
-/// **操作対象の `hosts` は request host**（訪問履歴＋設定済み policy host）で、policy 評価の
-/// キーと一致する（設計 Major-1）。cookie 一覧の `domain`（Set-Cookie の Domain 属性）は
-/// **情報表示のみ**で actionable にしない——別キー空間ゆえ「domain を拒否」しても実 request
-/// host（サブドメイン等）へは効かず under-enforcement になるため。cross-subdomain や
-/// third-party（サブリソース host）は本 closure の範囲外（roadmap/21 §4）。
-fn cookies_page(
-    hosts: &[String],
-    views: &[hal_host::CookieView],
-    policies: &[(String, hal_host::CookiePolicy)],
-) -> String {
-    let mut body = String::from("<h1>Cookie 設定</h1>");
-    body.push_str(
-        "<p>ポリシーは<strong>訪問先サイト（host）ごと</strong>に効きます。</p>",
-    );
-    // 設定済みポリシー（非既定のみ・既定 Allow は載らない）を先に見せる。
-    body.push_str("<h2>サイト別ポリシー</h2>");
-    if policies.is_empty() {
-        body.push_str("<p>すべて既定（Allow）です。</p>");
-    } else {
-        body.push_str("<ul>");
-        for (host, p) in policies {
-            body.push_str(&format!(
-                "<li>{}: {}</li>",
-                engine::escape_html(host),
-                cookie_policy_label(*p)
-            ));
-        }
-        body.push_str("</ul>");
-    }
-    // ポリシー変更（訪問した request host に allow/deny/session リンク＝enforce キーと一致）。
-    if hosts.is_empty() {
-        body.push_str("<p>設定対象のサイトがありません（サイトを訪問すると現れます）。</p>");
-    } else {
-        body.push_str("<h2>ポリシー変更</h2><ul>");
-        for host in hosts {
-            let esc = engine::escape_html(host);
-            body.push_str(&format!(
-                "<li>{esc}: \
-                 <a href=\"about:cookie/allow/{esc}\">許可</a> / \
-                 <a href=\"about:cookie/deny/{esc}\">拒否</a> / \
-                 <a href=\"about:cookie/session/{esc}\">セッションのみ</a></li>"
-            ));
-        }
-        body.push_str("</ul>");
-    }
-    // 保管中の cookie 一覧（値は伏せる・domain/name/path/フラグのみ・**情報表示**）。
-    body.push_str("<h2>保管中の Cookie（情報表示）</h2>");
-    if views.is_empty() {
-        body.push_str("<p>まだありません。</p>");
-    } else {
-        body.push_str("<ul>");
-        for v in views {
-            let mut flags = String::new();
-            if v.secure {
-                flags.push_str(" Secure");
-            }
-            if v.http_only {
-                flags.push_str(" HttpOnly");
-            }
-            flags.push_str(if v.session { " session" } else { " 永続" });
-            body.push_str(&format!(
-                "<li>{} = {}（path {}）{}</li>",
-                engine::escape_html(&v.domain),
-                engine::escape_html(&v.name),
-                engine::escape_html(&v.path),
-                engine::escape_html(flags.trim())
-            ));
-        }
-        body.push_str("</ul>");
-    }
-    format!(
-        "<html><head><title>Cookie 設定</title></head><body>{body}</body></html>"
-    )
-}
-
-/// cookie ポリシーの表示名（roadmap/21 §4）。
-fn cookie_policy_label(p: hal_host::CookiePolicy) -> &'static str {
-    match p {
-        hal_host::CookiePolicy::Allow => "許可",
-        hal_host::CookiePolicy::Deny => "拒否",
-        hal_host::CookiePolicy::SessionOnly => "セッションのみ",
-    }
 }
 
 /// UNIX ms → "YYYY-MM-DD hh:mm"（UTC）
@@ -1706,62 +1429,6 @@ mod tests {
 
     // --- net-inspector: about:network（roadmap/22 §7.3・roadmap/23 §4.3） ---
 
-    #[test]
-    fn network_page_empty_hint() {
-        assert!(network_page(&[]).contains("まだ取得がありません"));
-    }
-
-    #[test]
-    fn network_page_renders_record_with_spec() {
-        // Cookie と query param を持つ RequestSpec を build_spec 経由で組み、
-        // Network レコードを 1 件描く。
-        let u = urlmin::Url::parse("http://e.jp/p?utm=x&b=1").unwrap();
-        // build_spec(url, port, default_port, cookie, extra)——http 既定ポート
-        let spec = hal_host::build_spec(&u, 80, 80, Some("sid=abc"), &[]);
-        let rec = hal_host::RequestRecord {
-            url: String::from("http://e.jp/p?utm=x&b=1"),
-            final_url: String::from("http://e.jp/p?utm=x&b=1"),
-            disposition: hal_host::Disposition::Network,
-            redirected: false,
-            status: 200,
-            body_len: 42,
-            spec: Some(spec),
-        };
-        let page = network_page(&[rec]);
-        assert!(page.contains("[Network] 200"));
-        assert!(page.contains("e.jp/p"));
-        assert!(page.contains("42 バイト"));
-        // 送った Cookie が強調表示される
-        assert!(page.contains("Cookie: Cookie: sid=abc"));
-        // query param が列挙される
-        assert!(page.contains("param: utm=x"));
-        assert!(page.contains("param: b=1"));
-        // curl エクスポート文字列（読み取り）
-        assert!(page.contains("curl:"));
-        assert!(page.contains("curl -H"));
-    }
-
-    #[test]
-    fn network_page_cache_hit_and_escaping() {
-        // キャッシュヒット（spec=None）＋ URL に & を含む→エスケープ確認
-        let rec = hal_host::RequestRecord {
-            url: String::from("http://e.jp/?a=1&b=2"),
-            final_url: String::from("http://e.jp/?a=1&b=2"),
-            disposition: hal_host::Disposition::CacheHit,
-            redirected: false,
-            status: 200,
-            body_len: 0,
-            spec: None,
-        };
-        let page = network_page(&[rec]);
-        assert!(page.contains("[キャッシュ]"));
-        assert!(page.contains("wire リクエスト無し"));
-        assert!(page.contains("?a=1&amp;b=2"), "URL の & がエスケープされる");
-        assert!(!page.contains("?a=1&b=2"));
-        // spec 無しレコードには再送リンクが出ない
-        assert!(!page.contains("about:request/"));
-    }
-
     /// **内部ページのリンクは「描ける」だけでなく「押せる」**——`about:*` を基底に render して
     /// `Frame.links` に載ることを固定する（roadmap/24）。engine の about: フォールバックが
     /// 壊れると、about:network の再送・about:cookies の per-host 操作・egress の 5 択が
@@ -1793,7 +1460,7 @@ mod tests {
             body_len: 3,
             spec: Some(spec.clone()),
         };
-        let doc = e.parse_html(network_page(&[rec]).as_bytes(), "about:network");
+        let doc = e.parse_html(pagemin::network_page(&[rec]).as_bytes(), "about:network");
         let hrefs: Vec<String> = e
             .render(&doc, 800, 1.0)
             .links
@@ -1808,7 +1475,7 @@ mod tests {
 
         // about:cookies（per-host 操作リンク）
         let doc = e.parse_html(
-            cookies_page(&[String::from("e.jp")], &[], &[]).as_bytes(),
+            pagemin::cookies_page(&[String::from("e.jp")], &[], &[]).as_bytes(),
             "about:cookies",
         );
         let hrefs: Vec<String> = e
@@ -1840,83 +1507,6 @@ mod tests {
             let want = format!("{}{}", pagemin::EGRESS_PREFIX, d.suffix());
             assert!(hrefs.iter().any(|h| h == &want), "{want} が押せる: {hrefs:?}");
         }
-    }
-
-    #[test]
-    fn network_page_renders_resend_links() {
-        // Cookie＋QueryParam を持つ spec には resend/nocookie/noparams/dropparam リンクが出る。
-        let u = urlmin::Url::parse("http://e.jp/p?utm=x&b=1").unwrap();
-        let spec = hal_host::build_spec(&u, 80, 80, Some("sid=abc"), &[]);
-        let rec = hal_host::RequestRecord {
-            url: String::from("http://e.jp/p?utm=x&b=1"),
-            final_url: String::from("http://e.jp/p?utm=x&b=1"),
-            disposition: hal_host::Disposition::Network,
-            redirected: false,
-            status: 200,
-            body_len: 3,
-            spec: Some(spec),
-        };
-        let page = network_page(&[rec]);
-        assert!(page.contains("about:request/resend/0"), "そのまま再送リンク");
-        assert!(page.contains("about:request/nocookie/0"), "cookie 無し再送（Cookie あり）");
-        assert!(page.contains("about:request/noparams/0"), "param 無し再送（QueryParam あり）");
-        assert!(page.contains("about:request/dropparam/0/0"), "param 個別除去（1 個目）");
-        assert!(page.contains("about:request/dropparam/0/1"), "param 個別除去（2 個目）");
-    }
-
-    #[test]
-    fn network_page_redirect_warns_when_sensitive() {
-        // redirect＋Cookie を運ぶ spec には enforce/残余の明示開示（Major-1 恒久解の開示＝
-        // cross-site 抑止・AlwaysAllow 除外・same-site 再付与を宛先非依存で真になる文言で出す）。
-        let u = urlmin::Url::parse("http://e.jp/start").unwrap();
-        let spec = hal_host::build_spec(&u, 80, 80, Some("sid=abc"), &[]);
-        let rec = hal_host::RequestRecord {
-            url: String::from("http://e.jp/start"),
-            final_url: String::from("http://other.jp/dest"),
-            disposition: hal_host::Disposition::Network,
-            redirected: true,
-            status: 200,
-            body_len: 3,
-            spec: Some(spec),
-        };
-        let page = network_page(&[rec]);
-        assert!(page.contains("egress guard が抑止"), "sensitive redirect は enforce/残余を開示");
-        assert!(page.contains("AlwaysAllow 指定先は除く"), "AlwaysAllow 例外を hedge 開示（Major）");
-    }
-
-    #[test]
-    fn network_page_redirect_plain_note_when_not_sensitive() {
-        // Cookie/QueryParam を運ばない redirect は弱注記のみ（強警告は出さない）。
-        let u = urlmin::Url::parse("http://e.jp/start").unwrap();
-        let spec = hal_host::build_spec(&u, 80, 80, None, &[]); // cookie/param 無し
-        let rec = hal_host::RequestRecord {
-            url: String::from("http://e.jp/start"),
-            final_url: String::from("http://e.jp/dest"),
-            disposition: hal_host::Disposition::Network,
-            redirected: true,
-            status: 200,
-            body_len: 3,
-            spec: Some(spec),
-        };
-        let page = network_page(&[rec]);
-        assert!(page.contains("表示 spec は元リクエスト"), "弱注記は出る");
-        assert!(!page.contains("egress guard が抑止"), "非 sensitive では enforce 開示を出さない");
-    }
-
-    #[test]
-    fn parse_resend_forms() {
-        assert_eq!(parse_resend("resend/3"), Some((3, ResendKind::AsIs)));
-        assert_eq!(parse_resend("nocookie/0"), Some((0, ResendKind::NoCookie)));
-        assert_eq!(parse_resend("noparams/12"), Some((12, ResendKind::NoParams)));
-        assert_eq!(parse_resend("dropparam/2/5"), Some((2, ResendKind::DropParamAt(5))));
-        // 不正形は None（呼び手が安全 no-op で一覧へ）
-        assert_eq!(parse_resend("resend"), None, "idx 欠落");
-        assert_eq!(parse_resend("resend/x"), None, "非数値 idx");
-        assert_eq!(parse_resend("bogus/0"), None, "未知 action");
-        assert_eq!(parse_resend("dropparam/0"), None, "paramidx 欠落");
-        assert_eq!(parse_resend("dropparam/0/y"), None, "非数値 paramidx");
-        assert_eq!(parse_resend("resend/0/extra"), None, "余剰要素");
-        assert_eq!(parse_resend(""), None, "空");
     }
 
     /// ブックマークの永続化（worker 再構築＝再起動相当でも残る）
@@ -2195,76 +1785,6 @@ mod tests {
     }
 
     // --- cookie-policy（roadmap/21 §4） ---
-
-    #[test]
-    fn cookies_page_renders_policies_cookies_and_links() {
-        // 操作 host（request host）は cookie domain と別に渡す（Major-1）
-        let hosts = vec![String::from("www.shop.example"), String::from("ads.example")];
-        let views = vec![hal_host::CookieView {
-            domain: String::from("shop.example"), // Domain 属性＝情報表示のみ
-            name: String::from("cart"),
-            path: String::from("/"),
-            secure: true,
-            http_only: false,
-            session: false,
-        }];
-        let policies = vec![(String::from("ads.example"), hal_host::CookiePolicy::Deny)];
-        let page = cookies_page(&hosts, &views, &policies);
-        // 設定済みポリシー
-        assert!(page.contains("ads.example"), "ポリシー済み host を表示");
-        assert!(page.contains("拒否"));
-        // 保管 cookie（値は出さない・domain は情報表示）
-        assert!(page.contains("shop.example"));
-        assert!(page.contains("cart"));
-        assert!(page.contains("Secure"));
-        // 変更リンクは request host に付く（cookie domain には付かない）
-        assert!(page.contains("about:cookie/deny/www.shop.example"));
-        assert!(page.contains("about:cookie/allow/ads.example"));
-        assert!(page.contains("about:cookie/session/www.shop.example"));
-        // cookie の Domain 属性（shop.example）を actionable キーにしない（Major-1）
-        assert!(!page.contains("about:cookie/deny/shop.example"));
-    }
-
-    #[test]
-    fn cookies_page_empty_hint() {
-        let page = cookies_page(&[], &[], &[]);
-        assert!(page.contains("すべて既定"), "ポリシー無しの hint");
-        assert!(page.contains("設定対象のサイトがありません"), "操作 host 無しの hint");
-        assert!(page.contains("まだありません"), "cookie 無しの hint");
-    }
-
-    #[test]
-    fn cookies_page_escapes_html() {
-        // domain/name は urlmin で衛生化されるが、描画側の escape を防御的に検証
-        let views = vec![hal_host::CookieView {
-            domain: String::from("e.com"),
-            name: String::from("<script>"),
-            path: String::from("/"),
-            secure: false,
-            http_only: false,
-            session: true,
-        }];
-        let page = cookies_page(&[], &views, &[]);
-        assert!(!page.contains("<script>"), "cookie 名を escape");
-        assert!(page.contains("&lt;script&gt;"));
-    }
-
-    #[test]
-    fn merge_policy_hosts_dedups_and_sorts() {
-        // 操作 host は request host（履歴）∪ 設定済み policy host（Major-1）。純ロジックゆえ
-        // env（TestProfile）非依存でテストする（並列フレーク回避＝設計レビュー Minor）。
-        let history = vec![
-            String::from("www.a.com"),
-            String::from("b.com"),
-            String::from("www.a.com"), // 重複
-        ];
-        let policy = vec![String::from("c.com"), String::from("b.com")]; // b.com は履歴と重複
-        assert_eq!(
-            merge_policy_hosts(&history, &policy),
-            vec![String::from("b.com"), String::from("c.com"), String::from("www.a.com")],
-            "履歴 host ∪ policy host を重複排除・安定順"
-        );
-    }
 
     #[test]
     fn worker_cookie_decision_sets_policy_and_shows_list() {
