@@ -258,4 +258,41 @@ mod tests {
         }
         assert_eq!(d.text_content(div), "hi");
     }
+
+    // --- T-16: html5lib-tests / WPT html/syntax/parsing で見つかった差 ---
+
+    #[test]
+    fn xml_declaration_is_not_rendered_as_text() {
+        let d = parse(b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<html><body>x</body></html>");
+        assert_eq!(d.text_content(d.root()).trim(), "x");
+    }
+
+    #[test]
+    fn custom_element_name_keeps_hyphen() {
+        let d = parse(b"<my-app data-v=1><x-y>t</x-y></my-app>");
+        let app = first_el(&d, "my-app");
+        assert_eq!(child_names(&d, app), ["x-y"]);
+        if let NodeKind::Element(e) = &d.node(app).kind {
+            assert_eq!(e.attrs, [("data-v".into(), "1".into())], "`-app` が属性に化けない");
+        }
+        assert!(d.find_first("my").is_none());
+    }
+
+    #[test]
+    fn newline_right_after_pre_is_dropped_once() {
+        let d = parse(b"<pre>\n\nfoo\n</pre><pre>\r\nbar</pre><p>\nbaz</p>");
+        let pres: alloc::vec::Vec<_> = d.children(d.root()).to_vec();
+        assert_eq!(d.text_content(pres[0]), "\nfoo\n", "最初の改行 1 つだけ捨てる");
+        assert_eq!(d.text_content(pres[1]), "bar", "CRLF も 1 つの改行");
+        assert_eq!(d.text_content(pres[2]), "\nbaz", "pre 以外は触らない");
+    }
+
+    #[test]
+    fn numeric_references_follow_whatwg_fixups() {
+        let d = parse(b"<p>&#146;&#150;&#128;&#x9F;|&#0;|&#xD800;|&#99999999999;|&#65;&#x3042;|&#x;</p>");
+        assert_eq!(
+            d.text_content(d.root()),
+            "\u{2019}\u{2013}\u{20AC}\u{178}|\u{FFFD}|\u{FFFD}|\u{FFFD}|A\u{3042}|&#x;"
+        );
+    }
 }

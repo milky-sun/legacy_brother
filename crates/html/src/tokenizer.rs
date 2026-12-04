@@ -73,10 +73,20 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                 continue;
             }
             // 終了タグ
+            // `<?…>`（XML 宣言・処理命令）は WHATWG では bogus comment。描画しないので捨てる
+            // （`<!…>` と同じ扱い）。文字として残すと XHTML 文書の先頭に
+            // `<?xml version="1.0"?>` が本文として出る（T-16）。
+            if i + 1 < len && bytes[i + 1] == b'?' {
+                match input[i..].find('>') {
+                    Some(off) => i += off + 1,
+                    None => i = len,
+                }
+                continue;
+            }
             if i + 1 < len && bytes[i + 1] == b'/' {
                 let mut j = i + 2;
                 let name_start = j;
-                while j < len && bytes[j].is_ascii_alphanumeric() {
+                while j < len && !is_tag_name_end(bytes[j]) {
                     j += 1;
                 }
                 let name = input[name_start..j].to_ascii_lowercase();
@@ -131,6 +141,13 @@ pub fn tokenize(input: &str) -> Vec<Token> {
 }
 
 /// 直前トークンが Text なら結合して push（隣接 Text の統合）
+/// タグ名の終わり（WHATWG tag name state: 空白・`/`・`>` まで）。英数字で切ると
+/// カスタム要素 `<my-app>` が要素 `my`＋属性 `-app` に割れる（T-16）。
+/// すべて ASCII ゆえ多バイト文字の途中で切れない。
+fn is_tag_name_end(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'/' | b'>')
+}
+
 fn push_text(tokens: &mut Vec<Token>, text: &str) {
     if text.is_empty() {
         return;
@@ -148,7 +165,7 @@ fn parse_start_tag(input: &str, start: usize) -> (Token, usize) {
     let len = bytes.len();
     let mut j = start + 1;
     let name_start = j;
-    while j < len && bytes[j].is_ascii_alphanumeric() {
+    while j < len && !is_tag_name_end(bytes[j]) {
         j += 1;
     }
     let name = input[name_start..j].to_ascii_lowercase();

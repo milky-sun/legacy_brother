@@ -36,11 +36,22 @@ pub fn build(tokens: Vec<Token>) -> Dom {
     let mut stack: Vec<(NodeId, String)> =
         alloc::vec![(dom.root(), String::new())];
 
+    // `<pre>`・`<listing>` の直後の改行 1 つは捨てる（WHATWG「in body」: 次のトークンが LF なら
+    // 無視）。ソースを読みやすく `<pre>\ncode` と書く慣習のため。残すと先頭に空行が出る（T-16）。
+    let mut drop_lf_in: Option<NodeId> = None;
     for tok in tokens {
+        let drop_lf = drop_lf_in.take();
         match tok {
             Token::Text(t) => {
                 let parent = stack.last().unwrap().0;
-                append_text(&mut dom, parent, &t);
+                let t = match drop_lf {
+                    Some(pre) if pre == parent => t
+                        .strip_prefix("\r\n")
+                        .or_else(|| t.strip_prefix('\n'))
+                        .unwrap_or(&t),
+                    _ => &t,
+                };
+                append_text(&mut dom, parent, t);
             }
             Token::Comment(c) => {
                 let parent = stack.last().unwrap().0;
@@ -80,6 +91,9 @@ pub fn build(tokens: Vec<Token>) -> Dom {
                 }));
                 dom.append_child(parent, id);
                 if !self_closing && !VOID.contains(&name.as_str()) {
+                    if matches!(name.as_str(), "pre" | "listing") {
+                        drop_lf_in = Some(id);
+                    }
                     stack.push((id, name));
                 }
             }
