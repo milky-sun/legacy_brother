@@ -20,14 +20,15 @@ flowchart LR
 
 各段は前段の出力のみを入力とする（後戻りしない）。**入力バイト列は charset を検出して UTF-8 へ正規化してからトークナイズする**（Shift_JIS(CP932)/EUC-JP/UTF-8。検出＝BOM→HTTP `Content-Type`→`<meta>` prescan〔先頭 1024B〕→UTF-8 fallback。詳細は §2）。不正・非対応・切れたマルチバイト列は U+FFFD に置換して継続する（panic しない）。
 
-## 2. HTML パース契約 [2026-7-16-render-pipeline][2026-7-21-charset-decode][2026-12-4-charset-conformance][2026-12-4-html-conformance]
+## 2. HTML パース契約 [2026-7-16-render-pipeline][2026-7-21-charset-decode][2026-12-4-charset-conformance][2026-12-4-html-conformance][2026-12-4-conformance]
 
 - **charset 検出とデコード**: `html::parse_document(bytes, content_type)` が入口で `charsetmin`（no_std core crate）により charset を検出し UTF-8 へ正規化する（検出順＝BOM→HTTP ヘッダ→`<meta>` prescan→UTF-8 fallback）。デコード本体は自作の WHATWG index-jis0208 共有表（~22KB・Shift_JIS(CP932)/EUC-JP を 1 表で賄う。encoding_rs は日本語限定 feature が無く数百 KB になるため不採用——移植性の鉄律）。**内部生成ページ（about:/エラー）は UTF-8 既知のため検出を通さない**。tokenizer 以降は `&str`（UTF-8）を受ける契約のまま無改変（「文字は内部 UTF-8」の不変条件）。**BOM 付き UTF-16（LE/BE・`FF FE`/`FE FF`・サロゲート対応）も対応**（裸 `utf-16` ラベルは真の UTF-16 文書の `<meta>` が prescan に当たらない性質上 UTF-8 実体に付くため UTF-8 fallback＝WHATWG 準拠）。ISO-2022-JP・中韓レガシー・宣言なしの統計自動判定・BOM 無し UTF-16・UTF-32 は非対応（[`backlog`](../roadmap/04_backlog.md)）。
   - **WHATWG Encoding への適合（2026-12-04 実測）**: label は Encoding Standard の表（`encodings.json`）の UTF-8・Shift_JIS・EUC-JP 全件を受ける（加えて慣行の `cp932`・`eucjp`）。Shift_JIS・EUC-JP の decoder は**エラー処理まで WHATWG のアルゴリズムどおり**（lead 付きエラーで次のバイトが ASCII なら再処理・非 ASCII なら消費）で、全 1・2 バイト列と lead＋任意＋`A` の 3 バイト列（JIS X 0212 を除く 196,576 通り）で仕様どおりに書いた参照 decoder と一致する（[`Task.md` T-18](../../Task.md)）。
 - 対応するのは **HTML サブセット**: 要素・テキスト・属性・コメント。void 要素（`<br>`・`<img>` 等）と暗黙の終了タグ（`<p>`・`<li>` の連続等）の最小限の扱いを含む。
-- **文字参照をデコードする**: 名前付きの最小セット（`&amp;` `&lt;` `&gt;` `&quot;` `&apos;` `&nbsp;`）と数値参照（`&#…;`・`&#x…;`）。テキストにも属性値にも適用する（`href` 内の `&amp;` を残すとリンク遷移が壊れる）。
+- **文字参照をデコードする**: 名前付きは HTML 4.01 の 252 個＋`&apos;`＋大文字の旧形式 6 個（値は WHATWG `entities.json`・`crates/html/src/entity_table.rs`。WHATWG の残り 2 千弱は実サイトで稀なので持たない）と数値参照（`&#…;`・`&#x…;`・`;` 無しも可）。`;` 無しの旧形式（`&nbsp`・`&copy` など WHATWG の 106 個）も受け、**属性値では直後が英数字か `=` なら参照にしない**（`href="?a=1&copy=2"` を壊さない）。テキストにも属性値にも適用する（`href` 内の `&amp;` を残すとリンク遷移が壊れる）。
 - **WHATWG に合わせた細部（2026-12-04）**: タグ名は空白・`/`・`>` まで（カスタム要素 `<my-app>` を割らない）。`<?…>`（XML 宣言）は `<!…>` と同じく捨てる（本文に出さない）。`<pre>`・`<listing>` 直後の改行 1 つは捨てる。数値参照は WHATWG の補正どおり（`&#128;`–`&#159;` は windows-1252 として読む・0・サロゲート・範囲外は U+FFFD）。
-  - 適合の実測は html5lib-tests（tokenizer）と WPT `html/syntax/parsing`（tree construction・html/head/body を外して比較）。panic・時間超過は 0。名前付き参照の表・table の foster parenting・書式要素の修復（adoption agency）は未採用で、採否は [`Task.md` T-23](../../Task.md)。
+  - **暗黙の終了と挿入（2026-12-04・T-23）**: `<p>` は WHATWG が「p を閉じる」とする要素の開始で、button scope の中を探して閉じる。`<li>`・`<dd>`/`<dt>` は開いている同種を special 要素の手前まで探して閉じる（入れ子のリストは壊さない）。`<button>` の中の `<button>` は外側を閉じる。表は `<table>` 直下の行・セルに暗黙の `<tbody>`・`<tr>` を入れ、行・セル・行グループの開始で直近の `<table>` より上に開いているものを閉じる（`</td></tr>` を省いた表）。foster parenting と書式要素の修復（adoption agency）は未対応（[`backlog`](../roadmap/04_backlog.md)）。
+  - 適合の実測と下限は [`roadmap/25`](../roadmap/25_conformance.md)（html5lib-tests の tokenizer・WPT `html/syntax/parsing` の tree construction・`tools/conformance.sh`）。panic・時間超過は 0。
 - `<script>` は中身を読み飛ばして**実行しない**（JS エンジンはスコープ外）。`<style>` の中身は CSS 入力として回収する。
 - **寛容なエラー回復が既定**: 未閉じタグ・不正な入れ子でも panic せず、それらしいツリーを返す（壊れた入力で落ちるブラウザにしない。WHATWG の完全なエラー回復アルゴリズムの再現までは求めない）。
 
@@ -68,12 +69,13 @@ flowchart LR
 - **MVP の描画モデル**: ページ全体（**高さ上限付き**）を一枚の RGBA に描き、shell がスクロール位置に応じて窓へスライス blit する。高さ上限はメモリ保護のための必須ガード（[`DEVELOPMENT §4.1`](../DEVELOPMENT.md)）で、目安 8192px（幅 720 で約 23MB）——定数として一元宣言する。上限で切り詰めた場合は出力の truncated フラグで伝える（§engine API）。ビューポート単位の再描画は backlog。
 - **ピクセル形式は RGBA を正準とする**（将来の半透明合成に備える意図的な選択。[`却下案`](../却下案.md)）。表示先の形式（softbuffer は 0RGB の u32）への変換は shell の blit 時に行う。
 
-## 7. URL 解決 [2026-7-16-url-resolution][2026-7-21-url-hygiene][2026-7-21-in-page-anchor][2026-12-4-egress-consent-android][2026-12-4-url-conformance]
+## 7. URL 解決 [2026-7-16-url-resolution][2026-7-21-url-hygiene][2026-7-21-in-page-anchor][2026-12-4-egress-consent-android][2026-12-4-url-conformance][2026-12-4-conformance]
 
 - `urlmin` が最小 URL 型（scheme・host・port・path・query）と**相対→絶対解決**（RFC 3986 のサブセット: 絶対 URL・`//` 開始・`/` 開始・相対パス・`..` 正規化）を提供する。
 - **host・port・path の正規化**（RFC 3986 と WHATWG URL が一致して定める範囲・2026-12-04）: ①userinfo（`user:pass@`）は host に含めず捨てる（区切りは最後の `@`・資格情報は扱わない）②絶対 URL の path も dot-segment を除く（空セグメント `//` は保つ）③既定 port（http:80・https:443）は省く・空の port は port 無し・65535 超は URL ごと拒否（既定 port へ落とさない）④**数で終わる host は WHATWG の IPv4 parser で dotted-quad に正規化**し、不正なら URL ごと拒否する。
   - なぜ: 同じ宛先に別の host 文字列が立つと、cookie・egress・site policy が別の宛先として判定する。特に `0x7f.1`・`2130706433` は OS の resolver が 127.0.0.1 として解決するのに、文字列のままでは `fetchmin::is_ip` も per-host policy も名前として扱っていた。
-  - 適合の実測は WPT `url/resources/urltestdata.json`（[`Task.md` T-17](../../Task.md)）。WHATWG にだけある挙動（`\` を `/` 扱い・IDNA・IPv6・非 ASCII の percent-encode 集合）は未採用で、採否は T-17 の判断待ち。
+  - **WHATWG に寄せたもの（2026-12-04・T-22）**: `\` を `/` として読む（http/https/file と相対参照・query より前）。host の禁止文字（`%`・`:`・`[`・`]`・`<`・`>`・`^`・`|` など）を含む URL は拒否（IPv6 リテラルも拒否＝未対応）。非 ASCII の path/query は `Url` では UTF-8 のまま持ち、**wire に出す直前（httpmin の request line）でだけ** percent-encode する（表示・履歴は日本語のまま）。IDNA は未対応（[`backlog`](../roadmap/04_backlog.md)）。
+  - 適合の実測と下限は [`roadmap/25`](../roadmap/25_conformance.md)（WPT `url/resources/urltestdata.json`・`tools/conformance.sh`）。
 - リンククリック時の遷移先計算に必須。解決の基底は**リダイレクト後の最終 URL**（HAL の Net が返す。[`02 §trait 契約`](02_hal_contract.md)）。
 - **入力衛生（URL 層でのインジェクション無害化）**: `urlmin` が parse/resolve 入口で ASCII タブ/改行（U+0009/000A/000D）を除去し（CRLF 注入 CWE-93 を無害化）、http/https の path/query の C0 制御・空白・DEL を percent-encode、host に禁止バイトがあれば拒否する（非 ASCII と既存 `%XX` は温存）。`file://` は消費側が literal path で読むため encode 免除。これで wire への制御文字混入を URL 型の時点で塞ぐ（下流 httpmin の wire ガードは defense-in-depth で残置）。
 - 既存 `url` クレートは std 依存のため不採用（[`却下案`](../却下案.md)）。

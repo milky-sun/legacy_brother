@@ -14,6 +14,7 @@
 | [21_site_policy.md](21_site_policy.md) | 設2 | 細粒度ポリシー層（cookie/egress/自動取得の per-site ユーザー制御・egress 同意＝redirect gate-and-return。DEVELOPMENT §1.2② の実装・fuchrome T-08/T-11 を塞ぐ。engine 無改変／hal::Net は EgressBlocked 1 variant additive。**設計＋独立設計レビュー APPROVE 済**・§7 の 3 phasing〔autofetch-policy／cookie-policy／egress-consent〕と Android 配線は実装・検証済。⚠️状態行は設計時点のまま＝T-14 で Repo 接地に更新） |
 | [22_resource_filter.md](22_resource_filter.md) | 設2 | リソース・フィルタ（per-site の画像モード＋blacklist・manifest 駆動の opt-in 取得・Android の overlay パネル）。P1 `resource-policy`・`loading-panel`・Android の永続とトグルは実装済。**残＝blacklist の作成 UI（T-11）**。⚠️状態行は設計時点のまま＝T-14 |
 | [23_request_spec.md](23_request_spec.md) | 設2 | RequestSpec（送る内容の開示・編集して再送・外部ツールへの書き出し）。`request-spec-core`／`net-inspector`／`request-spec-forward`／`…-enforce` と Android の `about:network` は実装済。⚠️状態行は設計時点のまま＝T-14 |
+| [25_conformance.md](25_conformance.md) | 実3 | 標準適合の測り方と現状（WPT・html5lib-tests・WHATWG の表・badssl.com で URL・文字コード・HTML・TLS の一致数を測り、`tools/conformance.sh` に下限を固定。HTTP キャッシュ・Cookie・CSS は T-19・T-20） |
 | [19_threat_hardening.md](19_threat_hardening.md) | MIXED | 脅威耐性（サイト側妨害への設計耐性・fuchrome カタログ対応・spec カバレッジ方針・設計哲学〔最小取得/細粒度ポリシー/状態・リソース分離〕。**§5.1 資源バジェット〔tokenizer トークン数/属性数上限〕＝実2b 実装済・両レビュー APPROVE**／§5.2 遅延読込・§5.3 細粒度ポリシー・§7 JS wiring＝設計。no-JS 免疫は JS 導入で復活する前提の前向き設計） |
 
 > 2026-07-17: MVP（旧 01_mvp.md）は完成・検証済で撤去。検証記録は [`implement/09`](../../implement/09_mvp_verification.md)、契約は architecture/00〜02（実3）。

@@ -219,8 +219,8 @@
 
 ### T-22 URL と文字コードの WHATWG 寄せの採否を決める（T-17・T-18 の残り）
 
-- status: `open`
-- blockedBy: `user`
+- status: `done`
+- blockedBy: `—`
 - order: 15
 - 本文: T-17 で直さなかった差。主要ブラウザは WHATWG URL に従うので、寄せるほど実サイトで同じ URL に着く。一方で urlmin の契約（RFC 3986 サブセット）を広げることになる。おすすめを付ける。
   1. **`\` を `/` として扱う**（http/https）: 実ページの href に混ざることがある。今は同一 host の path として解決されるので安全側。**おすすめ: 寄せる**（小さい・全ブラウザ共通）
@@ -233,6 +233,9 @@
   8. **ISO-2022-JP・windows-1252** は宣言済みの範囲外のまま（label で来ても UTF-8 として読む）。**おすすめ: backlog のまま**
 - 受入: 1〜8 の各々に採否が書かれ、採るものは起票されている
 - SoT: architecture/01 §2・§7・roadmap/04_backlog
+- 裁定 2026-12-04: user「おすすめで行きましょう」＝1〜8 すべておすすめどおり
+- 結果 2026-12-04: 1（`\` を `/`）と 6 の後半（host の禁止文字の拒否）を urlmin に、2（非 ASCII は wire でだけ encode）を httpmin の `to_wire` に入れた。3（IDNA）・5（IPv6）・7（宣言の無い文書の推定）・8 は backlog の「標準適合の残り」行。4（空の参照）は今の契約のまま。6 の前半（`http:example.com` の寛容）は採らない（実サイトでまれ）。契約は architecture/01 §7
+- 実測 2026-12-04: WPT 範囲内 592 件で期待どおり 277 → 387。新たに外れた 4 件は IPv6 リテラル（以前も DNS に `[2001::1]` を名前として流して失敗していた＝拒否に変わっただけ）。単体テスト 3 件追加
 
 ### T-18 charsetmin を WHATWG Encoding と WPT で測る
 
@@ -271,8 +274,8 @@
 
 ### T-23 HTML パーサの WHATWG 寄せの採否を決める（T-16 の残り）
 
-- status: `open`
-- blockedBy: `user`
+- status: `done`
+- blockedBy: `—`
 - order: 16
 - 本文: T-16 で直さなかった差。architecture/01 §2 は「WHATWG の完全なエラー回復は求めない」と宣言しているので、寄せるかは表示への効き目と容量で決める。おすすめを付ける。
   1. **名前付き文字参照**: 今は 6 個だけ。`&copy;`・`&hellip;`・`&mdash;`・`&raquo;`・`&yen;`・`&rarr;` などが**文字のまま表示される**。WHATWG の表は 2,231 個で、名前と code point の表にすると数十 KB。**おすすめ: 実サイトでよく出る 100〜250 個に絞って入れる**（全件は容量の割に効かない）。`;` 無しの旧形式（`&nbsp`・`&copy`）もこのとき一緒に
@@ -282,6 +285,9 @@
   5. **html の外のコメント位置・head 内要素の移動**（169 件）: 描画に出ない。**おすすめ: 対応しない**
 - 受入: 1〜5 の各々に採否が書かれ、採るものは起票されている
 - SoT: architecture/01 §2・roadmap/04_backlog
+- 裁定 2026-12-04: user「おすすめで行きましょう」＝1〜5 すべておすすめどおり
+- 結果 2026-12-04: 1（名前付き参照を HTML 4.01 の集合＋旧形式へ・`entity_table.rs` は WHATWG `entities.json` から生成・`lang`/`rang` は WHATWG の値）・2 の前半（暗黙の tbody/tr）・4（`<p>` を閉じる要素の全リスト・button scope・`<li>`/`<dd>`/`<dt>`・`<button>`）を入れた。2 の作業中に、`</td></tr>` を省いた表で**次の行が前のセルの中に入れ子になる**既存の不具合を見つけ、同じ「in table」規則で直した。2 の後半（foster parenting）と 3 は backlog、5 は対応しない。契約は architecture/01 §2
+- 実測 2026-12-04: tokenizer 4,301 → 4,680・tree 500 → 583（範囲内 6,696・992）。前回比でケース単位の悪化 0・改善 461。単体テスト 5 件追加
 
 ### T-21 TLS の負例を badssl.com で確かめる（host・実機）
 
@@ -299,16 +305,20 @@
   - 表示: host は「通信エラー: Tls」、Android はエラーコード -3。**拒否の理由（期限切れか host 名不一致か）が利用者に分からない**
 - 実機は T-09 の後に同じ表を埋める（`device`）。受入の host 側は済み
 - 見つけたこと（起票は T-15 の表と一緒に判断）: ①失効確認（OCSP/CRL）をするか。軽量ブラウザとして通信が増える・Chrome も OCSP を常用しない。**おすすめ: しない**（理由を architecture/02 に書く）②TLS エラーの理由を表示するか（rustls のエラー種別を `NetError` に載せる必要がある＝hal 契約の変更）③rustls を 0.23.48 以上に上げると `rustls::crypto::ring::default_provider` が非推奨（耐量子の鍵交換が無い）になる。上げるときに provider の選び方を見直す
+- 裁定 2026-12-04（おすすめどおり）: ①失効確認はしない（理由を architecture/02 §3 に書いた）。②TLS エラーの理由の表示・③rustls 更新時の provider は backlog の「標準適合の残り」行。計測器は `tools/conformance/src/bin/tls.rs`（`bash tools/conformance.sh --tls`）
 
 
 ### T-15 適合の測り方を roadmap に起票し、テスト集の取り込み方を決める
 
-- status: `open`
-- blockedBy: `user`
+- status: `done`
+- blockedBy: `—`
 - order: 17
 - 本文: T-16〜T-18・T-21 の結果をまとめ、領域ごとの「参照 spec・宣言したサブセット・一致率・既知の不一致」を 1 枚の表にした roadmap doc を起票する。テスト集を repo に vendor するか（ライセンスは MIT/BSD-3 で可・サイズとリポジトリの肥大が論点）、`tools/` のスクリプトが版を固定して取りに行くか、`tools/check.sh` に入れるか（入れるなら一致率の下限を gate にする）を決める。**どれにするかは user が決める**。
 - 受入: roadmap doc があり、表が T-16〜T-18・T-21 の実測と一致する。取り込み方の決定が DEVELOPMENT か roadmap に書かれる
 - SoT: roadmap（新規）・DEVELOPMENT
+- 決定 2026-12-04（user「おすすめで」を受け、おすすめを示していなかったこの項は次の案で実装）: テスト集は **vendor しない**（WPT の tree テストだけで数 MB・ライセンス表記が増える）。計測器を `tools/conformance/`（本体 workspace の外・lock は本体と同じ版にそろえた）に置き、`tools/conformance.sh` が**版を固定して** `.data/`（追跡しない）へ取り、下限と比べる。ネットワークが要るので `tools/check.sh` には入れない
+- 結果 2026-12-04: roadmap/25 を起票（領域ごとの表・測り方の規律・採った判断・残り）。DEVELOPMENT への吸収は運用が安定してから（roadmap/25 の昇格先予約）
+- 実測 2026-12-04: `bash tools/conformance.sh` が全下限以上で exit 0。urlmin の数値 IPv4 正規化を一時的に外すと 387 → 336 で exit 1（下限が働くことを確認・元に戻した）
 
 ### T-19 HTTP キャッシュと Cookie を httpwg cache-tests と WPT で測る
 

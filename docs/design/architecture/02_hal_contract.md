@@ -25,9 +25,10 @@ OS 依存は 2 種類あり、混ぜない:
 - 追加時の規律: trait にメソッドを足したら**全実装と呼び手を同時に配線**する（writer-only skew の回避。[`DEVELOPMENT §4`](../DEVELOPMENT.md)）。
 - `VideoSurface` は将来スロットとして予約（中身は需要ベース実装。設計は [`roadmap/03`](../roadmap/03_video.md) で育成し、確定時に本表へ 1 行追加する）。
 
-## 3. ホスト実装 hal-host [2026-7-16-hal-boundary][2026-7-21-hal-boundary]
+## 3. ホスト実装 hal-host [2026-7-16-hal-boundary][2026-7-21-hal-boundary][2026-12-4-conformance]
 
-- **Net**: `ureq` 3.x＋`rustls`（メジャーバージョンを pin）。http/https のリダイレクト・gzip は ureq に委譲。`file://` はこの層で `std::fs` に振り分ける（ローカル HTML のテスト経路）。timeout 等の稼働に効く値は定数で明示宣言。
+- **Net**: `httpmin`（no_std の HTTP/1.1 クライアント・Android と共通）＋`fetchmin`（Cookie・キャッシュ・egress）＋`rustls`（暗号 provider は ring・CA は `webpki-roots` の Mozilla 束を同梱・メジャーバージョンを pin）。`file://` はこの層で `std::fs` に振り分ける（ローカル HTML のテスト経路）。timeout 等の稼働に効く値は定数で明示宣言。
+  - **証明書の失効確認（OCSP/CRL）はしない**（決定 2026-12-04・[`roadmap/25 §3`](../roadmap/25_conformance.md)）: 接続ごとに CA へ問い合わせると、遅延が増え、閲覧先が CA に漏れ、到達できないときは通す（soft-fail）しかなく防御として効かない。主要ブラウザもオンラインの OCSP を常用しない。期限切れ・host 名不一致・未知のルート・弱い暗号・TLS 1.0/1.1 は拒否することを badssl.com で確かめた（負例 24/25・失効だけ接続）。
 - **Storage**: `std::fs` の JSON ファイル（プロファイルディレクトリ配下）。`put` は temp ファイルへ書き切ってから同一 dir 内で rename する（atomic 置換）——プロセス中断で本体が部分書きにならないことを保証する。電源断 durability（fsync）はスコープ外。初期化時に temp 残骸（クラッシュで残る `.tmp.` 中間ファイル）を掃除する（構文判定・best-effort）。
 - **Clock**: `std::time::SystemTime`。
 - **FontProvider**: CJK グリフを含むフォント（Noto Sans CJK JP 等）を同梱またはシステムから読込。

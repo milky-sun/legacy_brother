@@ -30,6 +30,7 @@ closure＝「独立して収束させたい設計のまとまり」。名は意�
 | `url-conformance` | [`architecture/01 §URL 解決`](architecture/01_engine_pipeline.md)・crates/urlmin | URL の host/port/path 正規化（userinfo 除去・既定 port 省略・数値 IPv4 の正規化）と WPT による適合の実測（T-17） |
 | `charset-conformance` | [`architecture/01 §HTML パース契約`](architecture/01_engine_pipeline.md)・crates/charsetmin | WHATWG Encoding の label 全件・Shift_JIS/EUC-JP decoder のエラー処理の適合と総当たりの実測（T-18） |
 | `html-conformance` | [`architecture/01 §HTML パース契約`](architecture/01_engine_pipeline.md)・crates/html | タグ名・XML 宣言・`<pre>` の改行・数値参照の WHATWG 適合と html5lib-tests/WPT による実測（T-16） |
+| `conformance` | [`roadmap/25`](roadmap/25_conformance.md)・tools/conformance.sh | 公開の適合テスト集で core crate の一致数を測り下限を固定する仕組みと、WHATWG 寄せの判断（T-15・T-22・T-23） |
 | `in-page-anchor` | [`architecture/01 §URL 解決/§engine API`](architecture/01_engine_pipeline.md)・crates/{engine,shell-host,hal-android}・android/ | 同一ページ `#anchor` スクロール（`LinkArea.anchor_y`）。Android UI＝実スクロール配線（[`implement/24`](../implement/24_anchor_android_plan.md)・2026-07-22・device 検証済＝hit_anchor/scrollTo） |
 | `lazy-resources` | [`roadmap/20`](roadmap/20_lazy_resources.md)・crates/{engine,shell-host,hal-android}・android/ | 遅延リソース読込（img を既定 placeholder＋caption・ユーザークリックで取得・DEVELOPMENT §1.2① fetch-minimal の実装）。Android 配線＝tap-to-load（[`implement/23`](../implement/23_lazy_image_android_plan.md)・2026-07-22・device 検証済） |
 | `threat-hardening` | [`roadmap/19`](roadmap/19_threat_hardening.md) | サイト側妨害への設計耐性（fuchrome カタログ対応・資源バジェット＝tokenizer のトークン数/タグ属性数上限〔生バイトは httpmin `MAX_BODY_BYTES`〕・spec カバレッジ方針・設計哲学） |
