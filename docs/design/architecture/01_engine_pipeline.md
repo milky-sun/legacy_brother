@@ -41,7 +41,7 @@ flowchart LR
 - **UA 既定スタイルシートを内蔵**。内容: `body` margin 8px / `h1`〜`h6` の font-size 段階（2.0/1.5/1.17/1.0/0.83/0.67 em 相当）・太字・上下マージン / `p`・`ul` の上下マージン / `li` の字下げ / `a` は色 #0000EE（`text-decoration` 未対応のため下線なし・色のみ）。
 - カスケード順: UA 既定 → 文書順（`<link>`・`<style>` の出現順）。継承プロパティ（`color`・`font-size`）は親から伝播。
 
-## 4. レイアウト [2026-7-16-render-pipeline][2026-7-16-cjk-text][2026-7-21-table-layout][2026-7-21-kinsoku][2026-7-21-images][2026-7-21-table-borders][2026-7-21-table-rowspan]
+## 4. レイアウト [2026-7-16-render-pipeline][2026-7-16-cjk-text][2026-7-21-table-layout][2026-7-21-kinsoku][2026-7-21-images][2026-7-21-table-borders][2026-7-21-table-rowspan][2026-12-5-lazy-resources]
 
 - **ブロック整形**: 縦積み・ボックスモデル（margin/border/padding/content）。`width` 指定と auto。
 - **インライン整形**: テキストと inline 要素を行ボックスに詰め、行送りする。
@@ -50,7 +50,7 @@ flowchart LR
 - **テーブルレイアウト**: `<table>`/`<tr>`/`<td>`/`<th>` を格子配置する（`<thead>`/`<tbody>`/`<tfoot>` は行グループとして flatten）。**列幅は fixed 風**（明示幅〔CSS `width`〔inline 含む〕・HTML `width` 属性〕を尊重し、残り幅を未指定列へ均等配分）。セル内容は列幅で折り返し、各セルはブロック整形コンテキスト＋border/padding。行高＝行内セルの最大高で揃える。`colspan`・`rowspan` 対応——グリッド占有追跡（`build_grid`）で rowspan セルが占める格子を下の行がスキップし正しい列へ流れる。行高は上から確定し、rowspan セルの箱高は跨ぐ行高の和、不足は最終跨ぎ行へ growth（内容超過は下方 overflow・実効 rowspan は残行数へクランプして panic 回避）。`<caption>`/`<colgroup>`・`table-layout:auto` は非対応（[`backlog`](../roadmap/04_backlog.md)）。
 - **テーブル罫線**: `<table border=N>`（値なしは `1`・`0`/不正は無効）を presentational hint とし、CSS 由来 border が未指定のときだけ table 外周に `N` px・各セルに `1` px のグレー罫線を付与する（author CSS が優先）。`border-collapse`（既定 `separate`・table への指定のみ有効＝非継承の簡易実装）が `collapse` のとき、セル境界の二重罫線を **1 本化**する——各境界はちょうど 1 辺が描き（内部縦＝左セルの右辺・内部横＝上セルの下辺）、外周は table 枠があれば table が、無ければ外周セルの最外辺が担う（欠落も二重も生じない）。`separate` は各セルが 4 辺を描く（＝CSS 準拠）。辺の間引きは描画前に `border_width` を辺単位で 0 化して行い、描画（paint）は無改変。
 - **空白の正規化**: テキストの連続する空白・改行・タブは 1 個の空白へ collapse し、行頭・行末の空白は落とす（HTML ソースの整形改行を画面に出さない）。`<br>` は強制改行。
-- **`<img>`（置換インライン要素）**: `load` 段で取得・デコードした画像（§8 の Document 画像ストア）を、表示寸法（`width`/`height` 属性→intrinsic・コンテナ幅で等比クランプ）で行に流す。取得失敗・非対応形式・`alt` のみの `<img>` は `alt` テキスト or 0×0 として寛容に扱う（§6 で Image 命令として blit）。
+- **`<img>`（置換インライン要素）**: 状態は 3 つ（§9）。**取得済み**は Document の画像ストア（§8）の画像を、表示寸法（`width`/`height` 属性→intrinsic・コンテナ幅で等比クランプ）で行に流し、§6 で Image 命令として blit する。**未取得**は placeholder ボックスで場所を予約する（寸法は属性＞既定 120×90 CSS px。CSS の `width` は使わない＝取得後の寸法決定と揃えないと読み込み時にレイアウトが跳ねるため。両属性があれば取得前後で動かない）。**取得失敗**（非対応形式・URL 解決不能を含む）は `alt` テキストをインラインに流す（`layout::FailedImages`）。
 - **テキスト計測**: 折り返し・行送りに必要なグリフ advance・メトリクスは、paint と共有する計測インタフェース（fontdue のラッパ）から得る。行の高さの既定は `font-size × 1.2`、ベースラインは fontdue のフォントメトリクスに従う。
 - 演算は `saturating`/`checked` を既定とし、負になり得る減算で panic しない（[`DEVELOPMENT §4.1`](../DEVELOPMENT.md)）。
 
@@ -63,9 +63,9 @@ flowchart LR
 - **フォントデータはエンジンに埋め込まない**。HAL の FontProvider が返すバイト列（TTF/OTF）を使う。ホストは CJK グリフを含むフォントを供給する義務を負う——**CJK（中日）は一級市民**であり、豆腐（グリフ欠落）は供給側の契約違反として扱う（正典＝[`DEVELOPMENT §1.2`](../DEVELOPMENT.md)。韓国語・地域別字形は精緻化）。
 - MVP は 1 書体・通常ウェイトのみ。字形サイズは `font-size` に従う。
 
-## 6. 描画 [2026-7-16-render-pipeline][2026-7-21-images]
+## 6. 描画 [2026-7-16-render-pipeline][2026-7-21-images][2026-12-5-lazy-resources]
 
-- layout tree から**ディスプレイリスト**（矩形塗り・テキスト描画・**画像 blit（Image 命令＝ストア index＋配置矩形・最近傍 scale）**の命令列）を生成し、それを RGBA バッファへラスタライズする二段構え。ディスプレイリストを挟むのは、後続のビューポート単位描画・動画矩形の合成（[`roadmap/03`](../roadmap/03_video.md)）への進化点を確保するため。
+- layout tree から**ディスプレイリスト**（矩形塗り・テキスト描画・**画像 blit（Image 命令＝ストア index＋配置矩形・最近傍 scale）**・未取得画像の placeholder〔枠＋caption「画像」〕の命令列）を生成し、それを RGBA バッファへラスタライズする二段構え。ディスプレイリストを挟むのは、後続のビューポート単位描画・動画矩形の合成（[`roadmap/03`](../roadmap/03_video.md)）への進化点を確保するため。
 - **MVP の描画モデル**: ページ全体（**高さ上限付き**）を一枚の RGBA に描き、shell がスクロール位置に応じて窓へスライス blit する。高さ上限はメモリ保護のための必須ガード（[`DEVELOPMENT §4.1`](../DEVELOPMENT.md)）で、目安 8192px（幅 720 で約 23MB）——定数として一元宣言する。上限で切り詰めた場合は出力の truncated フラグで伝える（§engine API）。ビューポート単位の再描画は backlog。
 - **ピクセル形式は RGBA を正準とする**（将来の半透明合成に備える意図的な選択。[`却下案`](../却下案.md)）。表示先の形式（softbuffer は 0RGB の u32）への変換は shell の blit 時に行う。
 
@@ -87,7 +87,7 @@ flowchart LR
   - 残余: 基底がパースできないページでは同一ページアンカー（`#foo`）が落ちる（`make_link` が生の `final_url` を持たないため・[`backlog`](../roadmap/04_backlog.md)）。
 - **同一ページ内アンカー（`#foo`）**: engine が `collect_links` で pure fragment リンクを分類し、`id`/`<a name>` を持つ要素のページ Y を解決して `LinkArea.anchor_y` に載せる（§8）。shell はヒットテストで得た `anchor_y` へ**再フェッチせず絶対スクロール**する。未登録アンカー・bare `#` は無視。別ページの `path#foo` は path へ navigate（fragment ドロップ・cross-page スクロールは [`backlog`](../roadmap/04_backlog.md)）。shell 実装＝host（`shell-host` `ClickAction::Anchor`）／Android（`hal-android` `hit_anchor`→JNI `hitAnchor`→`EngineThread.scrollTo` 絶対スクロール・device 検証済 2026-07-22・[`implement/24`](../../implement/24_anchor_android_plan.md)）。
 
-## 8. engine API [2026-7-17-render-pipeline][2026-7-21-images][2026-7-21-in-page-anchor][2026-7-21-nav-shell]
+## 8. engine API [2026-7-17-render-pipeline][2026-7-21-images][2026-7-21-in-page-anchor][2026-7-21-nav-shell][2026-12-5-lazy-resources]
 
 🔗依存: hal-boundary（Net/FontProvider を借りる）; url-resolution（基底 URL の解決）
 
@@ -95,12 +95,25 @@ flowchart LR
 再フェッチしない。※戻る時に Document を保持するかは shell の選択——shell-host は保持し再フェッチしない、
 hal-android はメモリ制約で保持せず再フェッチする＝[`roadmap/02`](../roadmap/02_android_port.md) の意図的差）:
 
-- **`load(url, hal) -> Result<Document>`**: フェッチ（外部 CSS・**`<img src>`/`<video poster>` の画像**含む）＋パース。**Document** は最終 URL（リダイレクト後＝相対解決の基底）・タイトル（`<title>`、無ければ URL）・DOM・スタイル入力・**画像ストア**（デコード済み RGBA 本体〔`images`〕＋「dom index→store index」表〔`image_refs`〕。取得失敗・非画像は表に載らない）を保持する。取得時の「絶対 URL→index」重複排除は load 段の一時表で、Document には残さない。画像は load 段でデコードして保持し render の純粋性を保つ。
-- **`render(document, CSS 幅, 表示スケール) -> Frame`**: レイアウト＋描画。**レイアウトは CSS px・ラスタライズは物理 px**（display list を scale 倍——HiDPI で文字がシャープなまま実寸になる。2026-07-17 検証 FB で追加）。**Frame** ＝ RGBA バッファ（物理幅×描画高さ）・描画高さ・リンク領域リスト（矩形＋遷移先絶対 URL＋`anchor_y`〔同一ページアンカーの目標 Y・`None`＝navigate〕。**座標は物理 px のページ座標**——shell がスクロールオフセットを加味してヒットテストする）・動画オーバーレイ矩形リスト（[`roadmap/03`](../roadmap/03_video.md)）・truncated フラグ（高さ上限で切り詰めたか）。
+- **`load(url, hal) -> Result<Document>`**: フェッチ（外部 CSS）＋パース。**画像（`<img src>`・`<video poster>`）は取得しない**（§9）。**Document** は最終 URL（リダイレクト後＝相対解決の基底）・タイトル（`<title>`、無ければ URL）・DOM・スタイル入力・**画像ストア**（デコード済み RGBA 本体〔`images`〕＋「dom index→store index」表〔`image_refs`〕・load 直後は空）と、**画像取得の会計**（「絶対 URL→store index」表 `loaded_by_url`〔`None`＝取得失敗を記録して再試行しない〕・デコード済みバイトの累計 `decoded_bytes`）を保持する。
+- **`load_image(document, node, hal)` / `load_all_images(document, hal)`**: 指定の `<img>`（または全画像と poster）を取得・デコードして画像ストアへ入れる。同じ URL は 1 回しか取得しない。上限（ユニーク URL 数 `MAX_IMAGE_FETCHES`・デコード総量 `MAX_DECODED_IMAGE_BYTES`）は取得の累積に掛かり、失敗も試行数に数える。取得とデコードはここで済ませ、render の純粋性を保つ。
+- **`render(document, CSS 幅, 表示スケール) -> Frame`**: レイアウト＋描画。**レイアウトは CSS px・ラスタライズは物理 px**（display list を scale 倍——HiDPI で文字がシャープなまま実寸になる。2026-07-17 検証 FB で追加）。**Frame** ＝ RGBA バッファ（物理幅×描画高さ）・描画高さ・リンク領域リスト（矩形＋遷移先絶対 URL＋`anchor_y`〔同一ページアンカーの目標 Y・`None`＝navigate〕。**座標は物理 px のページ座標**——shell がスクロールオフセットを加味してヒットテストする）・動画オーバーレイ矩形リスト（[`roadmap/03`](../roadmap/03_video.md)）・**未取得画像の領域リスト**（`image_areas`＝矩形＋dom node。`<img>` のみ・リンク内の画像はリンクが優先するので載らない）・truncated フラグ（高さ上限で切り詰めたか）。
 - エンジンは**純粋計算**: ナビ状態（履歴スタック・ブックマーク）を持たない。それらは shell 層の責務。この分離により、同じエンジンがホストと Android で無改変に使い回せる（鉄律の実装）。
 - **セッションコンテキスト**: engine は FontProvider から構築した Font とグリフキャッシュを保持し、`render` はそれを参照する（§テキストとフォントの「ナビゲーションを跨いで保持」の主体＝engine。キャッシュは計算資源でありナビ状態ではない——純粋計算の契約と両立）。
 - **エラーページの生成**: shell が用意するエラー HTML 文字列を Document 化できるよう、`load` の HTML パース部を文字列入力で呼ぶ入口も公開する。
 - **エラーの契約**: `load` の失敗（DNS/接続/TLS/timeout は `hal::Net` の Error 型で区別）は panic せず Err を返し、shell がエラーページ（自前生成の Document）を表示する。エラー表示は履歴に積まない。HTTP 4xx/5xx でも HTML ボディがあればコンテンツとして描画する。Content-Type が text 系の非 HTML はプレーンテキストとして包んで描画、それ以外はエラー扱い。**エラー表示（履歴外の一時表示＝overlay）からのリロードで load が成功した場合は、現在の履歴エントリを置換せず新規エントリとして積む（navigate 扱い）**——overlay は履歴外の別 URL の一時表示であって置換対象ではないため（通常ページのリロードは従来どおり履歴位置を保って in-place 置換）。
+
+## 9. 遅延リソース — 画像は既定で取得しない [2026-12-5-lazy-resources]
+
+> 昇格 2026-12-05（旧 roadmap/20・T-14）。実装記録は [`implement/23`](../../implement/23_lazy_image_android_plan.md)（Android）と旧 roadmap/20 §8（as-built・本節に吸収）。
+
+[`DEVELOPMENT §1.2①`](../DEVELOPMENT.md)「取得も保持も最小限」の実装。`<img>` を load 時に一括取得せず、既定で placeholder を描き、**ユーザーが選んだ画像だけ**を取得する（動画が既に placeholder＋`VideoArea` で、再生は shell という形と同じ型）。
+
+- **便益**: ①未閲覧の画像の帯域を使わない ②load 時に未閲覧分の RGBA まで前払いしない。デコード総量はもともと `MAX_DECODED_IMAGE_BYTES`（64MiB）で有界なので、上限は変えず「前払いを避ける」ことが便益（無限の穴を塞ぐものではない）。
+- **engine の契約**: load は取得しない（§8）。取得は shell が `load_image`（1 枚）か `load_all_images`（全部・per-site の「常に画像取得」と「全取得」）で呼ぶ。新しい HAL trait は無く、既存の `Net` を使う。engine は no_std の純粋計算のまま。
+- **URL は DOM が正**: 画像要求の事前表は持たない。URL は node から都度引いて絶対化し、寸法は layout が属性を読む（冗長な表を持たず整合が崩れない）。layout の placeholder 化の条件と engine の取得可否は同じ判定を使う（片方だけ直すと「押しても反応しない placeholder」ができる）。URL が解決できない画像は取得失敗として記録し、alt へ落とす。
+- **shell の配線**: タップの解決順は **link → video → image**。リンク内の `<img>` はリンクが優先する（遷移）。裸の `<img>` の placeholder をタップするとその 1 枚だけを取得して再 render する（Android は scroll 位置を保ち、動画の重ね表示は作り直さず位置だけ追従させる）。`<video poster>` は `load_all_images` でだけ取得する（裸の動画のタップは再生を優先）。
+- **残り（backlog）**: placeholder の caption に alt を出す（今は固定の「画像」）／上限に達して取得できない placeholder を見分けられるようにする／リンク内 placeholder の取得手段（長押しなど）／スクロール域だけの自動取得と、取得済み画像の破棄・再取得（ビューポート描画）。
 
 ## 参考文献
 
