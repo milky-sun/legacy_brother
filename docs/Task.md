@@ -210,10 +210,11 @@
 - 本文: `add_blacklist_url`／`promotion_suggestions` に production の呼び手が無い。あわせて「ユーザー明示の全取得が blacklist を上書きする」非対称を再判断する（両 shell 対称）。
 - 受入: ①両 shell で、表示中のページの画像をブロック・一覧から外す・昇格提案を適用できる（同じ pagemin のページ）②ブロックした URL を自動取得が取らない（wire で確認）③全取得の扱いが裁定どおり ④`tools/check.sh` 通過 ⑤実機でパネルの「ブロック」から操作できる
 - SoT: architecture/02 §6.5・roadmap/22
-- 状態 2026-12-05: ①②④は済み。③は裁定待ち（T-11-1）。⑤は未（実機での確認は次の APK で）。
+- 状態 2026-12-05: ①②④⑤は済み。③は裁定待ち（T-11-1）。
   - 作ったもの: 内部ページ `about:blocklist`（`pagemin::blocklist`）。開いた時点のページを対象（host と画像候補）として shell が控え、決定リンク `about:block/<add|remove|promote>/<idx>` の後も控えを使う。shellmin に `remove_blacklist_at`・`apply_promotion`（覆われる `Exact` を消す）を足した。入口は host が Cmd+J、Android がパネルの「ブロック」
   - 一覧ページには「全取得とタップの 1 枚取得はブロックに関わらず取得する」と今の挙動を書いた。裁定で変えたら文言も直す
 - 実測 2026-12-05: shellmin `remove_blacklist_at_and_prune`・`apply_promotion_drops_covered_exacts`、pagemin の blocklist 5 件、shell-host `blocklist_links_work_on_host`、hal-android `blocklist_add_is_respected_by_autofetch_on_the_wire`（ブロックした `ads.png` を再起動後の自動取得が取らない）が通過。控えの使い回しを外すミュータントは host のテストが検出（Android は決定後に内部再ナビで戻るので控えを取り直さない）
+- 実測 2026-12-05 実機 KYV43（`bae51b2`〜`53e302e` の APK・検証用サーバ `/two`）: パネルの「ブロック」→ 一覧に a.png・b.png の 2 件 → b.png をブロックすると「ブロック中」になり、一覧に「外す」の行が出る → `/two` で「常に画像取得」を ON にすると、サーバのログは `GET /img/a.png` の 1 行だけ（b.png は取得しない）→ OFF に戻して「外す」で一覧は空。5 段すべて期待どおり
 
 ### T-12 ビューポート描画／POST・Referer
 
