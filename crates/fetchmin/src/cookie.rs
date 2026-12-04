@@ -69,7 +69,7 @@ pub struct Cookie {
     pub last_access_unix: u64,
 }
 
-/// UI 表示用の cookie サマリ（roadmap/21 §4 の「現在の cookie 一覧」）。
+/// UI 表示用の cookie サマリ（architecture/02 §6.2 の「現在の cookie 一覧」）。
 /// **値は含めない**——診断ページ（about:cookies）に保管中の秘密を晒さない（計画 §1-4）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CookieView {
@@ -87,7 +87,7 @@ pub struct Jar {
     cookies: Vec<Cookie>,
     now_unix: u64,
     dirty: bool,
-    /// per-host cookie ポリシー（roadmap/21 §4）。Allow（既定）は載せない。
+    /// per-host cookie ポリシー（architecture/02 §6.2）。Allow（既定）は載せない。
     /// enforce は `header_for`/`store_from` の前段。永続は cookie blob とは別キー
     /// （`crate::COOKIE_POLICY_KEY`・orchestration は lib.rs＝cookie.rs は StateStore 非依存）。
     policies: BTreeMap<String, CookiePolicy>,
@@ -132,7 +132,7 @@ impl Jar {
         self.cookies.is_empty()
     }
 
-    // ---- per-host cookie ポリシー（roadmap/21 §4・EgressGuard と対称） ----
+    // ---- per-host cookie ポリシー（architecture/02 §6.2・EgressGuard と対称） ----
 
     /// host のポリシー（未設定＝既定 Allow）。
     pub fn policy_for(&self, host: &str) -> CookiePolicy {
@@ -224,7 +224,7 @@ impl Jar {
     /// Set-Cookie 1 本の受理（RFC 6265 §5.2〜5.3 サブセット）。
     /// 拒否は黙って無視（寛容——ブラウザは不正 Cookie で落ちない）。
     pub fn store_from(&mut self, url: &Url, set_cookie: &str) {
-        // per-host ポリシー gate（roadmap/21 §4）: Deny は受理しない（no-op）。
+        // per-host ポリシー gate（architecture/02 §6.2）: Deny は受理しない（no-op）。
         let policy = self.policy_for(&url.host);
         if policy == CookiePolicy::Deny {
             return;
@@ -275,7 +275,7 @@ impl Jar {
 
     /// この URL へ送る Cookie ヘッダ値（RFC 6265 §5.4）。送出分の last_access を更新。
     pub fn header_for(&mut self, url: &Url) -> Option<String> {
-        // per-host ポリシー gate（roadmap/21 §4）: Deny は送出しない。
+        // per-host ポリシー gate（architecture/02 §6.2）: Deny は送出しない。
         // SessionOnly/Allow は送出制限なし（差は store 時の永続だけ）。
         if self.policy_for(&url.host) == CookiePolicy::Deny {
             return None;

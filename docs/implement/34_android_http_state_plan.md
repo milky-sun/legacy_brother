@@ -2,7 +2,7 @@
 
 > 状態: 実3 検証済（実機 KYV43/API25・2026-08-29） · 最終更新: 2026-08-29 · SoT: [`architecture/02 §5`](../design/architecture/02_hal_contract.md)（本 doc は実装記録）
 > **これは何か**: closure **`android-http-state`** の実装計画と as-built。[`architecture/02 §5.7`](../design/architecture/02_hal_contract.md)（HAL への波及）に残っていた **hal-android 配線**を実装し、Android 実機で Cookie・HTTP キャッシュ・egress enforce・net ログを host と同一ロジックで通す。
-> SoT: [`architecture/02 §5`](../design/architecture/02_hal_contract.md)（HTTP 状態層・§8 が本 closure の契約）・[`roadmap/02`](../design/roadmap/02_android_port.md)（Android 側の HAL 実装形・JNI 境界・スレッド契約・ライフサイクル）・[`roadmap/21 §5`](../design/roadmap/21_site_policy.md)（egress gate/strip）・[`DEVELOPMENT §4.1-4`](../design/DEVELOPMENT.md)（非 atomic 永続化のバグ族）。
+> SoT: [`architecture/02 §5`](../design/architecture/02_hal_contract.md)（HTTP 状態層・§8 が本 closure の契約）・[`roadmap/02`](../design/roadmap/02_android_port.md)（Android 側の HAL 実装形・JNI 境界・スレッド契約・ライフサイクル）・[`architecture/02 §6.3`](../design/architecture/02_hal_contract.md)（egress gate/strip）・[`DEVELOPMENT §4.1-4`](../design/DEVELOPMENT.md)（非 atomic 永続化のバグ族）。
 > commit＝`b211ea0`（storemin 切り出し＋hal-host 移設）・`c738fac`（Android 配線本体）。
 > 実機＝**KYV43 / Android 7.1.2 / API25 / arm64-v8a（armeabi-v7a 互換）・serial `179609313184`**（2026-08-29 接続確認）。
 
@@ -96,7 +96,7 @@ overlay がまだ無い（§7）。∴ `EgressGuard.interactive` を **常に fa
   hal-android は fetch ごとに回収して logcat の `egress_strip=N` に出す。host 側は既存挙動不変
   （将来 `about:network` の reader を足せる）。
 - **honest scope（Android の platform 逸脱）**: 「今回だけ許可／常に許可」の選択肢が Android に無い＝
-  cross-site 追跡 redirect で cookie を要求する正当なサイトは通らない。[`roadmap/21 §5`](../design/roadmap/21_site_policy.md)
+  cross-site 追跡 redirect で cookie を要求する正当なサイトは通らない。[`architecture/02 §6.3`](../design/architecture/02_hal_contract.md)
   の「top-level は停止提示・per-site で選べる」契約からの platform 逸脱として同 doc に起票済み。
 
 ### 1.5 net ログは「保持」でなく「logcat へ 1 行」
@@ -290,7 +290,7 @@ GC は同一 libc コード＋同一述語のホストテスト（`init_sweeps_o
 | **M-1** `RawFs` を `bool` 返しにすると既存 stderr 文言（path＋`io::Error`）を保存できない＝計画の自己矛盾 | `RawFs::Error` を関連型にし `StoreError<E>` が `source` を運ぶ形へ（§1.2）。文言は同一に復元 |
 | **M-2** 「fail-fast」と「mkdir は best-effort」が矛盾し、書けない dir で silently ineffective になる | `new` に**書き込みプローブ**を追加（§1.7）。⚠️当初挙げた回収証拠 `unwritable_dir_is_none` は **mkdir 失敗しか突いていなかった**（コードレビュー m-1）→「mkdir は通るが書けない dir」を突く `existing_but_unwritable_dir_is_none` を追加し、ミューテーションで落ちることを確認 |
 | **M-3** §4.1-4 が要求する crash consistency と durability の**分離宣言**が無く、`force-stop` 検証は落ちない試験 | `write_file` の契約に fsync を入れ、3 段に分けて宣言（§1.3）。検証名も「プロセス kill」に正した（§5.1-6） |
-| **M-4** silent strip は Disposition にも spec ログにも現れず **enforce を観測できない**／§3.4-3 が実行不能／roadmap/21 §5 からの platform 逸脱が未起票 | `EgressGuard` に strip カウンタ＋`take_stripped` を追加し logcat `egress_strip=N` へ（§1.4）。実機検証はローカル echo サーバで受信ヘッダ/クエリを実測（§5.1-5）。逸脱は roadmap/21 §5 に起票 |
+| **M-4** silent strip は Disposition にも spec ログにも現れず **enforce を観測できない**／§3.4-3 が実行不能／architecture/02 §6.3 からの platform 逸脱が未起票 | `EgressGuard` に strip カウンタ＋`take_stripped` を追加し logcat `egress_strip=N` へ（§1.4）。実機検証はローカル echo サーバで受信ヘッダ/クエリを実測（§5.1-5）。逸脱は architecture/02 §6.3 に起票 |
 | m-1 既存テストは 8 本でなく 7 本 | 修正（§3.1） |
 | m-2 seq を per-instance にすると host の static と非対称＝2 インスタンスで temp 衝突 | `storemin::next_tag`（crate 内 static）へ集約（§1.2） |
 | m-3 代案の temp 名書式（pid/seq なし）は GC 述語と食い違う | 代案そのものを撤回（§6-1） |
@@ -301,7 +301,7 @@ GC は同一 libc コード＋同一述語のホストテスト（`init_sweeps_o
 | m-8 実 temp dir を使うテストは dir 名一意化が必要 | 各テストが tag 付き一意 dir を使い、開く前に `remove_dir_all`（§3.2） |
 | m-9 §1.4 の整合主張の citing が弱く、更新すべき roadmap/02 の行を見落とし | roadmap/02 の該当行を引き、「Android はライブ再取得」記述を更新（§1.6） |
 | m-10 cache を入れて reload を次 closure に置くのは危険の先送り | **リロード（⟳）を同 closure に入れた**（§1.6） |
-| m-11 SoT doc の更新ステップが計画に無い | architecture/02 §5・roadmap/02・roadmap/21・roadmap/03・GLOSSARY を更新（§9） |
+| m-11 SoT doc の更新ステップが計画に無い | architecture/02 §5・roadmap/02・architecture/02 §6・roadmap/03・GLOSSARY を更新（§9） |
 | n-1〜n-6 | 引用の正確化・`write_new`→`write_file` 改名・`hal::Storage` reader 不在の declare・`interactive=false` の理由付け訂正・バッファ根拠の訂正・時計依存の明記（§1.2・§3.2・§4・§6-4） |
 
 ### 8.2 コードレビュー（実装 2 commit＋回収 commit `960dda5`）＝**APPROVE with minor → 全件回収**
@@ -340,6 +340,6 @@ JNI シグネチャ一致は**いずれも実コードで裏取り済み**と報
   昇格予約に `storemin` の登録先を追記。
 - [`roadmap/02`](../design/roadmap/02_android_port.md): 状態行（残＝fetchmin 配線を消化）・「Android はライブ再取得」の
   キャッシュ後の実態・API19 実機検証の不可確定。
-- [`roadmap/21 §5`](../design/roadmap/21_site_policy.md): Android の platform 逸脱（常時非対話 strip）を起票。
+- [`architecture/02 §6.3`](../design/architecture/02_hal_contract.md): Android の platform 逸脱（常時非対話 strip）を起票。
 - [`roadmap/03`](../design/roadmap/03_video.md): 「API19 実機スモークは別機体待ち」→ 調達不可確定へ。
 - [`GLOSSARY`](../design/GLOSSARY.md): closure `android-http-state` を台帳へ・`storemin` を crate として明記。

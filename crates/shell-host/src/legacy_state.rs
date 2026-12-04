@@ -30,7 +30,7 @@ use shellmin::{
 const LEGACY_BOOKMARKS_KEY: &str = "bookmarks";
 const LEGACY_HISTORY_KEY: &str = "history";
 const LEGACY_RESOURCE_POLICY_KEY: &str = "resource_policy";
-/// さらに古い `autofetch-policy`（roadmap/21 §6）の「常に全取得」site 集合。
+/// さらに古い `autofetch-policy`（architecture/02 §6.5）の「常に全取得」site 集合。
 const LEGACY_AUTOFETCH_KEY: &str = "autofetch_sites";
 
 #[derive(Deserialize)]

@@ -1,6 +1,6 @@
 # implement/30 — egress-consent（redirect の egress 同意・host 先行）
 
-> 状態: 実2b 実装済・検証要（host 完結・独立設計/コードレビュー APPROVE→回収済・`cargo test --workspace` 406 緑・実機 Android enforce 配線は architecture/02 §5.7 後の別 closure） · 最終更新: 2026-07-22 · SoT: 設計正典＝[`roadmap/21 §5`](../design/roadmap/21_site_policy.md)（egress ポリシー・分類・PSL デグレード）＋[`roadmap/23 §4.2/§7.3`](../design/roadmap/23_request_spec.md)（RequestSpec 一本化・`take_pending_request`）。本 doc は実装配線（コードアンカー付き）。
+> 状態: 実2b 実装済・検証要（host 完結・独立設計/コードレビュー APPROVE→回収済・`cargo test --workspace` 406 緑・実機 Android enforce 配線は architecture/02 §5.7 後の別 closure） · 最終更新: 2026-07-22 · SoT: 設計正典＝[`architecture/02 §6.3`](../design/architecture/02_hal_contract.md)（egress ポリシー・分類・PSL デグレード）＋[`architecture/02 §6.3`](../design/architecture/02_hal_contract.md)（RequestSpec 一本化・`take_pending_request`）。本 doc は実装配線（コードアンカー付き）。
 > closure: `egress-consent`（`site-policy` phasing ③・`request-spec` phasing ③）。前提 closure＝`request-spec-core`（完遂）・`net-inspector`（完遂＝本 closure の土台）。
 > **本 closure は host 先行**。Android の enforce 配線は [`architecture/02 §5.7`](../design/architecture/02_hal_contract.md)（hal-android fetchmin 配線）後の別 closure。本 closure で hal-android に触れるのは**共有 enum 消費側の網羅 match への腕追加のみ**（workspace green 維持のため機械的に必須・enforce ではない）。
 
@@ -18,7 +18,7 @@
 
 ## 1. 設計上の判断（レビュー観点・要 ratify）
 
-roadmap/23 §7.3 は httpmin の戻り契約を「**2 値化（`Outcome::{Response, EgressGate}`）または `&mut Option<EgressGate>` out-param**」へ変えると書く。理由は「`FetchError`／`NetError` が Copy・payload 無しゆえ rich data（EgressGate）をエラー enum に載せられない」こと。
+architecture/02 §6.3 は httpmin の戻り契約を「**2 値化（`Outcome::{Response, EgressGate}`）または `&mut Option<EgressGate>` out-param**」へ変えると書く。理由は「`FetchError`／`NetError` が Copy・payload 無しゆえ rich data（EgressGate）をエラー enum に載せられない」こと。
 
 **本 plan は同じ目的（payload をエラー enum に載せない）を、戻り契約を変えずに達成する**——`net-inspector` の `SpecObserver` と**同型の side-channel hook** で。すなわち:
 
@@ -27,11 +27,11 @@ roadmap/23 §7.3 は httpmin の戻り契約を「**2 値化（`Outcome::{Respon
 - ∴ **`httpmin::fetch`／`fetch_with` の戻り型は `Result<FetchResponse, FetchError>` のまま**＝hal-android の `httpmin::fetch` 直呼び（`crates/hal-android/src/net.rs:82`）は**透過**（out-param も 2 値 enum も強いない）。
 
 **なぜ逸脱が正当か（レビューで裏取り対象）**:
-1. roadmap/23 が「2 値化 or out-param」を挙げた**唯一の理由**は「Copy enum に payload を載せられない」。side-channel hook はこの制約を**別解**で満たす（enum は純シグナルのまま・payload は hook 状態へ）。目的は同一。
-2. side-channel は本 codebase が既に採る型（`SpecObserver`＝net-inspector・`set_force_revalidate`＝Net 実装内状態を inherent で駆動・`take_pending_request`＝roadmap/23 §4.2 が名指す inherent getter）と**注入機構（`FetchOptions`・None 既定）が同形**。二重モデルを作らない。**ただし `EgressHook` は受動的 observe（`SpecObserver`）と違い chain 停止・query/cookie 改変の control 権限を持つ**（質的差・Nit-5）——observe と control の別を trait doc コメントに明記する。
-3. **リップル最小**: 戻り契約を変えると `fetch`/`fetch_with` の全呼び手（hal-android 含む）＋既存全テストが破綻する。side-channel なら enum に 1 variant 足すだけ（`FetchError`／`NetError` の網羅 match 消費側に腕追加＝roadmap/21 §7 closure-3 が既に予告した hal-android `load_error_code` の 1 腕と同カテゴリの機械的追加）。
+1. architecture/02 §6.4 が「2 値化 or out-param」を挙げた**唯一の理由**は「Copy enum に payload を載せられない」。side-channel hook はこの制約を**別解**で満たす（enum は純シグナルのまま・payload は hook 状態へ）。目的は同一。
+2. side-channel は本 codebase が既に採る型（`SpecObserver`＝net-inspector・`set_force_revalidate`＝Net 実装内状態を inherent で駆動・`take_pending_request`＝architecture/02 §6.3 が名指す inherent getter）と**注入機構（`FetchOptions`・None 既定）が同形**。二重モデルを作らない。**ただし `EgressHook` は受動的 observe（`SpecObserver`）と違い chain 停止・query/cookie 改変の control 権限を持つ**（質的差・Nit-5）——observe と control の別を trait doc コメントに明記する。
+3. **リップル最小**: 戻り契約を変えると `fetch`/`fetch_with` の全呼び手（hal-android 含む）＋既存全テストが破綻する。side-channel なら enum に 1 variant 足すだけ（`FetchError`／`NetError` の網羅 match 消費側に腕追加＝architecture/02 §6 closure-3 が既に予告した hal-android `load_error_code` の 1 腕と同カテゴリの機械的追加）。
 
-> **レビュー結果（2026-07-22・独立設計レビュー）**: この逸脱は **APPROVE**（doc-debt note 追記が条件）。デモ特例 §5.1（独立 APPROVE＋ログ機構）で ratify 相当。→ roadmap/23 §7.3・§9 に side-channel hook 採用の doc-debt note を追記済（本 closure）。ゲートは Major-1（strip の cookie 抑止未達）のみで、**元 top_url 再ナビ＋once オーバーライドの統一方式**（§2.3・§2.7）で in-loop Strip と対称化して解決。Minor-1（検知は NetError variant で駆動・arm で pending clear）・Minor-2（cross-site E2E は 127.0.0.1 vs localhost・§4.4）・Minor-3（same_site はドット境界ガード・§2.2）・Nit-2/3/4/5 も本改訂で回収。
+> **レビュー結果（2026-07-22・独立設計レビュー）**: この逸脱は **APPROVE**（doc-debt note 追記が条件）。デモ特例 §5.1（独立 APPROVE＋ログ機構）で ratify 相当。→ architecture/02 §6.3・§9 に side-channel hook 採用の doc-debt note を追記済（本 closure）。ゲートは Major-1（strip の cookie 抑止未達）のみで、**元 top_url 再ナビ＋once オーバーライドの統一方式**（§2.3・§2.7）で in-loop Strip と対称化して解決。Minor-1（検知は NetError variant で駆動・arm で pending clear）・Minor-2（cross-site E2E は 127.0.0.1 vs localhost・§4.4）・Minor-3（same_site はドット境界ガード・§2.2）・Nit-2/3/4/5 も本改訂で回収。
 
 ## 2. レイヤ別配線
 
@@ -64,8 +64,8 @@ no_std・httpmin/urlmin のみ依存・**hal 非依存**。全て純関数＋デ
 - **`same_site(a: &Url, b: &Url) -> bool`**（登録ドメイン近似・PSL 不採用デグレード）:
   - host 完全一致（大小無視・urlmin が小文字保証）→ true。
   - dotted-suffix 一致（短い側が長い側の suffix で、かつ**境界がドット**）→ true。**素の `ends_with` は危険**（`notevil.com`.ends_with(`evil.com`) が真）ゆえ、`crates/fetchmin/src/cookie.rs:451-461` の `domain_match`（`host.len() > domain.len() && host.ends_with(domain) && host.as_bytes()[host.len()-domain.len()-1] == b'.'`）と**同じドット境界ガード**を双方向に適用する。IP は等価のみ（`cookie.rs:482` `is_ip`）。
-  - **誤分類は必ず安全側（Minor-3）**: 公開サフィックスを共有する別登録ドメイン（`a.example.com` vs `b.example.com`・`a.co.jp` vs `b.co.jp`）は「互いに suffix でない」→ false（＝cross-site＝Gate 側）に安全に倒れる（over-ask のみ）。cross-site を same-site と誤って黙って通すことは**しない**（roadmap/21 §5）。**adversarial truth-table 必須**: `notevil.com` vs `evil.com`＝cross-site／`sub.example.com` vs `example.com`＝same_site／`a.example.com` vs `b.example.com`＝cross-site（over-ask）。
-- **tracking denylist**（`const TRACKING_PARAMS: &[&str]`）: `utm_source/utm_medium/utm_campaign/utm_term/utm_content/gclid/fbclid/msclkid/mc_eid/igshid/_hsenc/_hsmi`（roadmap/21 §5 の代表集合）。
+  - **誤分類は必ず安全側（Minor-3）**: 公開サフィックスを共有する別登録ドメイン（`a.example.com` vs `b.example.com`・`a.co.jp` vs `b.co.jp`）は「互いに suffix でない」→ false（＝cross-site＝Gate 側）に安全に倒れる（over-ask のみ）。cross-site を same-site と誤って黙って通すことは**しない**（architecture/02 §6.3）。**adversarial truth-table 必須**: `notevil.com` vs `evil.com`＝cross-site／`sub.example.com` vs `example.com`＝same_site／`a.example.com` vs `b.example.com`＝cross-site（over-ask）。
+- **tracking denylist**（`const TRACKING_PARAMS: &[&str]`）: `utm_source/utm_medium/utm_campaign/utm_term/utm_content/gclid/fbclid/msclkid/mc_eid/igshid/_hsenc/_hsmi`（architecture/02 §6.3 の代表集合）。
   - `has_tracking_params(query: Option<&str>) -> bool`
   - `strip_tracking(query: Option<&str>) -> Option<String>`（denylist の param を除去して再直列化・全除去なら None・key 大小無視）。spec.rs の `parse_params`/`serialize_params` と同基準の分解・再合成（fetchmin 内に最小複製 or spec 純関数を pub 化して借用——**実装時に spec 側 pub 化で重複回避を優先**）。
 - **`EgressPolicy` enum**（per-destination・serde）: `Prompt`（既定）／`AlwaysAllow`／`AlwaysStrip`。（`Block` は v1 範囲外＝§0。）
@@ -104,11 +104,11 @@ no_std・httpmin/urlmin のみ依存・**hal 非依存**。全て純関数＋デ
 - HostNet に追加: `egress: RefCell<fetchmin::EgressGuard>`（`new` で `EgressGuard::load(&state)`）／`armed: RefCell<Option<String>>`（arm 済み top-level URL）。
 - inherent（`set_force_revalidate` 前例と同型・trait 無改変）:
   - `arm_egress_gate(&self, top_url: &str)` → `*self.armed.borrow_mut() = Some(top_url.into())` ＋ `self.egress.borrow_mut().clear_pending()`（**stale pending の窓を閉じる・Minor-1**）。**once は clear しない**（decision handler が set した once を arm で消さないため）。
-  - `take_pending_request(&self) -> Option<RequestSpec>` → `self.egress.borrow_mut().take_pending()`。roadmap/23 §4.2 の契約名。
+  - `take_pending_request(&self) -> Option<RequestSpec>` → `self.egress.borrow_mut().take_pending()`。architecture/02 §6.3 の契約名。
   - `set_egress_policy(&self, host: &str, policy)` → guard.set_policy＋`persist`（`state`）。
   - `set_egress_once(&self, OnceDecision)` → guard.set_once（decision handler が再ナビ前に呼ぶ）。
 - `fetch(url)`（`:77-124`）:
-  - HTTP 経路の前に `let interactive = self.armed.borrow().as_deref() == Some(url); self.egress.borrow_mut().interactive = interactive;`（**byte 同一 URL 一致＝roadmap/21 §5 の配線不変条件**。engine.load は同じ url を net.fetch へ素通し＝`engine/src/lib.rs:172-173`）。
+  - HTTP 経路の前に `let interactive = self.armed.borrow().as_deref() == Some(url); self.egress.borrow_mut().interactive = interactive;`（**byte 同一 URL 一致＝architecture/02 §6.3 の配線不変条件**。engine.load は同じ url を net.fetch へ素通し＝`engine/src/lib.rs:172-173`）。
   - `fetchmin::fetch(..., Some(&mut self.log.borrow_mut()), Some(&mut self.egress.borrow_mut()))`。**RefCell 二重借用に注意**: log と egress を同時に borrow_mut するため、両者は別 RefCell（OK）。guard は自身の内部状態のみ操作し jar/state を触らない（policy 永続は fetch 外の `set_egress_policy` のみ）ゆえ競合なし。
   - **末尾で `self.egress.borrow_mut().once = None`**（once は 1-fetch 限定・消費有無に関わらずリセット）。
   - `map_err` に `FetchError::EgressBlocked => NetError::EgressBlocked` を追加（`:158-167`・網羅 match）。
@@ -117,7 +117,7 @@ no_std・httpmin/urlmin のみ依存・**hal 非依存**。全て純関数＋デ
 
 ### 2.6 hal-android（`crates/hal-android/src/net.rs`・`session.rs`）— 網羅 match の腕追加（enforce ではない）
 
-workspace green 維持のため共有 enum の消費側に機械的追加（**enforce 配線は本 closure 範囲外**＝roadmap/21 §7 closure-3 の予告どおり）:
+workspace green 維持のため共有 enum の消費側に機械的追加（**enforce 配線は本 closure 範囲外**＝architecture/02 §6 closure-3 の予告どおり）:
 - `net.rs:104-112` `map_err`（FetchError 網羅）: `FetchError::EgressBlocked => NetError::EgressBlocked` を追加。hal-android は `httpmin::fetch` 直呼び（fetchmin 非依存・egress hook 未注入）ゆえ **EgressBlocked は実際には発生しない**（防御的腕・test で map のみ確認）。
 - `session.rs:247-256` `load_error_code`（NetError 網羅）: `LoadError::Net(NetError::EgressBlocked) => CODE_EGRESS_BLOCKED` を追加。`CODE_EGRESS_BLOCKED: i32 = -10`（`:19-28` の連番）。`load_error_code_covers_table` テスト（`:327`）へ 1 行追加。
 - net.rs の map_err テスト（`:598`）へ 1 行追加。

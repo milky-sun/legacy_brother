@@ -1,6 +1,6 @@
-# 実装計画 27 — request-spec-core（roadmap/23 P1・host-only）
+# 実装計画 27 — request-spec-core（architecture/02 §6.4 P1・host-only）
 
-> 設計 SoT: [`roadmap/23`](../design/roadmap/23_request_spec.md)（設計＋独立設計レビュー APPROVE 済）。本 doc は**実装フェーズ**の作業計画。closure = `request-spec`（[`GLOSSARY`](../design/GLOSSARY.md) へ昇格予約）。
+> 設計 SoT: [`architecture/02 §6.4`](../design/architecture/02_hal_contract.md)（設計＋独立設計レビュー APPROVE 済）。本 doc は**実装フェーズ**の作業計画。closure = `request-spec`（[`GLOSSARY`](../design/GLOSSARY.md) へ昇格予約）。
 > 範囲: httpmin の `send_request` を **`build_spec`→`to_wire`** の 2 段へリファクタ＋`to_curl`/`strip`/`apply_edit` 純関数＋ユニットテスト。**engine/hal trait 無改変・host 完結**。Network/egress UI は後続 closure（net-inspector / egress-consent）。
 
 ## 1. 目的と非目標
@@ -12,7 +12,7 @@
 ## 2. データモデル（httpmin 内・no_std・hal 非依存）
 
 - `enum Method { Get }`（拡張枠）。
-- `enum Source { Intrinsic, Cookie, QueryParam, Conditional, Referer, UserEdited }`（由来タグ・roadmap/23 §2 の表）。
+- `enum Source { Intrinsic, Cookie, QueryParam, Conditional, Referer, UserEdited }`（由来タグ・architecture/02 §6.4 の表）。
 - `struct Header { name, value, source }`。
 - `struct Param { key, value: Option<String>, source }`（`=` 無しキー=None・`b=`=Some("")）。
 - `struct Query { raw: Option<String>, params: Vec<Param>, edited: bool }`

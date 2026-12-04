@@ -1,6 +1,6 @@
 //! 編集可能リクエスト記述子（RequestSpec）— 送出リクエストをデータ先行で表す。
 //!
-//! 契約の正準（設計 doc）: docs/design/roadmap/23_request_spec.md。
+//! 契約の正準（設計 doc）: docs/design/architecture/02_hal_contract.md §6.4。
 //!
 //! `send_request` の wire inline 構築を **`build_spec`（データ生成）→ `to_wire`（直列化）**
 //! の 2 段へ分離する。これにより「親サイトが注入した前提条件」（query param・cookie 等）を
@@ -36,7 +36,7 @@ impl Method {
     }
 }
 
-/// ヘッダ/param の由来タグ（「親注入の前提条件」を明示する核心・roadmap/23 §2）。
+/// ヘッダ/param の由来タグ（「親注入の前提条件」を明示する核心・architecture/02 §6.4）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     /// Host・Connection・Accept-Encoding・User-Agent（クライアント固有・通常編集不可）
@@ -271,7 +271,7 @@ pub fn to_curl(spec: &RequestSpec) -> String {
 }
 
 /// spec から送出 URL 文字列を再構成（fragment は載せない・query は編集反映）。
-/// forward の再送で fetch 経路へ渡す url／ログ URL に使う（roadmap/23 §4.4）。
+/// forward の再送で fetch 経路へ渡す url／ログ URL に使う（architecture/02 §6.4）。
 pub fn request_url(spec: &RequestSpec) -> String {
     let mut s = String::new();
     s.push_str(&spec.url.scheme);

@@ -1,4 +1,4 @@
-//! `about:network` — 通信ログ（net-inspector）と再送リンク（roadmap/22 §7.3・roadmap/23 §4.3-4.4）。
+//! `about:network` — 通信ログ（net-inspector）と再送リンク（roadmap/22 §7.3・architecture/02 §6.4）。
 //!
 //! Net 実装が持つ fetch ログ（[`RequestRecord`]）を描き、各レコードの送出記述子を
 //! drop/strip 編集して再送する導線を出す。再送リンクの綴り（[`REQUEST_PREFIX`]）と
@@ -21,7 +21,7 @@ pub const NETWORK_PAGE_URL: &str = "about:network";
 /// 再送リンクの prefix（shell の傍受と本モジュールの生成で共有する唯一の綴り）。
 pub const REQUEST_PREFIX: &str = "about:request/";
 
-/// 再送アクション（`about:request/<action>/...` の意味・roadmap/23 §4.4 forward）。
+/// 再送アクション（`about:request/<action>/...` の意味・architecture/02 §6.4 forward）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResendKind {
     /// そのまま再送。
@@ -61,7 +61,7 @@ pub fn parse_resend(rest: &str) -> Option<(usize, ResendKind)> {
 /// 再送する送出記述子を組む（[`parse_resend`] の結果を実ログの spec に適用する）。
 ///
 /// **`None` は「再送しない」**（「無編集で再送」ではない）——範囲外 param を no-op に
-/// 委ねると未編集 spec が丸ごと再送されてしまう（roadmap/23 の設計レビュー Minor-3）。
+/// 委ねると未編集 spec が丸ごと再送されてしまう（architecture/02 §6.4 の設計レビュー Minor-3）。
 /// 値は spec 由来のみ＝任意値の注入面が無い。両 shell がこの 1 実装を共有する。
 pub fn apply_resend(spec: &RequestSpec, kind: ResendKind) -> Option<RequestSpec> {
     match kind {
@@ -85,7 +85,7 @@ pub fn resend_spec(rest: &str, log: &[RequestRecord]) -> Option<RequestSpec> {
     apply_resend(spec, kind)
 }
 
-/// net-inspector（roadmap/22 §7.3・roadmap/23 §4.3）: fetch ログを自作エンジンで描画。
+/// net-inspector（roadmap/22 §7.3・architecture/02 §6.4）: fetch ログを自作エンジンで描画。
 /// 各レコードの帰結（Network/キャッシュ/再検証）・status・サイズ・URL と、送出リクエストの
 /// 「親注入の前提条件」（送った Cookie・query param）を由来タグ付きで見せる。読み取り専用
 /// （編集・再送・エクスポート実行は後続 closure＝egress-consent／forward）。
@@ -176,7 +176,7 @@ pub fn network_page(log: &[RequestRecord]) -> String {
                 "<li>curl: {}</li>",
                 escape_html(&to_curl(spec))
             ));
-            // 再送リンク（roadmap/23 §4.4 forward）。host は drop/strip 編集＋再送のみ
+            // 再送リンク（architecture/02 §6.4 forward）。host は drop/strip 編集＋再送のみ
             // （任意値 Set 編集は text 入力を要し Android パネルへ・§implement/32 §0）。
             body.push_str(&format!(
                 "<li><a href=\"{REQUEST_PREFIX}resend/{idx}\">そのまま再送</a></li>"

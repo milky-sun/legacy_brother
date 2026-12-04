@@ -1,13 +1,13 @@
 # implement/25 — autofetch-policy（A3 phasing 初手・host 実装計画）
 
-> 設計正典: [`roadmap/21 §6・§7`](../design/roadmap/21_site_policy.md)（closure `site-policy` の実装 phasing ①`autofetch-policy`）。本 plan は **host（shell-host）実装**を対象。**Android UI は follow-up**（roadmap/21 §6・A2 と同じ順序）。
+> 設計正典: [`architecture/02 §6.5・§7`](../design/architecture/02_hal_contract.md)（closure `site-policy` の実装 phasing ①`autofetch-policy`）。本 plan は **host（shell-host）実装**を対象。**Android UI は follow-up**（architecture/02 §6.5・A2 と同じ順序）。
 > 鉄律: **crates/engine 無改変**（既存 API `Engine::load_all_images`〔`engine/src/lib.rs:326`〕を呼ぶのみ）・**fetchmin 非依存**（画像取得は `Net::fetch` 直行）・hal trait 無改変。変更は shell-host に閉じる。
 
 ## 1. 目的
 
 A2 遅延読込（[`architecture/01 §9`](../design/architecture/01_engine_pipeline.md)）は既定 placeholder＋クリック取得。**「この site は常に全画像を読む」というユーザー選択を per-site で永続化**し、当該 site への navigate 時に自動で全画像を取得する。加えて「今回だけ全取得」の一発操作も提供する。DEVELOPMENT §1.2②「制御はユーザー・細粒度（何を自動取得するか）」の per-site 記憶版。
 
-現状（[`roadmap/21 §1`](../design/roadmap/21_site_policy.md) で確認）: 全取得トグル UI は未実装。`load_all_images` の非 test 呼び出しは `examples/render_fixture.rs:41`（CLI）のみ・インタラクティブ shell は per-image `LoadImage` だけ。∴ **トグル UI は新規作成**。
+現状（[`architecture/02 §6.1`](../design/architecture/02_hal_contract.md) で確認）: 全取得トグル UI は未実装。`load_all_images` の非 test 呼び出しは `examples/render_fixture.rs:41`（CLI）のみ・インタラクティブ shell は per-image `LoadImage` だけ。∴ **トグル UI は新規作成**。
 
 ## 2. site キー
 
@@ -43,6 +43,6 @@ A2 遅延読込（[`architecture/01 §9`](../design/architecture/01_engine_pipel
 
 ## 5. スコープ外（follow-up）
 
-- **Android UI**（roadmap/21 §6・A2 follow-up と同順）: JNI `loadAllImages` getter/呼び手＋per-site 記憶（Java or `hal::Storage`）。engine 無改変で getter パターン。
-- closure 2/3（`cookie-policy`/`egress-consent`）は別 closure（roadmap/21 §7）。
+- **Android UI**（architecture/02 §6.5・A2 follow-up と同順）: JNI `loadAllImages` getter/呼び手＋per-site 記憶（Java or `hal::Storage`）。engine 無改変で getter パターン。
+- closure 2/3（`cookie-policy`/`egress-consent`）は別 closure（architecture/02 §6）。
 - placeholder caption の alt 表示等（architecture/01 §9）は lazy-resources follow-up で別件。

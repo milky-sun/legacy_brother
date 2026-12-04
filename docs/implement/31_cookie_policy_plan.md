@@ -1,7 +1,7 @@
 # implement/31 — cookie-policy 実装計画（per-origin cookie 可否・host 完結）
 
-> 状態: 実3 検証済（host＝独立設計/コードレビュー APPROVE→回収済・422 緑。**Android enforce は closure `android-http-state` で配線済**〔2026-08-29・既定 Allow のみ＝per-site 操作 UI は後続〕） · 最終更新: 2026-08-29 · SoT: [`roadmap/21 §4`](../design/roadmap/21_site_policy.md)（本 doc は実装配線）
-> 正典: [`roadmap/21 §4`](../design/roadmap/21_site_policy.md)（cookie 細粒度ポリシー）。
+> 状態: 実3 検証済（host＝独立設計/コードレビュー APPROVE→回収済・422 緑。**Android enforce は closure `android-http-state` で配線済**〔2026-08-29・既定 Allow のみ＝per-site 操作 UI は後続〕） · 最終更新: 2026-08-29 · SoT: [`architecture/02 §6.2`](../design/architecture/02_hal_contract.md)（本 doc は実装配線）
+> 正典: [`architecture/02 §6.2`](../design/architecture/02_hal_contract.md)（cookie 細粒度ポリシー）。
 > site-policy phasing ②（`autofetch-policy`③済・`egress-consent`③済に続く中規模）。
 > user 方針＝「実機なし、設計実装可能の限り進む」∴ 実機必須の `policy-store-android` を保留し host 完結の本 closure を実施。
 > 前 closure `egress-consent`（implement/30）の `fetchmin::policy`／`StateStore` 永続／shell about: UI／`HostNet` inherent の流儀をそのまま踏襲する。
@@ -22,7 +22,7 @@
 
 ## 1. 設計判断（要 ratify＝独立設計レビューへ）
 
-roadmap/21 §4 は概ね規定的で本計画はそれに忠実。明示的にレビューへ掛ける判断は以下:
+architecture/02 §6.2 は概ね規定的で本計画はそれに忠実。明示的にレビューへ掛ける判断は以下:
 
 1. **ポリシーテーブルを Jar 内に置く**（roadmap §4 は「jar は policy テーブルへの**参照**を構築時に受け取る」と書くが、テーブルを Jar に**内包**する）。理由＝cookie policy を消費するのは jar hook 唯一で、共有参照（Rc/RefCell や HostNet 側の別 RefCell＋fetch へ ref 手渡し）より内包が単純・所有が明快。`egress-consent` は EgressHook が別 trait で別注入ゆえ `EgressGuard` を別構造にしたが、cookie policy は同じ trait・同じ hook に属するので jar と同居が自然。**enforce 点・純ロジック分離・永続様式は §4 の意図と同一**。
 2. **host 完全一致キー（suffix マッチ無し）を「host ベース近似」とする**（§3・`EgressGuard::policy_for` と同型）。`www.example.com` と `example.com` は別キー。過小マッチは「そのサイトだけ効く」honest degradation で、`egress` と対称。
@@ -130,7 +130,7 @@ lib.rs 再エクスポート: `CookiePolicy`・`CookieView`。
 - `cookies_page` が policy リンク・保管 cookie・escape・空 hint を出す
 - `about:cookie/deny/example.com` 傍受で `set_cookie_policy` が呼ばれ about:cookies が返る（Worker 単体）
 
-## 3. 非回帰の要（roadmap/21 §8-4）
+## 3. 非回帰の要（architecture/02 §6-4）
 
 - **ポリシー未設定（全 Allow）で cookie 送受が現挙動と完全一致**: 既存 cookie テスト（tests.rs・net.rs `e2e_cookie_roundtrip_via_redirect`）を**無改変で緑**に保つ（gate は Allow 時 no-op path＝早期 return しない）。
 - `cargo test --workspace` 全緑（egress 完遂時 406＋本 closure 追加分）。

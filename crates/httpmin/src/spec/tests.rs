@@ -1,4 +1,4 @@
-//! request-spec-core 単体テスト（roadmap/23 §8）。
+//! request-spec-core 単体テスト（architecture/02 §6.4）。
 //!
 //! - byte 一致（M1・回帰の芯）: 未編集 spec の to_wire が旧 send_request 相当の wire に一致。
 //! - adversarial query verbatim（M1）: 空 param・`=`無しキー・重複/末尾 `&`・percent-encoding・順序。

@@ -1,17 +1,17 @@
 # implement/29 — net-inspector（RequestSpec の fetch ログと診断）host 先行
 
-> 状態: 計画（設計正典＝[`roadmap/22`](../design/roadmap/22_resource_filter.md) §7.3 forward・[`roadmap/23`](../design/roadmap/23_request_spec.md) §4.3/§7.2・design review APPROVE 済）· closure=`net-inspector`（`request-spec` phasing 2・`request-spec-core` の直接の続き）· 対象=host（`about:network` で dogfood 検証。Android は architecture/02 §5.7 配線後の別 closure）
+> 状態: 計画（設計正典＝[`roadmap/22`](../design/roadmap/22_resource_filter.md) §7.3 forward・[`architecture/02 §6.4`](../design/architecture/02_hal_contract.md) §4.3/§7.2・design review APPROVE 済）· closure=`net-inspector`（`request-spec` phasing 2・`request-spec-core` の直接の続き）· 対象=host（`about:network` で dogfood 検証。Android は architecture/02 §5.7 配線後の別 closure）
 
 ## 0. 位置づけとスコープ判断
 
 `request-spec-core`（[`implement/27`](27_request_spec_core_plan.md)・完遂）で httpmin の送出は `build_spec`→`to_wire` の 2 段になり、送出リクエストが由来タグ付きの `RequestSpec`（`crates/httpmin/src/spec.rs`）としてデータ化された。ただし現状 `send_request`（`crates/httpmin/src/lib.rs:230`）は spec を組んで直列化した後**捨てている**——検査・記録の取り付く島がまだ無い。
 
-本 closure `net-inspector`（[`roadmap/23 §7.2`](../design/roadmap/23_request_spec.md)・[`roadmap/22 §7.3`](../design/roadmap/22_resource_filter.md)）は、**各 fetch の RequestSpec（＋応答サマリ）を Net 実装内ログに残し、shell が getter で読む**（cookie/cache と同じ「Net 実装内・trait 面不変」の流儀＝[`architecture/02 §5`](../design/architecture/02_hal_contract.md) 同型）。host の自作エンジンには `about:` ページ機構（home/bookmarks/history）が既にあり、**`about:network` を history と同型に dogfood レンダリング**すれば host で視認できる（Android の overlay Network タブは別 closure）。
+本 closure `net-inspector`（[`architecture/02 §6.4`](../design/architecture/02_hal_contract.md)・[`roadmap/22 §7.3`](../design/roadmap/22_resource_filter.md)）は、**各 fetch の RequestSpec（＋応答サマリ）を Net 実装内ログに残し、shell が getter で読む**（cookie/cache と同じ「Net 実装内・trait 面不変」の流儀＝[`architecture/02 §5`](../design/architecture/02_hal_contract.md) 同型）。host の自作エンジンには `about:` ページ機構（home/bookmarks/history）が既にあり、**`about:network` を history と同型に dogfood レンダリング**すれば host で視認できる（Android の overlay Network タブは別 closure）。
 
 ### スコープ（含む / 繰り延べ）
 
 - **含む**（診断＝読み取り面）: ①httpmin が組んだ RequestSpec を呼び手へ surface する observer フック（additive・既定 no-op）②fetchmin が各 fetch の `RequestRecord`（url・最終 url・disposition・status・body 長・first-hop の RequestSpec）を注入ログへ記録③HostNet がログを保持し inherent getter で露出④`about:network` が一覧＋各項目の由来タグ付きヘッダ/param・`to_curl` 文字列を表示（読み取りのみ）。
-- **繰り延べ**（明記・後続 closure）: **編集・再送（`fetch_spec`）・エクスポート共有インテント**は `egress-consent`／forward（[`roadmap/23 §7.3/§7.4`](../design/roadmap/23_request_spec.md)）。**Android の overlay Network タブ**は architecture/02 §5.7（Storage/状態層の hal-android 配線）後。`to_curl` はクリップボード/共有に渡さず **about:network に読み取り表示するのみ**（コピーは host では選択、Android は forward）。
+- **繰り延べ**（明記・後続 closure）: **編集・再送（`fetch_spec`）・エクスポート共有インテント**は `egress-consent`／forward（[`architecture/02 §6.3`](../design/architecture/02_hal_contract.md)）。**Android の overlay Network タブ**は architecture/02 §5.7（Storage/状態層の hal-android 配線）後。`to_curl` はクリップボード/共有に渡さず **about:network に読み取り表示するのみ**（コピーは host では選択、Android は forward）。
 
 ## 1. 鉄律の遵守
 
@@ -26,7 +26,7 @@
 ### 2.1 observer フック
 
 ```rust
-/// 送出直前の RequestSpec を観測する注入面（roadmap/23 §4.1 の hook 位置）。
+/// 送出直前の RequestSpec を観測する注入面（architecture/02 §6.4 の hook 位置）。
 /// hop ごとに build_spec 直後・to_wire 前に呼ばれる。既定（None）なら一切呼ばれず挙動不変。
 pub trait SpecObserver {
     fn on_request(&mut self, spec: &spec::RequestSpec);

@@ -32,7 +32,7 @@ pub const CODE_UNSUPPORTED_SCHEME: i32 = -6;
 pub const CODE_UNSUPPORTED_CONTENT: i32 = -7;
 pub const CODE_INVALID_URL: i32 = -8;
 pub const CODE_INTERNAL: i32 = -9;
-/// egress gate 停止（roadmap/21 §5）＝**同意ページを表示中**。`navigate` だけでなく
+/// egress gate 停止（architecture/02 §6.3）＝**同意ページを表示中**。`navigate` だけでなく
 /// `rerender` もこの状態では本コードを返す（Java が状態を code から導出できるように）。
 pub const CODE_EGRESS_BLOCKED: i32 = -10;
 /// egress 同意で「やめる」（または stale な決定リンク）＝**画面は同意ページのまま**。
@@ -244,7 +244,7 @@ impl Session {
         self.navigate_inner(pagemin::HISTORY_PAGE_URL, css_width, scale, false)
     }
 
-    /// cookie ポリシー決定（`about:cookie/<policy>/<host>` リンク由来・roadmap/21 §4）。
+    /// cookie ポリシー決定（`about:cookie/<policy>/<host>` リンク由来・architecture/02 §6.2）。
     /// 綴りの解釈は `pagemin` が唯一の正。不正形は設定せず一覧へ戻す（安全側）。
     fn handle_cookie_decision(&mut self, rest: &str, css_width: u32, scale: f32) -> i32 {
         if let Some((policy, host)) = pagemin::parse_cookie_decision(rest) {
@@ -254,7 +254,7 @@ impl Session {
         self.navigate_inner(pagemin::COOKIES_PAGE_URL, css_width, scale, false)
     }
 
-    /// 再送（`about:request/<action>/<idx>[/<paramidx>]` リンク由来・roadmap/23 §4.4）。
+    /// 再送（`about:request/<action>/<idx>[/<paramidx>]` リンク由来・architecture/02 §6.4）。
     /// ログ済み spec を `pagemin::apply_resend` で編集して再送し、帰結は一覧の新しい行で見せる。
     /// 不正形・範囲外・spec 無しは安全 no-op で一覧へ（host の `handle_resend` と同型）。
     fn handle_resend(&mut self, rest: &str, css_width: u32, scale: f32) -> i32 {
@@ -375,7 +375,7 @@ impl Session {
         }
     }
 
-    /// egress 同意の決定（`about:egress/<suffix>` リンク由来・roadmap/21 §5）。
+    /// egress 同意の決定（`about:egress/<suffix>` リンク由来・architecture/02 §6.3）。
     ///
     /// 全決定で pending を `take` する。allow/strip 系は元 top_url へ**内部再ナビ**（chain を
     /// 再実行し gate hop で once/policy が効く）。cancel と「揃わない」（stale リンク・二重クリック）は

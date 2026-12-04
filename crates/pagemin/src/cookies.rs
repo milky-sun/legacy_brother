@@ -1,4 +1,4 @@
-//! `about:cookies` — per-host の cookie 可否設定と保管 cookie 一覧（roadmap/21 §4）。
+//! `about:cookies` — per-host の cookie 可否設定と保管 cookie 一覧（architecture/02 §6.2）。
 //!
 //! **操作対象は request host**（policy の enforce キーと同一）。cookie 一覧の `domain`
 //! （Set-Cookie の Domain 属性）は**情報表示のみ**で actionable にしない——別キー空間ゆえ
@@ -29,7 +29,7 @@ pub const COOKIE_POLICY_CHOICES: [CookiePolicy; 3] = [
 
 // 操作キー（URL→host 近似）の抽出は **`shellmin::site_key` が唯一の実装**。
 // UI の表示キーと enforce キー（`Jar` の policy 評価キー）が同一キー空間でないと
-// 「拒否」しても効かない（roadmap/21 §4 の設計 Major-1）。closure `shell-state-core` で
+// 「拒否」しても効かない（architecture/02 §6.2 の設計 Major-1）。closure `shell-state-core` で
 // リソースポリシーの site キーと 1 実装に揃えた（厳密性の差＝PSL 採用時の再判断は
 // `shellmin::site_key` の注記を見よ）。
 
@@ -48,7 +48,7 @@ pub fn parse_cookie_decision(rest: &str) -> Option<(CookiePolicy, &str)> {
 }
 
 /// 訪問履歴 host ∪ 設定済み policy host を重複排除・安定順（sort）で束ねる純ロジック
-/// （cookie マネージャの操作対象＝request host・roadmap/21 §4・設計 Major-1）。worker から
+/// （cookie マネージャの操作対象＝request host・architecture/02 §6.2・設計 Major-1）。worker から
 /// 切り出して env（TestProfile）非依存で純テストできるようにする（設計レビュー Minor）。
 pub fn merge_policy_hosts(history_hosts: &[String], policy_hosts: &[String]) -> Vec<String> {
     let mut hosts: Vec<String> = Vec::new();
@@ -61,7 +61,7 @@ pub fn merge_policy_hosts(history_hosts: &[String], policy_hosts: &[String]) -> 
     hosts
 }
 
-/// cookie ポリシーの表示名（roadmap/21 §4）。
+/// cookie ポリシーの表示名（architecture/02 §6.2）。
 pub fn cookie_policy_label(p: CookiePolicy) -> &'static str {
     match p {
         CookiePolicy::Allow => "許可",
@@ -70,7 +70,7 @@ pub fn cookie_policy_label(p: CookiePolicy) -> &'static str {
     }
 }
 
-/// cookie 管理ページ（roadmap/21 §4）。per-host の可否設定（Allow/Deny/SessionOnly）と
+/// cookie 管理ページ（architecture/02 §6.2）。per-host の可否設定（Allow/Deny/SessionOnly）と
 /// 保管中の cookie 一覧（**値は出さない**——診断ページに秘密を晒さない）を dogfood 描画する。
 /// 決定リンクは `about:cookie/<policy>/<host>` で shell が傍受する（handle_cookie_decision）。
 ///
@@ -78,7 +78,7 @@ pub fn cookie_policy_label(p: CookiePolicy) -> &'static str {
 /// キーと一致する（設計 Major-1）。cookie 一覧の `domain`（Set-Cookie の Domain 属性）は
 /// **情報表示のみ**で actionable にしない——別キー空間ゆえ「domain を拒否」しても実 request
 /// host（サブドメイン等）へは効かず under-enforcement になるため。cross-subdomain や
-/// third-party（サブリソース host）は本 closure の範囲外（roadmap/21 §4）。
+/// third-party（サブリソース host）は本 closure の範囲外（architecture/02 §6.2）。
 pub fn cookies_page(
     hosts: &[String],
     views: &[CookieView],

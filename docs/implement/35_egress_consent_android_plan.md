@@ -1,6 +1,6 @@
 # implement/35 — Android の egress 同意（内部ページ機構の修理＋pagemin 共有化）
 
-> 状態: 実3 検証済（実機 KYV43・2026-08-29） · 最終更新: 2026-08-29 · SoT: [`roadmap/21 §5`](../design/roadmap/21_site_policy.md)＋[`architecture/01 §7`](../design/architecture/01_engine_pipeline.md)（本 doc は実装記録） · 最終更新: 2026-08-29 · SoT: [`roadmap/21 §5`](../design/roadmap/21_site_policy.md)（egress gate の確定契約・Android 逸脱の起票）＋[`architecture/01 §7`](../design/architecture/01_engine_pipeline.md)（内部ページ機構＝本 closure で起票）
+> 状態: 実3 検証済（実機 KYV43・2026-08-29） · 最終更新: 2026-08-29 · SoT: [`architecture/02 §6.3`](../design/architecture/02_hal_contract.md)＋[`architecture/01 §7`](../design/architecture/01_engine_pipeline.md)（本 doc は実装記録） · 最終更新: 2026-08-29 · SoT: [`architecture/02 §6.3`](../design/architecture/02_hal_contract.md)（egress gate の確定契約・Android 逸脱の起票）＋[`architecture/01 §7`](../design/architecture/01_engine_pipeline.md)（内部ページ機構＝本 closure で起票）
 > **これは何か**: closure **`egress-consent-android`** の実装計画。`android-http-state`（[`implement/34`](34_android_http_state_plan.md) §1.4）で Android の egress を **常時非対話 silent strip** に固定した platform 逸脱を解消する。
 > **⚠️ 着手前の実測で、より深い欠陥が見つかった**（§1.0）——`about:` 内部ページのリンクは **engine で解決されず消える**ため、host 側の `about:egress`／`about:network`／`about:cookies` の**決定リンクは元からクリック不能**だった。本 closure はまずそこを直す。
 > 実機＝KYV43 / Android 7.1.2 / API25（serial `179609313184`）。
@@ -9,7 +9,7 @@
 
 1. `crates/hal-android/src/net.rs` は `egress.interactive = false` を**固定**する。∴ `fetchmin::policy::classify` は
    `Stop` を返さず、cross-site 追跡 hop は top-level でも silent Strip。リンク短縮・クリック計測を経由する
-   redirect の着地で**セッション cookie が黙って落ち、回避手段が無い**（[`roadmap/21 §5 の起票`](../design/roadmap/21_site_policy.md)）。
+   redirect の着地で**セッション cookie が黙って落ち、回避手段が無い**（[`architecture/02 §6.3 の起票`](../design/architecture/02_hal_contract.md)）。
 2. host（shell-host）は同じ状況を **停止 → 同意 5 択 → 決定を once/policy へ → 元 top_url へ再ナビ**で
    解いている。**が、その 5 択リンクは押せない**（§1.0）。
 
@@ -272,7 +272,7 @@ scroll 復元）を行う。Android のダイアログの作法（BACK＝取り�
    `run_fetch` 冒頭の `egress.interactive = false;` は**撤去**が必要で、次の記述がすべて偽になる——
    `net.rs` のモジュール doc「egress は常に非対話」・`fetch_with_state` の「この 1 箇所で常に false に固定」・
    `egress` フィールド doc・`map_err` の「Stop は返さない」・`session.rs` の `CODE_EGRESS_BLOCKED` 注記。
-   併せて [`roadmap/21 §5`](../design/roadmap/21_site_policy.md) の「Android の platform 逸脱」節は
+   併せて [`architecture/02 §6.3`](../design/architecture/02_hal_contract.md) の「Android の platform 逸脱」節は
    **解消方針を「JNI＋Java overlay へ配線」と書いており本 closure の採用案（HTML＋傍受・Java UI ゼロ）と
    矛盾する**ので、完遂時に節ごと解消（as-built へ書き換え）する。
 6. **GLOSSARY の closure 台帳に `egress-consent-android` を追記**（レビュー 新-8＝設計日タグの closure 名は
@@ -409,9 +409,9 @@ repo 外に engine を path 依存させた使い捨てプローブでの実測:
 
 **影響（host・実装済みと称してきた UI 導線）**:
 
-- `about:egress` の同意 5 択（[`roadmap/21 §5`](../design/roadmap/21_site_policy.md)）
-- `about:network` の再送リンク `about:request/*`（[`roadmap/23 §4.4`](../design/roadmap/23_request_spec.md)）
-- `about:cookies` の per-host 可否リンク `about:cookie/*`（[`roadmap/21 §4`](../design/roadmap/21_site_policy.md)）
+- `about:egress` の同意 5 択（[`architecture/02 §6.3`](../design/architecture/02_hal_contract.md)）
+- `about:network` の再送リンク `about:request/*`（[`architecture/02 §6.4`](../design/architecture/02_hal_contract.md)）
+- `about:cookies` の per-host 可否リンク `about:cookie/*`（[`architecture/02 §6.2`](../design/architecture/02_hal_contract.md)）
 
 いずれも**アドレスバー直打ちでしか到達できなかった**（キーボード導線はページを開くだけ）。
 Android は tap しか入力手段が無いため、この穴のままでは同意 UI が原理的に成立しない。

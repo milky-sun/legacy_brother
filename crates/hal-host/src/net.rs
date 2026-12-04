@@ -50,14 +50,14 @@ impl HostNet {
         self.net.set_force_revalidate(on);
     }
 
-    /// egress gate: 対話 gate 対象の top-level URL をアンカーする（roadmap/21 §5・`None` で解除）。
+    /// egress gate: 対話 gate 対象の top-level URL をアンカーする（architecture/02 §6.3・`None` で解除）。
     /// shell が engine.load 直前に load へ渡すのと **byte 同一** の URL で呼び、load 後に `None` で
     /// 解除する（arm の寿命は 1 ナビゲーション＝Android と同じ・T-05）。
     pub fn arm_egress_gate(&self, top_url: Option<&str>) {
         self.net.arm_egress_gate(top_url);
     }
 
-    /// egress gate: 停止した hop の送出記述子を回収（roadmap/23 §4.2 の契約名・1 回）。
+    /// egress gate: 停止した hop の送出記述子を回収（architecture/02 §6.3 の契約名・1 回）。
     pub fn take_pending_request(&self) -> Option<RequestSpec> {
         self.net.take_pending_request()
     }
@@ -73,7 +73,7 @@ impl HostNet {
     }
 
     /// cookie-policy: per-host cookie ポリシーを設定して永続（Allow/Deny/SessionOnly——
-    /// roadmap/21 §4）。trait 面でなく inherent（`set_egress_policy` 前例と同型）。
+    /// architecture/02 §6.2）。trait 面でなく inherent（`set_egress_policy` 前例と同型）。
     pub fn set_cookie_policy(&self, host: &str, policy: CookiePolicy) {
         self.net.set_cookie_policy(host, policy);
     }
@@ -99,7 +99,7 @@ impl HostNet {
         self.net.clear_request_log();
     }
 
-    /// request-spec forward: ログ済み/編集済み spec を再送する（roadmap/23 §4.4・意味論は
+    /// request-spec forward: ログ済み/編集済み spec を再送する（architecture/02 §6.4・意味論は
     /// `fetchmin::NetState::fetch_spec`）。connector は実装内で調達（引数へ露出しない）。
     pub fn fetch_spec(&self, spec: &RequestSpec) -> Result<Response, NetError> {
         let mut connector = HostConnector::new(self.tls_config.clone());
@@ -139,7 +139,7 @@ impl Net for HostNet {
             return r;
         }
         let mut connector = HostConnector::new(self.tls_config.clone());
-        // 起点 URL が arm 済み top_url と byte 一致するときだけ対話 gate（roadmap/21 §5）。
+        // 起点 URL が arm 済み top_url と byte 一致するときだけ対話 gate（architecture/02 §6.3）。
         self.net.begin_fetch(url);
         let res = fetchmin::fetch(
             &mut *self.net.state.borrow_mut(),
@@ -385,7 +385,7 @@ mod tests {
         assert!(!res.body.is_empty());
     }
 
-    // ---- net-inspector: request_log の充填（roadmap/22 §7.3・roadmap/23 §4.3） ----
+    // ---- net-inspector: request_log の充填（roadmap/22 §7.3・architecture/02 §6.4） ----
 
     #[test]
     fn request_log_records_http_fetches() {
@@ -465,7 +465,7 @@ mod tests {
         assert_eq!(net.request_log().len(), MAX_REQUEST_LOG, "上限で頭から drain");
     }
 
-    // ---- egress-consent（roadmap/21 §5）E2E ----
+    // ---- egress-consent（architecture/02 §6.3）E2E ----
 
     /// ポートを先取りしてハンドラへ渡せる版（cross-site の絶対 Location 用）。
     fn spawn_server_p(
@@ -606,7 +606,7 @@ mod tests {
         assert_eq!(res.body, b"arrived", "once=Allow で gate hop を通す");
     }
 
-    // ---- cookie-policy（roadmap/21 §4）E2E ----
+    // ---- cookie-policy（architecture/02 §6.2）E2E ----
 
     #[test]
     fn cookie_deny_suppresses_send() {
@@ -658,7 +658,7 @@ mod tests {
         );
     }
 
-    // ---- request-spec forward（roadmap/23 §4.4）: fetch_spec 再送 E2E ----
+    // ---- request-spec forward（architecture/02 §6.4）: fetch_spec 再送 E2E ----
 
     #[test]
     fn fetch_spec_resends_and_bypasses_cache() {

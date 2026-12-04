@@ -1,6 +1,6 @@
 # implement/32 — request-spec forward（編集付き再送・host 完結増分）
 
-> 状態: **完遂**（計画→独立設計レビュー APPROVE with minor〔Major-1 回収＝redirect 開示警告・Minor 4 回収〕→実装→独立コードレビュー **APPROVE**〔Blocker/Major 0・Minor 2 回収・Nit 2 据え置き〕）· closure=`request-spec-forward`（`request-spec` phasing 4・`net-inspector`／`egress-consent` の続き）· 対象=host（`about:network` で dogfood 検証。Android の overlay パネル・共有インテントは別 closure）· 設計正典＝[`roadmap/23 §4.4/§5/§7.4`](../design/roadmap/23_request_spec.md)
+> 状態: **完遂**（計画→独立設計レビュー APPROVE with minor〔Major-1 回収＝redirect 開示警告・Minor 4 回収〕→実装→独立コードレビュー **APPROVE**〔Blocker/Major 0・Minor 2 回収・Nit 2 据え置き〕）· closure=`request-spec-forward`（`request-spec` phasing 4・`net-inspector`／`egress-consent` の続き）· 対象=host（`about:network` で dogfood 検証。Android の overlay パネル・共有インテントは別 closure）· 設計正典＝[`architecture/02 §6.4`](../design/architecture/02_hal_contract.md)
 >
 > **検証**: `cargo test --workspace` **434 緑**（+12＝httpmin 3・fetchmin 4・hal-host 2・shell 3）。**engine/hal trait/hal-android 差分ゼロ**（鉄律実証＝fetchmin/hal-host/shell の 3 crate＋httpmin additive で完結）。本 closure 由来 clippy ゼロ。コードレビュー回収＝Minor-1（sensitive 判定重複→record ループ先頭で `has_cookie`/`has_param` を 1 回計算し共用）・Minor-2（非 sensitive redirect の弱注記テスト追加）。据え置き Nit＝DropParam の重複キー同名全削除（follow-up `Edit::DropParamAt`）・開示は redirect 済み record 限定 best-effort（follow-up＝fetch_spec への egress guard 導通で enforce 格上げ）。
 >
@@ -8,7 +8,7 @@
 
 ## 0. スコープ判断——「forward の host 完結できる芯」だけを取る
 
-`roadmap/23 §7.4` の forward は「再送 UI・エクスポート共有インテント（Android）・POST/Referer/JS 発リクエスト」を束ねる広いフェーズ。このうち **host で完結し・trait 面/engine を触らずに価値が出る芯**は **編集付き再送（`fetch_spec`）** のみ。他は依存が実機/大物ゆえ honest に繰り延べる（§7）。
+`architecture/02 §6.4` の forward は「再送 UI・エクスポート共有インテント（Android）・POST/Referer/JS 発リクエスト」を束ねる広いフェーズ。このうち **host で完結し・trait 面/engine を触らずに価値が出る芯**は **編集付き再送（`fetch_spec`）** のみ。他は依存が実機/大物ゆえ honest に繰り延べる（§7）。
 
 ### 含む（host 完結）
 
@@ -92,7 +92,7 @@ let wire = spec::to_wire(&spec)?;
 ### 3.1 `fetch_spec`——cache 迂回の再送
 
 ```rust
-/// ログ済み/編集済み RequestSpec を **その spec のまま**再送する（roadmap/23 §4.4）。
+/// ログ済み/編集済み RequestSpec を **その spec のまま**再送する（architecture/02 §6.4）。
 /// キャッシュは読まない・書かない（再送は常にネットへ出る・診断/ユーザー主導の side-channel）。
 /// jar は通す（Set-Cookie は保存し persist・送出 cookie は spec に載っているぶんだけ）。
 #[allow(clippy::too_many_arguments)]
@@ -128,7 +128,7 @@ pub fn fetch_spec(
 ### 4.1 `HostNet::fetch_spec` inherent
 
 ```rust
-/// request-spec forward: ログ済み/編集済み spec を再送する（roadmap/23 §4.4）。
+/// request-spec forward: ログ済み/編集済み spec を再送する（architecture/02 §6.4）。
 /// trait 面でなく inherent（`take_pending_request` 前例と同型）＝hal::Net 無改変。
 /// connector は実装内で調達（引数へ露出しない・§4.4 Nit）。cache は読まない/書かない。
 pub fn fetch_spec(&self, spec: &RequestSpec) -> Result<Response, NetError> {

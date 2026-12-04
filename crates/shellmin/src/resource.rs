@@ -1,12 +1,12 @@
 //! resource — per-site リソース・フィルタのポリシー（roadmap/22 §4）。
 //!
 //! **純ロジック＋行指向テキストの直列化**。永続（`hal::Storage`）は各 shell が担う。
-//! 前身 `autofetch-policy`（roadmap/21 §6）の二値（placeholder / 常に全取得）を、
+//! 前身 `autofetch-policy`（architecture/02 §6.5）の二値（placeholder / 常に全取得）を、
 //! per-site の {画像モード＋URL blacklist} へ発展させたもの。**engine の状態にも
 //! fetchmin の状態層にも属さない**（resource policy の store は cookie/egress の
 //! fetchmin `StateStore` とは別）。
 //!
-//! site キーは host 近似（[`crate::site_key`]。PSL 不採用——architecture/02 §5.5・roadmap/21 §2）。
+//! site キーは host 近似（[`crate::site_key`]。PSL 不採用——architecture/02 §5.5・architecture/02 §6.3）。
 //! auto-fetch は安全性でなく利便性の選択ゆえ host 近似で足りる。
 //!
 //! 出自: `crates/shell-host/src/resource_policy.rs`（closure `resource-policy`）から

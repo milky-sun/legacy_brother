@@ -57,11 +57,11 @@ pub const RESOURCE_POLICY_KEY: &str = "resource_policy_v1";
 ///
 /// **cookie/egress の enforce キー（request host）と現時点で同一の近似**を採る——
 /// UI の表示キーと enforce キーが同一キー空間でないと silently ineffective になる
-/// （roadmap/21 §4 の設計 Major-1）。
+/// （architecture/02 §6.2 の設計 Major-1）。
 ///
 /// ⚠️ ただし**「仕様として同一」ではない**: auto-fetch は安全性でなく**利便性**の選択ゆえ
 /// host 近似で足りる（`resource` モジュール冒頭）が、cookie/egress は安全性の選択で
-/// 登録ドメイン厳密性（PSL）が課題として残っている（roadmap/21 §2）。
+/// 登録ドメイン厳密性（PSL）が課題として残っている（architecture/02 §6.3）。
 /// **PSL を採るときは呼び出し点ごとに再判断する**（片方の厳密化がもう片方を黙って変えない）。
 pub fn site_key(url: &str) -> Option<String> {
     let u = urlmin::Url::parse(url)?;

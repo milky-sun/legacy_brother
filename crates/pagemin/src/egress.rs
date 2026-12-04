@@ -1,4 +1,4 @@
-//! `about:egress` — cross-site egress の同意ページ（roadmap/21 §5・architecture/00 §3.1）。
+//! `about:egress` — cross-site egress の同意ページ（architecture/02 §6.3・architecture/00 §3.1）。
 //!
 //! gate で停止した hop の「何を運ぶか」を開示して 5 択を選ばせる。決定リンクの綴りは
 //! [`EgressDecision`] が唯一の正（生成側と解釈側が同じ 1 箇所を共有する）。
@@ -80,7 +80,7 @@ pub const EGRESS_DECISIONS: [EgressDecision; 5] = [
     EgressDecision::Cancel,
 ];
 
-/// egress 同意ページ（roadmap/21 §5・roadmap/23 §5）。gate で停止した送出リクエストの
+/// egress 同意ページ（architecture/02 §6.3・architecture/02 §6.4）。gate で停止した送出リクエストの
 /// 宛先・運ばれるデータ（Cookie/param/curl 相当）を見せ、5 択を選ばせる。
 /// 決定リンクは `about:egress/*` で shell が傍受する。
 pub fn egress_consent_page(spec: Option<&RequestSpec>) -> String {

@@ -1,4 +1,4 @@
-//! egress ポリシーの純ロジック（roadmap/21 §5）。
+//! egress ポリシーの純ロジック（architecture/02 §6.3）。
 //!
 //! redirect 遷移 `from -> to` が cross-site へ追跡データ（cookie／tracking param）を
 //! 運ぶかを判定し、[`httpmin::EgressVerdict`] を返す。**分類は純関数**（jar/OS 非依存・
@@ -17,7 +17,7 @@ use urlmin::Url;
 /// egress 連鎖の上限（`httpmin::MAX_REDIRECTS=10` 未満）。超過は Gate 側へ。
 pub const EGRESS_CHAIN_MAX: usize = 5;
 
-/// 追跡パラメータの denylist（roadmap/21 §5 の代表集合・大小無視で照合）。
+/// 追跡パラメータの denylist（architecture/02 §6.3 の代表集合・大小無視で照合）。
 pub const TRACKING_PARAMS: &[&str] = &[
     "utm_source",
     "utm_medium",
@@ -65,7 +65,7 @@ impl EgressPolicy {
     }
 }
 
-/// per-origin の cookie ポリシー（既定 `Allow`＝現挙動・roadmap/21 §4）。
+/// per-origin の cookie ポリシー（既定 `Allow`＝現挙動・architecture/02 §6.2）。
 /// enforce は `Jar::header_for`/`store_from` の前段（httpmin の CookieJar hook）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CookiePolicy {

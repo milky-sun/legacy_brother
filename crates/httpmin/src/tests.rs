@@ -699,7 +699,7 @@ fn injected_header_with_crlf_is_rejected() {
     assert_eq!(r2, Err(FetchError::Io));
 }
 
-// ---- SpecObserver（net-inspector 土台・roadmap/23 §4.3）----
+// ---- SpecObserver（net-inspector 土台・architecture/02 §6.4）----
 
 /// hop ごとに RequestSpec を控える観測者（テスト用）。
 struct RecordingObserver {
@@ -766,7 +766,7 @@ fn observer_sees_each_redirect_hop() {
     assert_eq!(obs.seen[1].url.path, "/next");
 }
 
-// ---- initial_spec（forward の再送・roadmap/23 §4.4）----
+// ---- initial_spec（forward の再送・architecture/02 §6.4）----
 
 #[test]
 fn initial_spec_sent_verbatim_on_hop0() {
@@ -847,7 +847,7 @@ fn initial_spec_only_applies_to_hop0() {
     );
 }
 
-// ---- egress hook（roadmap/21 §5 egress-consent の httpmin 統合） ----
+// ---- egress hook（architecture/02 §6.3 egress-consent の httpmin 統合） ----
 
 /// 固定 verdict を返し on_gate の spec を控えるモック hook。
 struct MockEgress {

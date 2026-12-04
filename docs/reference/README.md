@@ -5,4 +5,4 @@
 
 | 素材 | 出所 | ライセンス | 参照している doc |
 |---|---|---|---|
-| `uBlock-master/` | uBlock Origin <https://github.com/gorhill/uBlock> | GPL-3.0（`uBlock-master/LICENSE.txt`） | [`roadmap/23`](../design/roadmap/23_request_spec.md)（フィルタ／ブロックの意匠） |
+| `uBlock-master/` | uBlock Origin <https://github.com/gorhill/uBlock> | GPL-3.0（`uBlock-master/LICENSE.txt`） | [`architecture/02 §6.4`](../design/architecture/02_hal_contract.md)（フィルタ／ブロックの意匠） |

@@ -11,7 +11,7 @@
 //! **egress の対話 gate（closure `egress-consent-android`）**: `interactive` は **URL アンカー方式**で
 //! fetch ごとに決まる——`Session` が `arm_egress_gate` した top-level URL と **byte 一致**する fetch
 //! だけが対話（＝cross-site 追跡 hop で停止して同意ページを出す）で、サブリソースや再送は非対話
-//! （silent strip）。host（`HostNet`）と同じ分界（roadmap/21 §5・implement/35 §1.3）。
+//! （silent strip）。host（`HostNet`）と同じ分界（architecture/02 §6.3・implement/35 §1.3）。
 //!
 //! **診断/操作ページの読み口（closure `android-diagnostics`）**: fetch ログ・cookie の一覧/policy・
 //! spec 再送を inherent メソッドで開ける（`hal::Net` trait は無改変）。`Session` は `SessionNet`
@@ -181,7 +181,7 @@ impl SessionNet for AndroidNet {
     fn set_cookie_policy(&self, host: &str, policy: CookiePolicy) {
         self.net.set_cookie_policy(host, policy);
     }
-    /// 再送（roadmap/23 §4.4・意味論は `fetchmin::NetState::fetch_spec`＝`HostNet` と同一）。
+    /// 再送（architecture/02 §6.4・意味論は `fetchmin::NetState::fetch_spec`＝`HostNet` と同一）。
     fn fetch_spec(&self, spec: &RequestSpec) -> Result<Response, NetError> {
         let mut connector = AndroidConnector {
             tls_config: self.tls_config.clone(),
@@ -199,7 +199,7 @@ impl Net for AndroidNet {
             tls_config: self.tls_config.clone(),
         };
         // このチェーンの起点 URL が arm 済み top_url と **byte 一致**するときだけ対話 gate を
-        // 有効化する（roadmap/21 §5）。`engine.load` は同じ url を `net.fetch` へ素通しするので
+        // 有効化する（architecture/02 §6.3）。`engine.load` は同じ url を `net.fetch` へ素通しするので
         // top-level のみに効き、サブリソース（CSS/画像・`load_image`）は非対話 strip になる。
         // ここが唯一の choke point（テストが直接呼ぶ `run_fetch` に置くと引数が全テストへ波及する）。
         self.net.begin_fetch(url);
@@ -1172,7 +1172,7 @@ mod tests {
     #[test]
     fn interactive_gate_does_not_ask_for_benign_transitions() {
         // 「尋ねすぎ退行」の負テスト: same-site redirect と、cookie も tracking param も無い
-        // cross-site redirect は **gate しない**（roadmap/21 §5 の Auto）。
+        // cross-site redirect は **gate しない**（architecture/02 §6.3 の Auto）。
         let mut store = test_store("gate_benign");
         let mut jar = Jar::new();
         let mut egress = EgressGuard::default();

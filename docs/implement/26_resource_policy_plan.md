@@ -1,6 +1,6 @@
 # implement/26 — resource-policy（roadmap/22 P1・host 実装計画）
 
-> 設計正典: [`roadmap/22 §3・§4・§7`](../design/roadmap/22_resource_filter.md)（closure `resource-filter` の phasing ①`resource-policy`）・前身 [`roadmap/21 §6`](../design/roadmap/21_site_policy.md)（`autofetch-policy`）。本 plan は **host（shell-host）実装**を対象。**Android overlay パネル UI は P2 `policy-panel`（follow-up）**。
+> 設計正典: [`roadmap/22 §3・§4・§7`](../design/roadmap/22_resource_filter.md)（closure `resource-filter` の phasing ①`resource-policy`）・前身 [`architecture/02 §6.5`](../design/architecture/02_hal_contract.md)（`autofetch-policy`）。本 plan は **host（shell-host）実装**を対象。**Android overlay パネル UI は P2 `policy-panel`（follow-up）**。
 > 鉄律: **crates/engine は read-only getter を 1 本 additive するのみ**（`image_manifest`・既存 fetch 経路は無改変）・**fetchmin 非依存**（resource_policy store は cookie/egress の fetchmin `StateStore` とは別・roadmap/22 §4）・hal trait 無改変。状態/永続/評価呼びは shell-host に閉じる。
 > 前例に乗る: 純ロジックを shell-host に関数/型で置きユニットテストする形は `autofetch-policy`（`site_key`/`toggle_autofetch`・`shell-host/src/main.rs:128-155`）の踏襲。Android 再利用（P2）が要れば別 crate へ抽出する（本 plan では抽出しない＝blast radius 最小）。
 

@@ -140,7 +140,7 @@ fn cookie_session_vs_persistent_serialization() {
     assert!(!h.contains("sess"));
 }
 
-// ==== cookie: per-host ポリシー gate（roadmap/21 §4・cookie-policy） ====
+// ==== cookie: per-host ポリシー gate（architecture/02 §6.2・cookie-policy） ====
 
 #[test]
 fn cookie_policy_deny_blocks_send_and_receive() {
@@ -746,7 +746,7 @@ fn corrupted_cache_blob_self_heals() {
     assert_eq!(c2.hits(), 1);
 }
 
-// ==== net-inspector: RequestRecord ログ（roadmap/22 §7.3・roadmap/23 §4.3） ====
+// ==== net-inspector: RequestRecord ログ（roadmap/22 §7.3・architecture/02 §6.4） ====
 
 #[test]
 fn log_records_network_fetch_with_spec() {
@@ -893,7 +893,7 @@ fn log_marks_real_redirect() {
     assert_eq!(log[0].spec.as_ref().unwrap().url.path, "/start");
 }
 
-// ---- fetch_spec（forward の再送・roadmap/23 §4.4）----
+// ---- fetch_spec（forward の再送・architecture/02 §6.4）----
 
 #[test]
 fn fetch_spec_bypasses_cache_and_records_network() {

@@ -96,7 +96,7 @@ host には実データ（`bookmarks`・`history`・`resource_policy` の JSON�
 
 ⚠️ **「仕様として同一」とは焼き込まない（レビュー MI-2 回収）**: `resource_policy.rs:9-10` が明記するとおり
 auto-fetch は**利便性**の選択で host 近似で足り、cookie/egress は**安全性**の選択で登録ドメイン厳密性が課題
-（[`roadmap/21 §2`](../design/roadmap/21_site_policy.md)）。**現時点で同一の近似を採っているだけ**で、
+（[`architecture/02 §6.3`](../design/architecture/02_hal_contract.md)）。**現時点で同一の近似を採っているだけ**で、
 PSL を採る時は呼び出し点ごとに再判断する——この注記を `shellmin::site_key` の doc に置く。
 
 ### 1.5 ページは `pagemin` へ（ページ 1 つ 1 モジュール）＋文言の hint 化

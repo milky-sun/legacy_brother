@@ -79,10 +79,10 @@ enum Request {
     /// 未取得画像プレースホルダのクリック → 当該ノードだけ取得して再 render
     /// （遅延リソース読込——architecture/01 §9）。node は engine の arena index。
     LoadImage { node: usize, width: u32, scale: f32 },
-    /// 「今回だけ」全画像取得（現表示 Document・永続しない——roadmap/21 §6）
+    /// 「今回だけ」全画像取得（現表示 Document・永続しない——architecture/02 §6.5）
     LoadAllImages { width: u32, scale: f32 },
     /// 「この site を常に全取得」を per-site でトグル（host を記憶。ON 化で
-    /// 即全取得。以降 navigate 時に自動発火——roadmap/21 §6 autofetch-policy）
+    /// 即全取得。以降 navigate 時に自動発火——architecture/02 §6.5 autofetch-policy）
     ToggleAutofetchSite { width: u32, scale: f32 },
     /// 現ページをブックマークへ（worker の display_doc identity を使う）
     AddBookmark,
@@ -126,7 +126,7 @@ struct EngineWorker {
     pos: usize,
     /// エラーページ等・履歴に積まない表示（契約）
     overlay: Option<engine::Document>,
-    /// egress gate で停止した hop の送出記述子（同意 overlay 表示中に保持——roadmap/21 §5）。
+    /// egress gate で停止した hop の送出記述子（同意 overlay 表示中に保持——architecture/02 §6.3）。
     pending_egress: Option<hal_host::RequestSpec>,
     /// gate が起きた元ナビ URL（決定後に再ナビする起点＝arm した top_url と同一）。
     pending_egress_top: Option<String>,
@@ -261,14 +261,14 @@ impl EngineWorker {
     }
 
     /// URL へ移動。成功は履歴に push・失敗はエラーページ（積まない）。
-    /// `about:egress/*` は同意決定の傍受（リンククリック由来・roadmap/21 §5）。
+    /// `about:egress/*` は同意決定の傍受（リンククリック由来・architecture/02 §6.3）。
     fn navigate(&mut self, url: &str, width: u32, scale: f32) -> Option<UserEvent> {
         if let Some(suffix) = url.strip_prefix(pagemin::EGRESS_PREFIX) {
             // 綴り→決定の解釈は pagemin が唯一の正（生成側と同じ 1 箇所・未知は Cancel）
             let decision = pagemin::EgressDecision::parse_suffix(suffix);
             return self.handle_egress_decision(decision, width, scale);
         }
-        // cookie ポリシー決定の傍受（`about:cookie/<policy>/<host>`・roadmap/21 §4）。
+        // cookie ポリシー決定の傍受（`about:cookie/<policy>/<host>`・architecture/02 §6.2）。
         // `about:cookies`（複数形＝一覧ページ）とは prefix が異なる（綴りは pagemin が正）。
         if let Some(rest) = url.strip_prefix(pagemin::COOKIE_PREFIX) {
             return self.handle_cookie_decision(rest, width, scale);
@@ -294,7 +294,7 @@ impl EngineWorker {
         match self.load_or_internal(url) {
             Ok(mut doc) => {
                 self.record_history(&doc.final_url, &doc.title);
-                // 「常に全取得」site なら push 前に全画像を載せる（roadmap/21 §6）
+                // 「常に全取得」site なら push 前に全画像を載せる（architecture/02 §6.5）
                 self.maybe_autofetch(&mut doc);
                 self.overlay = None;
                 // forward 履歴を切り捨てて push
@@ -320,7 +320,7 @@ impl EngineWorker {
             return Ok(self.engine.parse_html(page.as_bytes(), url));
         }
         // egress gate: この top-level URL をアンカー（engine.load へ渡すのと byte 同一・
-        // roadmap/21 §5 の配線不変条件）。サブリソース（CSS/画像）は別 URL ゆえ非対話。
+        // architecture/02 §6.3 の配線不変条件）。サブリソース（CSS/画像）は別 URL ゆえ非対話。
         self.net.arm_egress_gate(Some(url));
         let loaded = self.engine.load(url, &self.net);
         // arm の寿命は 1 ナビゲーション（Android と同じ・T-05）。残すと、後のサブリソース取得
@@ -399,7 +399,7 @@ impl EngineWorker {
         self.navigate(&top, width, scale)
     }
 
-    /// cookie ポリシー決定（`about:cookie/<policy>/<host>` リンク由来・roadmap/21 §4）。
+    /// cookie ポリシー決定（`about:cookie/<policy>/<host>` リンク由来・architecture/02 §6.2）。
     /// `rest` = `<policy_token>/<host>`（policy token に '/' 無し・host に '/' 無し＝urlmin
     /// 検証済ゆえ split_once('/') で健全に分解できる）。設定後 about:cookies を再描画する。
     fn handle_cookie_decision(
@@ -458,7 +458,7 @@ impl EngineWorker {
     }
 
     /// request-spec forward の再送（`about:request/<action>/<idx>[/<paramidx>]` リンク由来・
-    /// roadmap/23 §4.4）。ログ済み spec を drop/strip 編集して `fetch_spec` で再送し、帰結を
+    /// architecture/02 §6.4）。ログ済み spec を drop/strip 編集して `fetch_spec` で再送し、帰結を
     /// about:network の新しいログ行で見せる。不正形・範囲外・spec 無しは安全 no-op で一覧へ。
     fn handle_resend(&mut self, rest: &str, width: u32, scale: f32) -> Option<UserEvent> {
         // 解釈・ログ参照・編集は `pagemin::resend_spec` が唯一の正（両 shell 共有・T-05）。
@@ -487,7 +487,7 @@ impl EngineWorker {
         let ev = match self.load_or_internal(&url) {
             Ok(mut doc) => {
                 self.overlay = None;
-                // reload も fresh load ゆえ「常に全取得」site を尊重（roadmap/21 §6）
+                // reload も fresh load ゆえ「常に全取得」site を尊重（architecture/02 §6.5）
                 self.maybe_autofetch(&mut doc);
                 if from_overlay {
                     // navigate 扱い: forward を切り捨てて push（navigate() 成功
@@ -564,7 +564,7 @@ impl EngineWorker {
         self.make_rendered(width, scale, false)
     }
 
-    /// 「今回だけ」全画像取得（roadmap/21 §6）。現表示 Document に load_all_images
+    /// 「今回だけ」全画像取得（architecture/02 §6.5）。現表示 Document に load_all_images
     /// し、現スクロールのまま再 render（永続しない）。
     fn load_all_now(&mut self, width: u32, scale: f32) -> Option<UserEvent> {
         let doc = self
@@ -575,7 +575,7 @@ impl EngineWorker {
         self.make_rendered(width, scale, false)
     }
 
-    /// 「この site を常に全取得」をトグル（roadmap/22 §4・前身 roadmap/21 §6）。現表示
+    /// 「この site を常に全取得」をトグル（roadmap/22 §4・前身 architecture/02 §6.5）。現表示
     /// ページの host の画像モードを Always⇄Placeholder でトグルし永続。ON 化時は即
     /// 画像取得（blacklist 尊重＝maybe_autofetch と同経路）。host 不能/`about:` は
     /// no-op（None ゆえ UI 無反応）。
@@ -625,11 +625,11 @@ impl EngineWorker {
             pagemin::HISTORY_CLEAR_PAGE_URL => Some(pagemin::history_clear_confirm_page(
                 self.load_history_log().len(),
             )),
-            // net-inspector（roadmap/22 §7.3・roadmap/23 §4.3）: Net 実装内の fetch ログを
+            // net-inspector（roadmap/22 §7.3・architecture/02 §6.4）: Net 実装内の fetch ログを
             // dogfood レンダリング。about: は net を経由せず組む（load_or_internal）ゆえ
             // 自分自身をログ汚染しない。
             pagemin::NETWORK_PAGE_URL => Some(pagemin::network_page(&self.net.request_log())),
-            // cookie-policy（roadmap/21 §4）: per-host 可否設定＋保管 cookie 一覧を
+            // cookie-policy（architecture/02 §6.2）: per-host 可否設定＋保管 cookie 一覧を
             // dogfood レンダリング。about: は net を経由しないゆえ自分自身に cookie は無い。
             pagemin::COOKIES_PAGE_URL => Some(pagemin::cookies_page(
                 &self.cookie_policy_hosts(),
@@ -1002,7 +1002,7 @@ impl App {
                         "b" => self.nav_url(String::from("about:bookmarks")),
                         "y" => self.nav_url(String::from("about:history")),
                         "k" => self.nav_url(String::from("about:cookies")),
-                        // 全画像取得（roadmap/21 §6）: Cmd+I=今回だけ /
+                        // 全画像取得（architecture/02 §6.5）: Cmd+I=今回だけ /
                         // Cmd+Shift+I=この site を常に。未表示は no-op（LoadImage
                         // と同様 loading フラグは立てない＝素早い再 render）
                         "i" | "I" if self.page_frame.is_some() => {
@@ -1505,7 +1505,7 @@ mod tests {
         }
     }
 
-    // --- autofetch-policy（roadmap/21 §6） ---
+    // --- autofetch-policy（architecture/02 §6.5） ---
 
     /// **トグル ON の即時取得も blacklist を尊重する**（独立コードレビュー MA-3）。
     /// navigate 着地経路（`maybe_autofetch`）だけを見ていると、`toggle_autofetch_site` の
@@ -1642,7 +1642,7 @@ mod tests {
         assert_eq!(doc.image_refs.len(), 1);
     }
 
-    // --- egress-consent（roadmap/21 §5） ---
+    // --- egress-consent（architecture/02 §6.3） ---
 
     #[test]
     fn egress_consent_page_renders_spec_and_decisions() {
@@ -1699,7 +1699,7 @@ mod tests {
         assert!(w.pending_egress_top.is_none());
     }
 
-    // --- cookie-policy（roadmap/21 §4） ---
+    // --- cookie-policy（architecture/02 §6.2） ---
 
     #[test]
     fn worker_cookie_decision_sets_policy_and_shows_list() {

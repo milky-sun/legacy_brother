@@ -1,8 +1,8 @@
 # implement/33 — request-spec forward の enforce 化＋位置指定 param drop（host 完結 follow-up）
 
-> 状態: 実2b 実装済・検証要（host 完結・独立設計/コードレビュー APPROVE→回収済・442 緑。実機での再送 UI 検証は Android パネル closure 後） · 最終更新: 2026-07-23 · SoT: [`roadmap/23 §7.4`](../design/roadmap/23_request_spec.md)（本 doc は実装配線）
+> 状態: 実2b 実装済・検証要（host 完結・独立設計/コードレビュー APPROVE→回収済・442 緑。実機での再送 UI 検証は Android パネル closure 後） · 最終更新: 2026-07-23 · SoT: [`architecture/02 §6.4`](../design/architecture/02_hal_contract.md)（本 doc は実装配線）
 > 前提: closure `request-spec-forward`（[`implement/32`](32_request_spec_forward_plan.md)・commit `4c3ca6c`）完遂済。本 doc はその **follow-up**（[`2026-07-23_handoff_request_spec_forward.md` §4.3](../sessions/2026-07-23_handoff_request_spec_forward.md)）を 2 項目に絞って host 完結で実装する計画。closure 名 `request-spec-forward-enforce`。
-> SoT: [`roadmap/23 §4/§7.4`](../design/roadmap/23_request_spec.md)（forward）・[`roadmap/21 §5`](../design/roadmap/21_site_policy.md)（egress gate/strip）。
+> SoT: [`architecture/02 §6.4`](../design/architecture/02_hal_contract.md)（forward）・[`architecture/02 §6.3`](../design/architecture/02_hal_contract.md)（egress gate/strip）。
 
 ## 0. スコープ判断——「開示を enforce へ」＋「編集精度」だけを取る
 

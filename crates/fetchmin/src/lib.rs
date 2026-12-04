@@ -27,19 +27,19 @@ pub use cache::{CacheEntry, CACHE_INDEX_KEY, MAX_CACHE_ENTRY_BYTES, MAX_CACHE_TO
 pub use cookie::{CookieView, Jar};
 pub use policy::{CookiePolicy, EgressPolicy};
 pub use state::NetState;
-/// net-inspector の記録が参照する送出記述子（roadmap/23）を再エクスポート。
+/// net-inspector の記録が参照する送出記述子（architecture/02 §6.4）を再エクスポート。
 pub use httpmin::spec::{Header, Param, Source};
 
 /// egress ポリシーの永続キー（cookie blob 同型の行指向・host\tpolicy）。
 pub const EGRESS_POLICY_KEY: &str = "egress_policy";
 
-/// cookie ポリシーの永続キー（host\ttoken 行・cookie 本体 blob とは別・roadmap/21 §4）。
+/// cookie ポリシーの永続キー（host\ttoken 行・cookie 本体 blob とは別・architecture/02 §6.2）。
 pub const COOKIE_POLICY_KEY: &str = "cookie_policy";
 
 /// Cookie jar blob の保存キー
 pub const COOKIES_KEY: &str = "cookies";
 
-// ---- net-inspector（roadmap/22 §7.3・roadmap/23 §4.3）: fetch ログの記録型 ----
+// ---- net-inspector（roadmap/22 §7.3・architecture/02 §6.4）: fetch ログの記録型 ----
 
 /// 1 回の合成 fetch の帰結（診断の中核＝roadmap/22 §7.3 の「cache 列」）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +50,7 @@ pub enum Disposition {
     CacheHit,
     /// 条件付き GET→304 で保存 body を再利用（保存エントリありのマージ経路）。
     NotModified,
-    /// egress gate が redirect 追従を停止した（roadmap/21 §5）。ネットへ出る前に止めた
+    /// egress gate が redirect 追従を停止した（architecture/02 §6.3）。ネットへ出る前に止めた
     /// ＝body 無し・shell が `take_pending_request` で回収し提示する。
     EgressBlocked,
 }
@@ -101,7 +101,7 @@ impl SpecObserver for FirstSpecCapture {
     }
 }
 
-// ---- egress-consent（roadmap/21 §5・roadmap/23 §7.3）: gate 判定と gate hop 捕捉 ----
+// ---- egress-consent（architecture/02 §6.3・architecture/02 §6.3）: gate 判定と gate hop 捕捉 ----
 
 /// consent 決定の 1-fetch 限定オーバーライド（元 top_url 再ナビ時に gate hop へ効かせる）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,7 +128,7 @@ pub struct EgressGuard {
     /// **実際に cookie/param を剥がした hop の数**（[`EgressGuard::take_stripped`] で回収して
     /// リセット）。strip は「黙って剥がす」ゆえ、これが唯一の観測点になる——enforce が効いたかを
     /// 呼び手（hal-android の logcat・将来の UI）が確認できないと、silently ineffective に
-    /// 退行しても誰も気付けない（roadmap/21 §5・implement/34 §1.4）。
+    /// 退行しても誰も気付けない（architecture/02 §6.3・implement/34 §1.4）。
     ///
     /// **Strip と分類した数ではない**: `chain_depth` 超過や `AlwaysStrip`×same-site では
     /// 「Strip 判定だが落とすものが無い」hop があり、それを数えると「追跡データを止めた」の
@@ -399,7 +399,7 @@ pub fn fetch(
         .map(|(n, v)| (n.as_str(), v.as_str()))
         .collect();
 
-    // first-hop の送出 spec を observer で控える（net-inspector・roadmap/23 §4.3）
+    // first-hop の送出 spec を observer で控える（net-inspector・architecture/02 §6.4）
     let mut capture = FirstSpecCapture { spec: None };
     let res = match httpmin::fetch_with(
         connector,
@@ -583,7 +583,7 @@ pub fn fetch(
     Ok(res)
 }
 
-/// ログ済み/編集済み [`RequestSpec`] を **その spec のまま**再送する（roadmap/23 §4.4 forward）。
+/// ログ済み/編集済み [`RequestSpec`] を **その spec のまま**再送する（architecture/02 §6.4 forward）。
 ///
 /// キャッシュは読まない・書かない（再送は常にネットへ出る・ユーザー主導の side-channel）。
 /// jar は通す（Set-Cookie は cookie-policy gate を経て保存し persist・送出 cookie は spec に
@@ -651,7 +651,7 @@ pub fn fetch_spec(
 }
 
 /// 起動時の jar 復元（blob 破損は空 jar——architecture/02 §5.4）。
-/// cookie 本体に続けて per-host ポリシー（roadmap/21 §4）も別キーから復元する。
+/// cookie 本体に続けて per-host ポリシー（architecture/02 §6.2）も別キーから復元する。
 pub fn load_jar(store: &dyn StateStore, now_unix: u64) -> Jar {
     let mut jar = match store.get(COOKIES_KEY) {
         Some(blob) => Jar::deserialize(&blob, now_unix),

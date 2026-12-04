@@ -32,12 +32,12 @@ pub struct NetState<S: StateStore> {
     pub state: RefCell<S>,
     /// Cookie jar（生成時に永続先から復元）。
     pub jar: RefCell<Jar>,
-    /// egress ポリシー hook（per-destination policy＋gate 捕捉——roadmap/21 §5）。
+    /// egress ポリシー hook（per-destination policy＋gate 捕捉——architecture/02 §6.3）。
     pub egress: RefCell<EgressGuard>,
     /// net-inspector の fetch ログ（`about:network` が読む・記録順）。
     pub log: RefCell<Vec<RequestRecord>>,
     /// 対話 gate 対象の top-level URL（arm 済み）。fetch チェーンの起点がこれと **byte 一致**
-    /// する時だけ interactive gate を有効にする（URL アンカー方式・roadmap/21 §5）。
+    /// する時だけ interactive gate を有効にする（URL アンカー方式・architecture/02 §6.3）。
     armed: RefCell<Option<String>>,
     /// リロード（fresh でもキャッシュ検証を強制）。寿命は 1 ナビゲーション・解除は shell 責務。
     force_revalidate: Cell<bool>,
@@ -104,7 +104,7 @@ impl<S: StateStore> NetState<S> {
         self.cap_log();
     }
 
-    /// egress gate: 停止した hop の送出記述子を回収（1 回・以降 None——roadmap/23 §4.2）。
+    /// egress gate: 停止した hop の送出記述子を回収（1 回・以降 None——architecture/02 §6.3）。
     pub fn take_pending_request(&self) -> Option<RequestSpec> {
         self.egress.borrow_mut().take_pending()
     }
@@ -122,7 +122,7 @@ impl<S: StateStore> NetState<S> {
         self.egress.borrow_mut().persist(&mut *state);
     }
 
-    /// cookie-policy: per-host cookie ポリシーを設定して**永続**する（roadmap/21 §4）。
+    /// cookie-policy: per-host cookie ポリシーを設定して**永続**する（architecture/02 §6.2）。
     pub fn set_cookie_policy(&self, host: &str, policy: CookiePolicy) {
         self.jar.borrow_mut().set_policy(host, policy);
         let mut state = self.state.borrow_mut();
@@ -151,7 +151,7 @@ impl<S: StateStore> NetState<S> {
         self.log.borrow_mut().clear();
     }
 
-    /// request-spec forward: ログ済み／編集済み spec を再送する（roadmap/23 §4.4）。
+    /// request-spec forward: ログ済み／編集済み spec を再送する（architecture/02 §6.4）。
     /// cache は読まない/書かない（`crate::fetch_spec`）。egress guard は **非対話**: 再送は arm
     /// された top-level ナビでない＝cross-site 追跡 redirect は silent strip（Stop 不発＝pending
     /// 回収の再入 gate 不要）。`once` は触れない（次の arm 済み再ナビ用に温存・Stop 不発ゆえ

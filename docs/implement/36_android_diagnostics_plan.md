@@ -1,6 +1,6 @@
 # implement/36 — Android の診断/操作ページ（about:network・about:cookies）
 
-> 状態: 実3 検証済（実機 KYV43・2026-08-29） · 最終更新: 2026-08-29 · SoT: [`architecture/00 §3.1`](../design/architecture/00_overview.md)（共有 crate）＋[`GLOSSARY`](../design/GLOSSARY.md) `internal-pages-shared`（`pagemin` の「第 2 弾」）＋[`roadmap/21 §4`](../design/roadmap/21_site_policy.md)（cookie policy）＋[`roadmap/22 §2・§7.3`](../design/roadmap/22_resource_filter.md)（パネルの役割・Network/Cookies の phasing＝**本 closure で意図的に逸脱する相手**）＋[`roadmap/23 §4.3-4.4`](../design/roadmap/23_request_spec.md)（net-inspector／forward）。本 doc は実装記録。
+> 状態: 実3 検証済（実機 KYV43・2026-08-29） · 最終更新: 2026-08-29 · SoT: [`architecture/00 §3.1`](../design/architecture/00_overview.md)（共有 crate）＋[`GLOSSARY`](../design/GLOSSARY.md) `internal-pages-shared`（`pagemin` の「第 2 弾」）＋[`architecture/02 §6.2`](../design/architecture/02_hal_contract.md)（cookie policy）＋[`roadmap/22 §2・§7.3`](../design/roadmap/22_resource_filter.md)（パネルの役割・Network/Cookies の phasing＝**本 closure で意図的に逸脱する相手**）＋[`architecture/02 §6.4`](../design/architecture/02_hal_contract.md)（net-inspector／forward）。本 doc は実装記録。
 > **これは何か**: closure **`android-diagnostics`** の実装計画。host（shell-host）にしか無かった 2 つの内部ページ——`about:network`（通信ログ＋再送）と `about:cookies`（per-host cookie 可否）——を **Android でも出す**。ページ生成は前段 closure **`internal-pages-shared`**（commit `19bee26`）で `pagemin` へ移設済みなので、本 closure は **Android 側に「読む口」と「傍受」と「入口」を足す**。
 > **進め方**: 設計は独立レビュー APPROVE を条件に人間 ratify を待たず進める（[`DEVELOPMENT §5.1`](../design/DEVELOPMENT.md) のデモ段階特例）。ただし §1.6 は **roadmap（人間監修層）からの意図的逸脱**を含むので、逸脱の内容と理由を roadmap 側へ明記して残す。
 > 実機＝KYV43 / Android 7.1.2 / API25（serial `179609313184`）。
@@ -83,7 +83,7 @@ host は履歴（永続）から取る。Android は `Session` が**成功した
 policy host と合流する。
 
 - **キー抽出を `pagemin` に置く理由**: 操作キーは **request host**（enforce キー）でなければならず、
-  ずれると UI で「拒否」しても効かない（roadmap/21 §4 の設計 Major-1）。∴ 抽出も両 shell で 1 実装にする。
+  ずれると UI で「拒否」しても効かない（architecture/02 §6.2 の設計 Major-1）。∴ 抽出も両 shell で 1 実装にする。
 - **なぜ永続しないか**（訂正: 「Android に永続層が無い」は誤り。`AndroidStorage` は cookie/キャッシュ/policy を
   永続している）: ①`Session` は store を持たない（`AndroidNet` が `state` を抱える）ので永続するなら
   `SessionNet` 面をもう 1 つ増やすことになる ②**訪問 host を焼き付けるのはプライバシー上も別判断**。
@@ -91,7 +91,7 @@ policy host と合流する。
 - **受け入れ可能性**: プロセス再起動で訪問 host は消えるが、**設定済み policy host は `Jar` 側で永続**する。
   ∴「設定したのに一覧から消えて解除できない」は起きない。
 - **棄却案＝`request_log()` から host を導出する**（新フィールド不要）: `RequestRecord` に top-level 標識が
-  無く、サブリソース host が混ざる。roadmap/21 §4 は third-party を範囲外にしているので母集合が変わる。
+  無く、サブリソース host が混ざる。architecture/02 §6.2 は third-party を範囲外にしているので母集合が変わる。
 
 ### 1.5 再送は host の `fetch_spec` を逐語移植する（非対話・cache 迂回）
 

@@ -71,14 +71,14 @@ pub trait CookieJar {
     fn store(&mut self, url: &Url, set_cookie_value: &str);
 }
 
-/// 送出直前の [`spec::RequestSpec`] を観測する注入面（roadmap/23 §4.1 の hook 位置）。
+/// 送出直前の [`spec::RequestSpec`] を観測する注入面（architecture/02 §6.4 の hook 位置）。
 /// hop ごとに `build_spec` 直後・`to_wire` 前に呼ばれる。既定（`FetchOptions.observer` が
 /// None）なら一切呼ばれず挙動不変——net-inspector（Net 実装内 fetch ログ）の土台。
 pub trait SpecObserver {
     fn on_request(&mut self, spec: &spec::RequestSpec);
 }
 
-/// redirect 遷移の egress 判定（roadmap/21 §5）。httpmin は分類ロジックを持たず、
+/// redirect 遷移の egress 判定（architecture/02 §6.3）。httpmin は分類ロジックを持たず、
 /// 機械的結果だけを受ける（分類は hook 実装＝fetchmin::policy の純ロジック）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EgressVerdict {
@@ -97,7 +97,7 @@ pub enum EgressVerdict {
 
 /// egress ポリシーの注入面（`CookieJar`／`SpecObserver` と同位置の hook）。
 /// **observe でなく control**——chain 停止・query/cookie 改変の権限を持つ点で
-/// [`SpecObserver`] と質的に異なる（注入機構だけが同形・roadmap/23 §7.3 逸脱 note）。
+/// [`SpecObserver`] と質的に異なる（注入機構だけが同形・architecture/02 §6.3 逸脱 note）。
 /// 既定（`FetchOptions.egress` が None）なら一切呼ばれず挙動不変。
 pub trait EgressHook {
     /// redirect 遷移 `from -> to` を判定。`cookie`＝jar が `to` へ算出した Cookie
@@ -121,11 +121,11 @@ pub struct FetchOptions<'a> {
     /// 最初の hop のみに付与する追加ヘッダ（条件付き GET の If-None-Match 等。
     /// redirect 先は別リソースであり、検証子を持ち回ると誤 304 を招くため）
     pub first_hop_headers: &'a [(&'a str, &'a str)],
-    /// 送出 spec の観測者（None＝観測しない＝既定挙動不変）。roadmap/23 §4.3 net-inspector。
+    /// 送出 spec の観測者（None＝観測しない＝既定挙動不変）。architecture/02 §6.4 net-inspector。
     pub observer: Option<&'a mut dyn SpecObserver>,
-    /// egress ポリシー hook（None＝gate しない＝既定挙動不変）。roadmap/21 §5 egress-consent。
+    /// egress ポリシー hook（None＝gate しない＝既定挙動不変）。architecture/02 §6.3 egress-consent。
     pub egress: Option<&'a mut dyn EgressHook>,
-    /// hop 0 の送出 spec を呼び手が指定する（編集済み spec の再送＝roadmap/23 §4.4 forward）。
+    /// hop 0 の送出 spec を呼び手が指定する（編集済み spec の再送＝architecture/02 §6.4 forward）。
     /// None なら hop 0 も build_spec＝既定挙動不変（byte 一致維持）。redirect 後続 hop は常に build_spec。
     pub initial_spec: Option<&'a spec::RequestSpec>,
 }
@@ -141,7 +141,7 @@ pub enum FetchError {
     Timeout,
     Io,
     UnsupportedScheme,
-    /// egress gate が redirect 追従を停止した（roadmap/21 §5・roadmap/23 §7.3）。
+    /// egress gate が redirect 追従を停止した（architecture/02 §6.3・architecture/02 §6.3）。
     /// Copy・payload 無しの純シグナル——gate 対象 hop の [`spec::RequestSpec`] は
     /// [`EgressHook::on_gate`] 経由で hook 実装（fetchmin 側）が捕捉する（2 値化でなく
     /// SpecObserver と同型の side-channel＝戻り型は無改変で hal-android の直呼びに透過）。
@@ -212,7 +212,7 @@ pub fn fetch_with(
         let port = current.port.unwrap_or(default_port);
 
         // hop 0 で initial_spec 指定時は jar cookie を算出しない（wire に載らず・cookie_header の
-        // LRU last_access bump も起こさない＝再送 privacy／無駄計算回避・roadmap/23 §4.4）。
+        // LRU last_access bump も起こさない＝再送 privacy／無駄計算回避・architecture/02 §6.4）。
         let use_init = hop == 0 && opts.initial_spec.is_some();
         let mut cookie = if use_init {
             None
@@ -222,7 +222,7 @@ pub fn fetch_with(
                 None => None,
             }
         };
-        // egress 分類（roadmap/21 §5）: redirect 遷移 prev -> current を判定する。
+        // egress 分類（architecture/02 §6.3）: redirect 遷移 prev -> current を判定する。
         // hop 0（prev=None）は top-level ゆえ gate しない。jar が算出済みの cookie を
         // hop context として渡す（hook は jar を読まない）。判定は build_spec/connect の前。
         if let (Some(from), Some(hook)) = (prev.as_ref(), opts.egress.as_mut()) {
@@ -255,7 +255,7 @@ pub fn fetch_with(
 
         let extra: &[(&str, &str)] = if hop == 0 { opts.first_hop_headers } else { &[] };
         // データ先行の RequestSpec を組み、observer に見せてから wire へ直列化する 2 段
-        // （roadmap/23）。observer は build_spec と to_wire の「間」に挟むだけで to_wire は
+        // （architecture/02 §6.4）。observer は build_spec と to_wire の「間」に挟むだけで to_wire は
         // 無改変ゆえ、未編集 spec の byte 一致（request-spec-core）は保たれる。
         // hop 0 で initial_spec 指定時は呼び手の spec を verbatim に送る（forward の再送）。
         let spec = match (hop, opts.initial_spec) {
@@ -610,7 +610,7 @@ fn gzip_deflate_slice(data: &[u8]) -> Option<&[u8]> {
     data.get(pos..) // 末尾 8 byte（CRC32+ISIZE）は inflate が読まないので含めてよい
 }
 
-/// 編集可能リクエスト記述子（RequestSpec）とその純関数操作（roadmap/23）。
+/// 編集可能リクエスト記述子（RequestSpec）とその純関数操作（architecture/02 §6.4）。
 pub mod spec;
 
 #[cfg(test)]
