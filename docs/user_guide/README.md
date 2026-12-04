@@ -11,7 +11,8 @@
 
 ```
 cargo build
-bash tools/check.sh   # build + test + no_std 純度の 3 段検査
+bash tools/check.sh        # build・test・no_std 純度・clippy の 4 段検査
+bash tools/conformance.sh  # 公開の適合テスト集で一致数を測る（要ネットワーク・core を変えたら）
 ```
 
 ## 起動

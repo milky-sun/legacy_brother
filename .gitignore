@@ -3,6 +3,10 @@ experiments/*/target
 experiments/*/Cargo.lock
 experiments/loader/loader
 experiments/loader/net_loader
+
+# 適合テストの計測器（tools/conformance.sh）: ビルド物と取得したテスト集
+tools/conformance/target
+tools/conformance/.data
 .DS_Store
 .claude/scheduled_tasks.lock
 

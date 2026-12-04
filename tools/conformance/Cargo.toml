@@ -1,0 +1,21 @@
+[package]
+name = "conformance"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# 公開の適合テスト集で core crate の一致数を測る計測器（docs/Task.md T-15〜T-18・T-21）。
+# 本体 workspace の外（ネットワークでテスト集を取るので tools/check.sh には入れない）。
+# 実行は tools/conformance.sh から（版を固定したテスト集を .data/ へ取り、下限と比べる）。
+
+[dependencies]
+urlmin = { path = "../../crates/urlmin" }
+charsetmin = { path = "../../crates/charsetmin" }
+html = { path = "../../crates/html" }
+dom = { path = "../../crates/dom" }
+hal = { path = "../../crates/hal" }
+hal-host = { path = "../../crates/hal-host" }
+serde_json = "1"
+
+[workspace]
