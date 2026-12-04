@@ -165,6 +165,7 @@
 - status: `open`
 - blockedBy: `—`
 - order: 18
+- pending: [`pending-decision/T-11-1.md`](../pending-decision/T-11-1.md)（明示の「全取得」でも blacklist を守るか）
 - 本文: `add_blacklist_url`／`promotion_suggestions` に production の呼び手が無い。あわせて「ユーザー明示の全取得が blacklist を上書きする」非対称を再判断する（両 shell 対称）。
 - 受入: 着手時に書く
 - SoT: roadmap/22
@@ -183,6 +184,7 @@
 - status: `done`（2026-12-05）
 - blockedBy: `—`
 - order: 9
+- pending: [`pending-decision/T-14-1.md`](../pending-decision/T-14-1.md)（architecture への昇格の事後承認・DEVELOPMENT §5.1）
 - 本文: roadmap/21・22・23 の状態行は「設2（設計＋設計レビューまで）」のままだが、§7 の phasing は大半が実装・検証済（GLOSSARY の closure 台帳と実コード）。06 は実3・20 は設3=実3 で昇格待ち。DEVELOPMENT §2.5 の「状態は Repo で判定」に沿って状態行を更新し、検証済み部分は §2.5.1 の昇格チェックリストで architecture/00・01・02 へ吸収する（handoff 2026-08-29「site-policy 系（21/22/23）は検証後に architecture/00・02 へ吸収予定」）。未実装の残（22 の blacklist 作成 UI＝T-11 など）は roadmap に残す。architecture は人間監修の層なので、変更点は完了報告で列挙する。
 - 受入: ①各 doc の状態行が Repo の実装と一致 ②昇格した節が architecture にあり roadmap 側の節は撤去 ③GLOSSARY の在処が更新 ④相対リンク切れ 0
 - SoT: architecture/00〜02・roadmap/README・GLOSSARY
