@@ -11,6 +11,7 @@
   - `status`: `open` / `doing` / `done` / `dropped`
   - `blockedBy`: `T-nn` / `user`（裁定待ち）/ `device`（実機待ち）/ `obs`（実測待ち）/ `—`。**語彙だけを空白区切りで書き、理由は本文へ**
   - `order`: 着手の順（小さいほど先）。おすすめ順の正本はこの欄
+  - `pending`: user の裁定待ちの問い。問いの中身（入れる代価・入れない代価・推奨・選択肢）は repo 直下の `pending-decision/T-nn-k.md` に置き、この欄はその file 名を指す。裁定が済んだら file と欄を消し、裁定を本文に書く（code-as-doc の作法・2026-12-05 user）
   - `dropped` のときは `alternative`（やろうとしていたこと）/ `reason` / `revisit` の 3 欄を足す
   - 本文 / **受入**（何を観測したら done か・母集団と期待値）/ `SoT`（結果を書く先）
 - `doing` は**今動いている**タスクだけ。止まったら `open` に戻し、理由を本文に書く。
@@ -357,4 +358,4 @@
 - SoT: README・DEVELOPMENT §2.1
 - 裁定 2026-12-04 user: 「作って」（LICENSE を置く）
 - 結果 2026-12-04: `LICENSE`（MIT・Copyright (c) 2026 milky-sun。著作権者は commit の作者・年は初 commit の 2026-07-16）を置いた。uBlock の写しは**残し**、MIT の対象外（GPL-3.0・同梱の `LICENSE.txt`）であることを `LICENSE` 末尾・README・`docs/reference/README.md`（新設の目録）に明記した。crate と APK には取り込まれていない（`crates`・`android`・`tools` に uBlock への参照 0 件・設計の参照は roadmap/23 の 1 か所だけ）。DEVELOPMENT §2.1 の routing に `docs/reference/` の行を足した
-- 残る判断: uBlock の写し（1049 ファイル・15MB）を repo から外してリンクだけにするか。公開時に GPL の素材を同居させたくなければ外す（今は外していない）
+- pending: [`pending-decision/T-13-1.md`](../pending-decision/T-13-1.md)（uBlock の写し・1049 ファイル・15MB を repo から外してリンクだけにするか。今は外していない）

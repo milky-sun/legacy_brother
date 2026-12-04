@@ -48,6 +48,7 @@
 | `user_guide/` | 運用者向け | build/run 手順・troubleshooting |
 | `notes/` | 人間の作業領域 | 設計源にしない・手編集で汚れてよい |
 | `Task.md`・`Task-Archive.md`（`docs/` 直下） | タスク台帳 | タスクの状態・依存・おすすめ順・受入の**正本**（セッションを跨ぐ todo）。掃いた done / dropped は archive へ。書式は `Task.md` 冒頭 |
+| `pending-decision/`（repo 直下） | user の裁定待ち | 1 問 1 file（`T-nn-k.md`）。問い・入れる代価・入れない代価・推奨・選択肢。`Task.md` の `pending:` 欄と対にし、裁定が済んだら消す（裁定は Task.md の本文へ） |
 | `reference/`（`docs/` 直下） | 第三者の参照素材 | 原本のままの外部素材（例: uBlock Origin）。**本体の MIT の対象外**で各素材のライセンスに従う。ビルドの入力にしない。目録とライセンスは `docs/reference/README.md` |
 | `sessions/` | セッション handoff | 到達点・次の一手の **pointer 集**（fresh セッションの再開用）。教訓の中身は本書へ・設計の中身は正準 doc へ置き、ここには複製しない |
 
