@@ -377,7 +377,7 @@ impl TimeProvider for LibcTimeProvider {
 
 fn build_tls_config() -> Arc<ClientConfig> {
     let roots = RootCertStore {
-        roots: webpki_roots::TLS_SERVER_ROOTS.iter().cloned().collect(),
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     // with_safe_default_protocol_versions は tls12+tls13 がコンパイルインされていれば必ず Ok。

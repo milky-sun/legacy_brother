@@ -9,6 +9,9 @@
 //! - bold は 1px 右への二重描画（疑似ボールド）
 
 #![cfg_attr(not(test), no_std)]
+// `as_chunks` は Rust 1.88 で入った API。言語機能・新しい std API への依存を増やさない方針
+// （移植性最上位・hal-android の trait upcasting 回避と同じ判断）で `chunks_exact` を保つ（T-07）。
+#![allow(clippy::chunks_exact_to_as_chunks)]
 
 extern crate alloc;
 

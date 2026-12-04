@@ -442,7 +442,7 @@ fn too_many_headers_is_io() {
 fn eof_body_over_limit_is_io() {
     // wire バイトの上限（EOF 終端経路）
     let mut input = resp("HTTP/1.1 200 OK\r\n\r\n");
-    input.extend(std::iter::repeat(b'a').take(MAX_BODY_BYTES + 1));
+    input.extend(std::iter::repeat_n(b'a', MAX_BODY_BYTES + 1));
     let mut c = MockConnector::new(vec![input]);
     assert_eq!(fetch(&mut c, "http://example.com/"), Err(FetchError::Io));
 }
@@ -460,7 +460,7 @@ fn content_length_over_limit_fails_before_reading() {
 fn chunk_size_line_overflow_is_io() {
     // CRLF が来ないままサイズ行が肥大 → Io
     let mut input = resp("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
-    input.extend(std::iter::repeat(b'f').take(MAX_CHUNK_SIZE_LINE + 1024));
+    input.extend(std::iter::repeat_n(b'f', MAX_CHUNK_SIZE_LINE + 1024));
     let mut c = MockConnector::new(vec![input]);
     assert_eq!(fetch(&mut c, "http://example.com/"), Err(FetchError::Io));
 }

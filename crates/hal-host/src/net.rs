@@ -259,9 +259,10 @@ mod tests {
 
     /// 1 接続 1 応答のミニサーバ。応答はリクエスト文字列から生成する
     /// ハンドラ列。戻り＝(ベース URL, 受けた接続数)
-    fn spawn_server(
-        handlers: Vec<Box<dyn Fn(&str) -> String + Send>>,
-    ) -> (String, Arc<AtomicUsize>) {
+    /// リクエスト文字列から応答を作るハンドラ（1 接続 1 つ）。
+    type Handler = Box<dyn Fn(&str) -> String + Send>;
+
+    fn spawn_server(handlers: Vec<Handler>) -> (String, Arc<AtomicUsize>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let count = Arc::new(AtomicUsize::new(0));

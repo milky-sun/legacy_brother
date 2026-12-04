@@ -281,6 +281,9 @@ impl RawFs for AndroidFs {
             // SAFETY: name_ptr は NUL 終端の C 文字列。strlen は終端まで読むのみ。
             let len = unsafe { libc::strlen(name_ptr) };
             // SAFETY: [name_ptr, name_ptr+len) は有効な読み取り領域。
+            // `c_char` は armv7 で u8・host（x86/Apple）で i8——キャストは target によって不要に
+            // 見えるだけで、移植性のために残す（T-07）。
+            #[allow(clippy::unnecessary_cast)]
             let bytes = unsafe { core::slice::from_raw_parts(name_ptr as *const u8, len) };
             if let Ok(s) = core::str::from_utf8(bytes) {
                 out.push(s.to_string());

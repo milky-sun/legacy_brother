@@ -9,6 +9,9 @@
 //! - ナビ状態（履歴・ブックマーク）は持たない（shell 層の責務）
 
 #![cfg_attr(not(test), no_std)]
+// `as_chunks` は Rust 1.88 で入った API。言語機能・新しい std API への依存を増やさない方針
+// （移植性最上位・hal-android の trait upcasting 回避と同じ判断）で `chunks_exact` を保つ（T-07）。
+#![allow(clippy::chunks_exact_to_as_chunks)]
 
 extern crate alloc;
 
@@ -681,7 +684,7 @@ fn make_link(
         // （roadmap/24 §5 backlog に残余として起票済）。
         let href = base
             .as_ref()
-            .map(|b| alloc::string::ToString::to_string(b))?;
+            .map(alloc::string::ToString::to_string)?;
         return Some(LinkArea {
             rect,
             href,

@@ -96,7 +96,7 @@ fn secure_cookie_not_overwritable_from_plaintext() {
 fn cookie_date_huge_year_no_overflow() {
     // 巨大年はオーバーフローさせず None（debug の overflow panic も踏まない）
     assert_eq!(parse_cookie_date("01 Jan 1000000000000 00:00:00"), None);
-    assert_eq!(parse_cookie_date("01 Jan 9999 23:59:59").is_some(), true);
+    assert!(parse_cookie_date("01 Jan 9999 23:59:59").is_some());
     assert_eq!(parse_cookie_date("01 Jan 10000 00:00:00"), None);
 }
 
@@ -295,7 +295,7 @@ fn cookie_limits_per_domain_and_total_lru() {
         j.set_now(NOW + i as u64);
         j.store_from(
             &url(&format!("https://site{i}.com/")),
-            &format!("t=v; Max-Age=9999"),
+            "t=v; Max-Age=9999",
         );
     }
     assert_eq!(j.len(), MAX_COOKIES_TOTAL);

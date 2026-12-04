@@ -122,6 +122,9 @@ pub fn compute(dom: &Dom, sheets: &[Stylesheet]) -> Vec<ComputedStyle> {
     styles
 }
 
+/// カスケードの並べ替えキー（origin, 詳細度, 出現順）。origin: UA=0・author=1・inline=2。
+type CascadeKey = (u8, (u32, u32, u32), u32);
+
 fn compute_element(
     dom: &Dom,
     id: NodeId,
@@ -141,8 +144,7 @@ fn compute_element(
 
     // マッチする宣言を (origin, 詳細度, 出現順) で収集して安定ソート
     // origin: UA=0（sheets[0]）・author=1（以降）・inline=2（最優先）
-    let mut matched: Vec<((u8, (u32, u32, u32), u32), &css::Declaration)> =
-        Vec::new();
+    let mut matched: Vec<(CascadeKey, &css::Declaration)> = Vec::new();
     let mut order: u32 = 0;
     for (si, sheet) in sheets.iter().enumerate() {
         let origin = if si == 0 { 0u8 } else { 1u8 };
@@ -165,7 +167,7 @@ fn compute_element(
         matched.push(((2, (0, 0, 0), order), d));
         order += 1;
     }
-    matched.sort_by(|a, b| a.0.cmp(&b.0));
+    matched.sort_by_key(|m| m.0);
 
     // font-size を先に確定（em 解決の基準になるため 2 パス）
     for (_, d) in &matched {

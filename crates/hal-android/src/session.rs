@@ -621,6 +621,8 @@ fn floor_i32(v: f32) -> i32 {
 /// `VideoArea` の矩形（f32・ページ座標・物理 px）を `[x, y, w, h]` の i32 へ。
 /// 右端・下端は `floor(x+w)-floor(x)` で導き、x/w を各々 floor した際の 1px ドリフトを避けつつ
 /// paint の焼き込み（floor）と境界を一致させる（レビュー Minor-1）。JNI（`frameVideoRect`）が使う。
+// 呼び手の `jni` は android target でだけ build される（host では単体テストだけが使う）。
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub fn video_rect_px(v: &VideoArea) -> [i32; 4] {
     let r = v.rect;
     let x = floor_i32(r.x);

@@ -84,20 +84,26 @@
 
 ### T-06 `starts_with_ignore_case` の重複（charsetmin・engine）を確認して寄せる
 
-- status: `open`
+- status: `done`
 - blockedBy: `—`
 - order: 5
 - 本文: `crates/charsetmin/src/lib.rs` と `crates/engine/src/lib.rs` に類似度 0.81 の同名関数。意味が同じなら依存方向（engine → charsetmin が既にあるか）を確かめて 1 つにする。意味が違うなら名を分けて理由を本文に残す。
 - 受入: ①どちらかの結論が本文にある ②寄せた場合は定義 1 つ・`tools/check.sh` 全通過
-- SoT: コード
+- 結果 2026-12-04: **寄せない。** 意味（ASCII 大小無視の前方一致）は同じだが、型が違い（charsetmin は `&[u8]`・engine は `&str`）、本体は 2 行、用途は charset 検出の `<meta` 探索と URL scheme（`data:`・`javascript:`）の判定で別。寄せると charset の crate に URL 判定用の公開 API が生える。code-as-doc の類似度 0.81 は字面の近さで、重複の害（片方だけ直す改修）が起きる規模ではない。
+- SoT: 本節
 
 ### T-07 clippy の既存 doc-debt を片付ける
 
-- status: `open`
+- status: `done`
 - blockedBy: `—`
 - order: 6
 - 本文: 2026-12-04 の `cargo clippy --workspace --all-targets` で約 20 件（`chunks_exact` の定数幅・複雑な型・`repeat().take()`・`video_rect_px` 未使用〔host では android cfg の呼び手が見えない〕など）。挙動を変えない機械的な直しだけ行い、判断が要るものは本文に残す。
 - 受入: ①`cargo clippy --workspace --all-targets` の warning 0（残すものは理由つきで本文に列挙）②`tools/check.sh` 全通過
+- 結果 2026-12-04: host の `cargo clippy --workspace --all-targets` 19 件と armv7 の `cargo clippy -p hal-android --target armv7-linux-androideabi` 1 件を 0 にした。挙動を変えない直し（`sort_by_key`・範囲 for を slice の反復へ・`is_some_and`・`repeat_n`・冗長な closure・`assert!`・`to_vec`・型の別名 `CascadeKey`/`Handler`・match guard）。
+  - **理由つきで allow にしたもの**: ① `clippy::chunks_exact_to_as_chunks`（imagedec・paint・engine の crate 属性）——勧めの `as_chunks` は Rust 1.88 の API。言語機能・新しい std API への依存を増やさない方針（hal-android が trait upcasting を避けたのと同じ判断）② `hal-android/src/storage.rs` の `unnecessary_cast`——`c_char` は armv7 で u8・host で i8 なので target によって不要に見えるだけ ③ `video_rect_px` の dead_code（host のみ）——呼び手の `jni` は android target でだけ build される
+  - MSRV は宣言が無い。宣言するなら `clippy.toml` の `msrv` で①の allow を外せる（判断は user）
+  - clippy を `tools/check.sh` に入れて 0 を保つかは未決（gate の所要時間と方針の判断。提案として残す）
+- 実測 2026-12-04: clippy の警告 host 0・armv7 0、`tools/check.sh` 全通過（585 件・ビルド警告 0）
 - SoT: コード
 
 ### T-08 入口の文書を実装に追いつかせる（architecture 昇格）

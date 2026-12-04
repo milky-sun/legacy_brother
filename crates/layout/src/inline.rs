@@ -554,7 +554,7 @@ fn place_lines(
                     .sum();
                 if line_w + w > width && !line.is_empty() {
                     // 行頭禁則: 次に置く文字が行頭禁則ならぶら下げ（改行せず overflow 配置）。
-                    let is_hang = u.text.chars().next().map_or(false, is_no_start_char);
+                    let is_hang = u.text.chars().next().is_some_and(is_no_start_char);
                     if !is_hang {
                         // 行末禁則: 末尾の行末禁則文字を次行先頭へ追い出してから改行（architecture/01 §2.2）。
                         let carry = pop_trailing_no_end(&mut line);

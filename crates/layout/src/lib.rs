@@ -691,9 +691,9 @@ fn compute_col_widths(
         };
         if let Some(w) = w {
             let per = w / (end - pc.col).max(1) as f32;
-            for c in pc.col..end {
-                if hint[c].is_none() {
-                    hint[c] = Some(per);
+            for h in &mut hint[pc.col..end] {
+                if h.is_none() {
+                    *h = Some(per);
                 }
             }
         }
