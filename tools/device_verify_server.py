@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""実機検証用の HTTP サーバ（implement/37 §8.3・docs/Task.md T-09）。
+
+判定は**サーバ側の受信ログ**で取る（画面だけでは wire が変わったか分からない——DEVELOPMENT §4.1 系の教訓
+「判定は受信側のログで取る」）。受信した要求を 1 行ずつ標準出力と `/log` に出す。
+
+使い方（端末とはネットワーク ADB で繋ぐ。`adb reverse` で端末の 127.0.0.1:8099 をこのサーバへ向ける）:
+
+    python3 tools/device_verify_server.py            # 0.0.0.0:8099 で待つ
+    ADB=~/Library/Android/sdk/platform-tools/adb
+    $ADB connect <端末IP>:5555
+    $ADB reverse tcp:8099 tcp:8099
+    $ADB shell am start -a android.intent.action.VIEW -d http://127.0.0.1:8099/ jp.legacybrother.shell
+
+経路:
+    /            Page One（/second・/two・/redir への link）
+    /second      Second Page
+    /two         画像 2 枚（/img/a.png・/img/b.png）のページ。既定はプレースホルダ・タップで取得
+    /img/<x>.png 1x1 PNG
+    /set         Set-Cookie: sid=1（about:cookies の確認用）
+    /redir       cross-site の追跡 redirect（127.0.0.1 → localhost・utm 付き）＝ egress 同意 gate が立つ
+    /landing     redirect の着地先
+    /log         受信ログ（text/plain）。/log?clear=1 で空にする。/log 自身は記録しない
+"""
+
+import base64
+import datetime
+import http.server
+import os
+import sys
+import threading
+
+PORT = int(os.environ.get("PORT", "8099"))
+
+# 1x1 の透明 PNG
+PNG_1X1 = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+)
+
+LOG = []
+LOCK = threading.Lock()
+
+
+def page(title, body):
+    return (
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>%s</title></head>"
+        "<body><h1>%s</h1>%s</body></html>" % (title, title, body)
+    ).encode("utf-8")
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):  # 既定の stderr 出力は使わない（下で 1 行に整形する）
+        pass
+
+    def record(self):
+        line = "%s %s %s cookie=%s" % (
+            datetime.datetime.now().strftime("%H:%M:%S"),
+            self.command,
+            self.path,
+            self.headers.get("Cookie", "-"),
+        )
+        with LOCK:
+            LOG.append(line)
+        print(line, flush=True)
+
+    def send(self, status, body, ctype="text/html; charset=utf-8", extra=()):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in extra:
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/log":
+            with LOCK:
+                if "clear=1" in self.path:
+                    LOG.clear()
+                body = ("\n".join(LOG) + "\n").encode("utf-8")
+            return self.send(200, body, "text/plain; charset=utf-8")
+        self.record()
+        if path == "/":
+            return self.send(200, page("Page One", '<p><a href="/second">second</a></p>'
+                                                   '<p><a href="/two">two images</a></p>'
+                                                   '<p><a href="/redir">tracking redirect</a></p>'))
+        if path == "/second":
+            return self.send(200, page("Second Page", '<p><a href="/">back to one</a></p>'))
+        if path == "/two":
+            return self.send(200, page("Two Images", '<p><img src="/img/a.png" width="40" height="30"></p>'
+                                                     '<p><img src="/img/b.png" width="40" height="30"></p>'))
+        if path.startswith("/img/") and path.endswith(".png"):
+            return self.send(200, PNG_1X1, "image/png")
+        if path == "/set":
+            return self.send(200, page("Cookie Set", "<p>sid=1</p>"), extra=[("Set-Cookie", "sid=1; Path=/")])
+        if path == "/redir":
+            loc = "http://localhost:%d/landing?utm_source=verify&keep=1" % PORT
+            return self.send(302, b"", extra=[("Location", loc)])
+        if path == "/landing":
+            return self.send(200, page("Landing", "<p>landed</p>"))
+        return self.send(404, page("Not Found", ""))
+
+
+def main():
+    srv = http.server.ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    print("listening on 0.0.0.0:%d" % PORT, file=sys.stderr, flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
