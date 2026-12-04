@@ -156,7 +156,7 @@
 
 - status: `open`
 - blockedBy: `—`
-- order: 16
+- order: 17
 - 本文: `add_blacklist_url`／`promotion_suggestions` に production の呼び手が無い。あわせて「ユーザー明示の全取得が blacklist を上書きする」非対称を再判断する（両 shell 対称）。
 - 受入: 着手時に書く
 - SoT: roadmap/22
@@ -165,7 +165,7 @@
 
 - status: `open`
 - blockedBy: `—`
-- order: 19
+- order: 20
 - 本文: ビューポート描画は大物で設計から。POST・Referer は `hal::Net` trait の変更で engine に波及する。どちらも roadmap に起票してから着手する。
 - 受入: 着手時に書く
 - SoT: roadmap（新規）
@@ -200,12 +200,37 @@
 
 ### T-17 urlmin を WPT の URL テストで測る（RFC 3986 と WHATWG URL の差を洗う）
 
-- status: `open`
+- status: `done`
 - blockedBy: `—`
 - order: 11
 - 本文: urlmin は RFC 3986 のサブセットだが、主要ブラウザとサーバ側の多くの URL ライブラリは WHATWG URL に従う。両者は `\` の扱い・前後の空白と制御文字の除去・host の正規化（大文字・末尾 `.`・数値 IPv4 の別表記）・既定 port の省略・percent-encode の集合で異なる。**host の解釈がずれると egress/cookie/site policy の判定先がずれる**ので、安全の面でも測る価値が高い。`urltestdata.json` の各ケース（input・base → href と各成分、または failure）を urlmin に通し、一致・不一致・範囲外を分類する。
 - 受入: ①全ケースを分類した表（一致・不一致・範囲外・panic）②panic 0 ③不一致のうち host 成分に関わるものの一覧と、それぞれ「直す／WHATWG に寄せない理由」の判断 ④直すものは起票
 - SoT: architecture/01 §7（宣言の更新）・本台帳
+- 範囲の切り方（測る前に固定）: base・input・期待 href の scheme がすべて http/https/file（base 無し・scheme 無しの input は可）。fragment だけの input は契約（クリック無視）ゆえ範囲外。比較は fragment を除いた href と host 成分。
+- 結果 2026-12-04: 安全に効き、かつ RFC 3986 と WHATWG URL が一致して定めるものを直した（`architecture/01 §7` に契約を追記・closure `url-conformance`）。
+  - userinfo を host に含めていた（`http://good.com@evil.com/` の host が `good.com@evil.com`）→ 捨てる。接続は DNS 失敗で閉じていたが、policy・cookie・表示の判定先がずれていた
+  - 数値形式の IPv4（`0x7f.1`・`2130706433`・`127.1`）が名前扱いだった → dotted-quad に正規化・不正なら拒否。OS の resolver は 127.0.0.1 として繋ぐので、per-host policy を別表記で迂回できた
+  - 範囲外の port（`:65536`）が `None` に落ちて**既定 port へ黙って繋いでいた** → 拒否
+  - 絶対 URL の path の dot-segment を除いていなかった・相対解決では逆に空セグメント（`//`）まで潰していた → RFC 3986 §5.2.4 どおりに直した（Wayback 形式の `/web/2020/https://…` が壊れない）
+  - 既定 port を省いていなかった・空の port を host に含めていた → 直した
+- 実測 2026-12-04（WPT `27bce59` の urltestdata.json・915 件・範囲外 323 件を除く 592 件）: 修正前 一致 145・正しく拒否 57（計 202）→ 修正後 一致 173・正しく拒否 104（計 277）。panic 0。修正で一致から外れたのは 8 件で、全部 userinfo を含む期待 href（host は一致・資格情報を捨てる意図どおり）。単体テストは WPT の期待値から 4 件（18 件中）。`tools/check.sh` 全通過
+- 残る不一致 315 件の内訳: file: の細部（Windows ドライブ文字など）99・host の Unicode/percent（IDNA・禁止文字）78・IPv6 リテラル 33・path/query の percent-encode 集合 26・scheme の後の `/` の数の寛容（`http:example.com`）22・userinfo を捨てる（意図）22・`\` を `/` 扱い 12・その他 19・空の参照/空の query 4。採否は T-22 へ
+
+
+### T-22 URL の WHATWG 寄せの採否を決める（T-17 の残り）
+
+- status: `open`
+- blockedBy: `user`
+- order: 15
+- 本文: T-17 で直さなかった差。主要ブラウザは WHATWG URL に従うので、寄せるほど実サイトで同じ URL に着く。一方で urlmin の契約（RFC 3986 サブセット）を広げることになる。おすすめを付ける。
+  1. **`\` を `/` として扱う**（http/https）: 実ページの href に混ざることがある。今は同一 host の path として解決されるので安全側。**おすすめ: 寄せる**（小さい・全ブラウザ共通）
+  2. **非 ASCII の path/query を percent-encode する**: 今は UTF-8 のまま wire に出している（RFC 9112 の request-target は ASCII のみ）。バイト列は同じなので多くのサーバは通る。**おすすめ: wire に出す直前（httpmin の request line）だけで encode し、`Url` の表示は日本語のまま**にする（アドレスバーと履歴が `%E6…` にならない）
+  3. **IDNA（日本語ドメイン→punycode・全角英数と `。` の正規化）**: `日本語.jp` に繋がらない。UTS #46 の表が要り、no_std の容量予算に効く。**おすすめ: backlog に起票し、表の大きさを見てから決める**
+  4. **空の参照（`href=""`）を基底に解決する**: 今は契約で「クリック無視」。ブラウザは同じページを再読込する。**おすすめ: 今の契約のまま**（誤タップで再取得しない方が軽量ブラウザに合う）
+  5. **IPv6 リテラル**: roadmap/02 の既知の非対応。backlog のまま
+  6. **scheme の後の `/` の数の寛容**（`http:example.com`）・**host の禁止文字の拒否**（`%`・`[` など）: 実サイトでまれ。後者は拒否しても安全側なので、1 と一緒に入れてよい
+- 受入: 1〜6 の各々に採否が書かれ、採るものは起票されている
+- SoT: architecture/01 §7・roadmap/04_backlog
 
 ### T-18 charsetmin を WHATWG Encoding と WPT で測る
 
@@ -238,7 +263,7 @@
 
 - status: `open`
 - blockedBy: `user`
-- order: 15
+- order: 16
 - 本文: T-16〜T-18・T-21 の結果をまとめ、領域ごとの「参照 spec・宣言したサブセット・一致率・既知の不一致」を 1 枚の表にした roadmap doc を起票する。テスト集を repo に vendor するか（ライセンスは MIT/BSD-3 で可・サイズとリポジトリの肥大が論点）、`tools/` のスクリプトが版を固定して取りに行くか、`tools/check.sh` に入れるか（入れるなら一致率の下限を gate にする）を決める。**どれにするかは user が決める**。
 - 受入: roadmap doc があり、表が T-16〜T-18・T-21 の実測と一致する。取り込み方の決定が DEVELOPMENT か roadmap に書かれる
 - SoT: roadmap（新規）・DEVELOPMENT
@@ -247,7 +272,7 @@
 
 - status: `open`
 - blockedBy: `—`
-- order: 17
+- order: 18
 - 本文: どちらもテスト用サーバを立てて UA 側の振る舞いを観測する形式。fetchmin は host で単体の connector を差し替えられるので、テストサーバの応答を再生する harness を作れば実機なしで測れる。RFC 9111・6265 のうち実装した範囲で一致率を出す。
 - 受入: 範囲内の一致率と不一致の分類・起票
 - SoT: roadmap/06・本台帳
@@ -256,7 +281,7 @@
 
 - status: `open`
 - blockedBy: `—`
-- order: 18
+- order: 19
 - 本文: 描画の適合は reftest（期待画像との比較）で測る。shell-host で Frame を画像に書き出す経路を作るところから。マージン相殺の非対応など**意図的な簡略**が多いので、通らないケースを「宣言済みの簡略」と「バグ」に分けるのが主目的。Acid2 は全体像の目安として 1 枚撮る。
 - 受入: reftest の harness・CSS 2.1 の範囲内の一致率・バグに分類したものの起票
 - SoT: architecture/01 §3〜§4・本台帳

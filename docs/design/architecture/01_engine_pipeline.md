@@ -65,9 +65,12 @@ flowchart LR
 - **MVP の描画モデル**: ページ全体（**高さ上限付き**）を一枚の RGBA に描き、shell がスクロール位置に応じて窓へスライス blit する。高さ上限はメモリ保護のための必須ガード（[`DEVELOPMENT §4.1`](../DEVELOPMENT.md)）で、目安 8192px（幅 720 で約 23MB）——定数として一元宣言する。上限で切り詰めた場合は出力の truncated フラグで伝える（§engine API）。ビューポート単位の再描画は backlog。
 - **ピクセル形式は RGBA を正準とする**（将来の半透明合成に備える意図的な選択。[`却下案`](../却下案.md)）。表示先の形式（softbuffer は 0RGB の u32）への変換は shell の blit 時に行う。
 
-## 7. URL 解決 [2026-7-16-url-resolution][2026-7-21-url-hygiene][2026-7-21-in-page-anchor][2026-12-4-egress-consent-android]
+## 7. URL 解決 [2026-7-16-url-resolution][2026-7-21-url-hygiene][2026-7-21-in-page-anchor][2026-12-4-egress-consent-android][2026-12-4-url-conformance]
 
 - `urlmin` が最小 URL 型（scheme・host・port・path・query）と**相対→絶対解決**（RFC 3986 のサブセット: 絶対 URL・`//` 開始・`/` 開始・相対パス・`..` 正規化）を提供する。
+- **host・port・path の正規化**（RFC 3986 と WHATWG URL が一致して定める範囲・2026-12-04）: ①userinfo（`user:pass@`）は host に含めず捨てる（区切りは最後の `@`・資格情報は扱わない）②絶対 URL の path も dot-segment を除く（空セグメント `//` は保つ）③既定 port（http:80・https:443）は省く・空の port は port 無し・65535 超は URL ごと拒否（既定 port へ落とさない）④**数で終わる host は WHATWG の IPv4 parser で dotted-quad に正規化**し、不正なら URL ごと拒否する。
+  - なぜ: 同じ宛先に別の host 文字列が立つと、cookie・egress・site policy が別の宛先として判定する。特に `0x7f.1`・`2130706433` は OS の resolver が 127.0.0.1 として解決するのに、文字列のままでは `fetchmin::is_ip` も per-host policy も名前として扱っていた。
+  - 適合の実測は WPT `url/resources/urltestdata.json`（[`Task.md` T-17](../../Task.md)）。WHATWG にだけある挙動（`\` を `/` 扱い・IDNA・IPv6・非 ASCII の percent-encode 集合）は未採用で、採否は T-17 の判断待ち。
 - リンククリック時の遷移先計算に必須。解決の基底は**リダイレクト後の最終 URL**（HAL の Net が返す。[`02 §trait 契約`](02_hal_contract.md)）。
 - **入力衛生（URL 層でのインジェクション無害化）**: `urlmin` が parse/resolve 入口で ASCII タブ/改行（U+0009/000A/000D）を除去し（CRLF 注入 CWE-93 を無害化）、http/https の path/query の C0 制御・空白・DEL を percent-encode、host に禁止バイトがあれば拒否する（非 ASCII と既存 `%XX` は温存）。`file://` は消費側が literal path で読むため encode 免除。これで wire への制御文字混入を URL 型の時点で塞ぐ（下流 httpmin の wire ガードは defense-in-depth で残置）。
 - 既存 `url` クレートは std 依存のため不採用（[`却下案`](../却下案.md)）。
