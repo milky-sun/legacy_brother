@@ -16,8 +16,7 @@ use engine::{Document, Engine, Frame, LoadError, ResourceCandidate, VideoArea};
 use fetchmin::{EgressPolicy, OnceDecision};
 use hal::{Clock, FontProvider, NetError, Storage};
 use shellmin::{
-    apply_image_policy, site_key, Bookmarks, HistoryLog, ResourcePolicy, BOOKMARKS_KEY,
-    HISTORY_KEY, RESOURCE_POLICY_KEY,
+    apply_image_policy, site_key, Bookmarks, HistoryLog, ResourcePolicy,
 };
 
 use crate::net::SessionNet;
@@ -119,37 +118,23 @@ impl Session {
 
     // ---- shell 永続状態（値の形は `shellmin`＝host shell と同一コード）----
 
-    fn load_bookmarks(&self) -> Bookmarks {
-        self.store
-            .get(BOOKMARKS_KEY)
-            .map(|b| Bookmarks::deserialize(&b))
-            .unwrap_or_default()
-    }
+    // 読み書きの口（キー・寛容な読み・空でも put）は `shellmin::{load, save, update}`
+    // ＝host shell と同一コード（T-05）。ここは型を固定する薄い別名だけ。
 
-    fn save_bookmarks(&mut self, list: &Bookmarks) {
-        self.store.put(BOOKMARKS_KEY, &list.serialize());
+    fn load_bookmarks(&self) -> Bookmarks {
+        shellmin::load(&*self.store)
     }
 
     fn load_history(&self) -> HistoryLog {
-        self.store
-            .get(HISTORY_KEY)
-            .map(|b| HistoryLog::deserialize(&b))
-            .unwrap_or_default()
-    }
-
-    fn save_history(&mut self, log: &HistoryLog) {
-        self.store.put(HISTORY_KEY, &log.serialize());
+        shellmin::load(&*self.store)
     }
 
     fn load_policy(&self) -> ResourcePolicy {
-        self.store
-            .get(RESOURCE_POLICY_KEY)
-            .map(|b| ResourcePolicy::deserialize(&b))
-            .unwrap_or_default()
+        shellmin::load(&*self.store)
     }
 
     fn save_policy(&mut self, p: &ResourcePolicy) {
-        self.store.put(RESOURCE_POLICY_KEY, &p.serialize());
+        shellmin::save(&mut *self.store, p);
     }
 
     /// 保持中 doc から画像候補 manifest を再計算する（engine 無改変の read-only getter を呼ぶだけ）。
@@ -230,17 +215,11 @@ impl Session {
             Some(pagemin::BookmarkAction::Add) => {
                 if let Some(doc) = self.doc.as_ref() {
                     let (url, title) = (doc.final_url.clone(), doc.title.clone());
-                    let mut list = self.load_bookmarks();
-                    if list.add(&url, &title) {
-                        self.save_bookmarks(&list);
-                    }
+                    shellmin::update(&mut *self.store, |b: &mut Bookmarks| b.add(&url, &title));
                 }
             }
             Some(pagemin::BookmarkAction::Remove(idx)) => {
-                let mut list = self.load_bookmarks();
-                if list.remove(idx) {
-                    self.save_bookmarks(&list);
-                }
+                shellmin::update(&mut *self.store, |b: &mut Bookmarks| b.remove(idx));
             }
             None => {} // 不正形は何もせず一覧へ（安全側）
         }
@@ -253,11 +232,12 @@ impl Session {
     fn handle_history_decision(&mut self, rest: &str, css_width: u32, scale: f32) -> i32 {
         match pagemin::parse_history_decision(rest) {
             Some(pagemin::HistoryAction::Clear) => {
-                let mut log = self.load_history();
-                log.clear();
                 // **remove でなく空 blob を put**——キーの存在が「移行済み」の証拠
-                // （消すと旧形式から復活し得る＝implement/37 §1.3）。
-                self.save_history(&log);
+                // （消すと旧形式から復活し得る＝implement/37 §1.3・`shellmin::save`）。
+                shellmin::update(&mut *self.store, |h: &mut HistoryLog| {
+                    h.clear();
+                    true
+                });
             }
             None => {}
         }
@@ -278,14 +258,10 @@ impl Session {
     /// ログ済み spec を `pagemin::apply_resend` で編集して再送し、帰結は一覧の新しい行で見せる。
     /// 不正形・範囲外・spec 無しは安全 no-op で一覧へ（host の `handle_resend` と同型）。
     fn handle_resend(&mut self, rest: &str, css_width: u32, scale: f32) -> i32 {
-        if let Some((idx, kind)) = pagemin::parse_resend(rest) {
-            let log = self.net.request_log();
-            if let Some(spec) = log.get(idx).and_then(|rec| rec.spec.as_ref()) {
-                if let Some(edited) = pagemin::apply_resend(spec, kind) {
-                    // 帰結はログに残る（戻り値は破棄・再送結果の描画は範囲外）。
-                    let _ = self.net.fetch_spec(&edited);
-                }
-            }
+        // 解釈・ログ参照・編集は `pagemin::resend_spec`（host と共有・T-05）。
+        if let Some(spec) = pagemin::resend_spec(rest, &self.net.request_log()) {
+            // 帰結はログに残る（戻り値は破棄・再送結果の描画は範囲外）。
+            let _ = self.net.fetch_spec(&spec);
         }
         self.navigate_inner(pagemin::NETWORK_PAGE_URL, css_width, scale, false)
     }
@@ -329,10 +305,8 @@ impl Session {
     /// 成功した top-level ナビを**永続履歴**へ記録する（`about:` は記録しない・連続する
     /// 同一 URL は畳む＝`shellmin::HistoryLog::record`。host shell と同じ意味論）。
     fn record_history(&mut self, final_url: &str, title: &str) {
-        let mut log = self.load_history();
-        if log.record(final_url, title, self.clock.unix_millis()) {
-            self.save_history(&log);
-        }
+        let ts = self.clock.unix_millis();
+        shellmin::update(&mut *self.store, |h: &mut HistoryLog| h.record(final_url, title, ts));
     }
 
     /// load＋render の実体（**決定後の内部再ナビもここへ来る**＝pending をクリアしない）。
@@ -567,12 +541,7 @@ impl Session {
     /// （`<a><img>` は遷移が優先——shell-host `hit_image` と同型）。取得済み img は engine が
     /// `image_areas` に載せないため、hit 対象は未取得プレースホルダのみ。
     pub fn hit_image(&self, page_x: f32, page_y: f32) -> Option<usize> {
-        let frame = self.frame.as_ref()?;
-        frame
-            .image_areas
-            .iter()
-            .find(|a| a.rect.contains(page_x, page_y))
-            .map(|a| a.node)
+        self.frame.as_ref()?.image_at(page_x, page_y)
     }
 
     /// 未取得画像プレースホルダのクリック取得（roadmap/20）。当該ノードを `load_image` し、
@@ -690,6 +659,7 @@ fn error_message(e: &LoadError) -> String {
 mod tests {
     use super::*;
     use alloc::rc::Rc;
+    use shellmin::{BOOKMARKS_KEY, HISTORY_KEY, RESOURCE_POLICY_KEY};
     use alloc::string::ToString;
     use alloc::vec::Vec;
     use core::cell::Cell;

@@ -23,10 +23,9 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender};
 
-use hal::{Clock, Storage};
+use hal::Clock;
 use shellmin::{
-    apply_image_policy, site_key, Bookmarks, HistoryLog, ResourcePolicy, BOOKMARKS_KEY,
-    HISTORY_KEY, RESOURCE_POLICY_KEY,
+    apply_image_policy, site_key, Bookmarks, HistoryLog, ResourcePolicy,
 };
 
 use winit::application::ApplicationHandler;
@@ -182,39 +181,24 @@ impl EngineWorker {
 
     // --- 永続化（値の形は shellmin・byte は hal::Storage）---
 
-    fn load_bookmarks(&self) -> Bookmarks {
-        self.storage
-            .get(BOOKMARKS_KEY)
-            .map(|b| Bookmarks::deserialize(&b))
-            .unwrap_or_default() // 未作成・壊れた blob は空扱い（寛容）
-    }
+    // 読み書きの口（キー・寛容な読み・空でも put）は `shellmin::{load, save, update}`
+    // ＝Android shell と同一コード（T-05）。ここは型を固定する薄い別名だけ。
 
-    fn save_bookmarks(&mut self, list: &Bookmarks) {
-        self.storage.put(BOOKMARKS_KEY, &list.serialize());
+    fn load_bookmarks(&self) -> Bookmarks {
+        shellmin::load(&self.storage)
     }
 
     fn load_history_log(&self) -> HistoryLog {
-        self.storage
-            .get(HISTORY_KEY)
-            .map(|b| HistoryLog::deserialize(&b))
-            .unwrap_or_default()
+        shellmin::load(&self.storage)
     }
 
-    fn save_history_log(&mut self, log: &HistoryLog) {
-        self.storage.put(HISTORY_KEY, &log.serialize());
-    }
-
-    /// リソース・フィルタのポリシー（roadmap/22 §4）を読む（壊れ blob は default）。
-    /// 判定ロジックは `shellmin`＝Android shell と同一コード・fetchmin 非依存の別 store。
+    /// リソース・フィルタのポリシー（roadmap/22 §4）。判定ロジックは `shellmin`。
     fn load_resource_policy(&self) -> ResourcePolicy {
-        self.storage
-            .get(RESOURCE_POLICY_KEY)
-            .map(|b| ResourcePolicy::deserialize(&b))
-            .unwrap_or_default()
+        shellmin::load(&self.storage)
     }
 
     fn save_resource_policy(&mut self, p: &ResourcePolicy) {
-        self.storage.put(RESOURCE_POLICY_KEY, &p.serialize());
+        shellmin::save(&mut self.storage, p);
     }
 
     /// 当該 URL の site が「常に全取得」指定なら doc に画像を載せる（blacklist 尊重）
@@ -237,20 +221,15 @@ impl EngineWorker {
         else {
             return;
         };
-        let mut list = self.load_bookmarks();
         // 重複排除・`about:` の拒否は `shellmin`（両 shell で同じ意味論）
-        if list.add(&url, &title) {
-            self.save_bookmarks(&list);
-        }
+        shellmin::update(&mut self.storage, |b: &mut Bookmarks| b.add(&url, &title));
     }
 
     /// 成功 load のみ記録（`about:`・エラーは記録しない）。上限適用・内部ページの
     /// 除外は `shellmin::HistoryLog`＝Android shell と同じ意味論。
     fn record_history(&mut self, url: &str, title: &str) {
-        let mut log = self.load_history_log();
-        if log.record(url, title, self.clock.unix_millis()) {
-            self.save_history_log(&log);
-        }
+        let ts = self.clock.unix_millis();
+        shellmin::update(&mut self.storage, |h: &mut HistoryLog| h.record(url, title, ts));
     }
 
     fn display_doc(&self) -> Option<&engine::Document> {
@@ -342,8 +321,13 @@ impl EngineWorker {
         }
         // egress gate: この top-level URL をアンカー（engine.load へ渡すのと byte 同一・
         // roadmap/21 §5 の配線不変条件）。サブリソース（CSS/画像）は別 URL ゆえ非対話。
-        self.net.arm_egress_gate(url);
-        match self.engine.load(url, &self.net) {
+        self.net.arm_egress_gate(Some(url));
+        let loaded = self.engine.load(url, &self.net);
+        // arm の寿命は 1 ナビゲーション（Android と同じ・T-05）。残すと、後のサブリソース取得
+        // （`load_image`）の URL が偶然この top-level と一致したとき gate が立ち画像だけ黙って
+        // 落ちる。解除は pending を消さない（下の EgressBlocked で回収する——NetState の契約）。
+        self.net.arm_egress_gate(None);
+        match loaded {
             Ok(doc) => Ok(doc),
             // 検知は take_pending の Some でなく NetError variant で駆動（stale 誤起動を防ぐ
             // ＝設計 Minor-1）。gate hop の spec をここで回収して pending へ移す。
@@ -444,10 +428,7 @@ impl EngineWorker {
         match pagemin::parse_bookmark_decision(rest) {
             Some(pagemin::BookmarkAction::Add) => self.add_bookmark(),
             Some(pagemin::BookmarkAction::Remove(idx)) => {
-                let mut list = self.load_bookmarks();
-                if list.remove(idx) {
-                    self.save_bookmarks(&list);
-                }
+                shellmin::update(&mut self.storage, |b: &mut Bookmarks| b.remove(idx));
             }
             None => {}
         }
@@ -466,9 +447,10 @@ impl EngineWorker {
     ) -> Option<UserEvent> {
         match pagemin::parse_history_decision(rest) {
             Some(pagemin::HistoryAction::Clear) => {
-                let mut log = self.load_history_log();
-                log.clear();
-                self.save_history_log(&log);
+                shellmin::update(&mut self.storage, |h: &mut HistoryLog| {
+                    h.clear();
+                    true // 空でも put（キーの存在＝移行済みの証拠）
+                });
             }
             None => {}
         }
@@ -479,16 +461,11 @@ impl EngineWorker {
     /// roadmap/23 §4.4）。ログ済み spec を drop/strip 編集して `fetch_spec` で再送し、帰結を
     /// about:network の新しいログ行で見せる。不正形・範囲外・spec 無しは安全 no-op で一覧へ。
     fn handle_resend(&mut self, rest: &str, width: u32, scale: f32) -> Option<UserEvent> {
-        // 綴りの解釈（parse_resend）と編集の適用（apply_resend）は pagemin が唯一の正
-        // ——両 shell が同じ意味で再送する（範囲外 param は None＝再送しない）。
-        if let Some((idx, kind)) = pagemin::parse_resend(rest) {
-            let log = self.net.request_log();
-            if let Some(spec) = log.get(idx).and_then(|rec| rec.spec.as_ref()) {
-                if let Some(e) = pagemin::apply_resend(spec, kind) {
-                    // 帰結はログに残る（戻り値は破棄・再送結果の描画は範囲外＝implement/32 §0）。
-                    let _ = self.net.fetch_spec(&e);
-                }
-            }
+        // 解釈・ログ参照・編集は `pagemin::resend_spec` が唯一の正（両 shell 共有・T-05）。
+        // None＝再送しない（範囲外・spec 無し・不正形）。
+        if let Some(spec) = pagemin::resend_spec(rest, &self.net.request_log()) {
+            // 帰結はログに残る（戻り値は破棄・再送結果の描画は範囲外＝implement/32 §0）。
+            let _ = self.net.fetch_spec(&spec);
         }
         self.navigate(pagemin::NETWORK_PAGE_URL, width, scale)
     }
@@ -860,12 +837,7 @@ impl App {
     /// 未取得画像プレースホルダのヒットテスト → 対象ノード（roadmap/20）。
     /// リンク判定の後に呼ぶ（`<a><img></a>` は遷移が優先）。
     fn hit_image(&self, page_x: f32, page_y: f32) -> Option<usize> {
-        let frame = self.page_frame.as_ref()?;
-        frame
-            .image_areas
-            .iter()
-            .find(|a| a.rect.contains(page_x, page_y))
-            .map(|a| a.node)
+        self.page_frame.as_ref()?.image_at(page_x, page_y)
     }
 
     // --- worker への依頼 ---
@@ -1240,6 +1212,7 @@ impl ApplicationHandler<UserEvent> for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hal::Storage;
 
     /// システムフォント（無い環境ではテストを skip する）。
     fn font_bytes_for_test() -> Option<Vec<u8>> {

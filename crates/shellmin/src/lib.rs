@@ -31,10 +31,12 @@ extern crate alloc;
 
 pub mod bookmarks;
 pub mod history;
+pub mod persist;
 pub mod resource;
 
 pub use bookmarks::{Bookmark, Bookmarks};
 pub use history::{HistoryLog, HistoryRecord, HISTORY_CAP};
+pub use persist::{load, save, update, Persisted};
 pub use resource::{apply_image_policy, ImageMode, Pattern, ResourcePolicy};
 
 use alloc::string::String;

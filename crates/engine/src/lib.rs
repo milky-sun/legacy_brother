@@ -91,6 +91,18 @@ pub struct Frame {
     pub truncated: bool,
 }
 
+impl Frame {
+    /// ページ座標 `(x, y)` にある未取得画像プレースホルダの dom index（無ければ `None`）。
+    /// 両 shell のクリック／タップの当たり判定の唯一の定義（座標はスクロールを加味した
+    /// ページ座標・物理 px——T-05）。
+    pub fn image_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.image_areas
+            .iter()
+            .find(|a| a.rect.contains(x, y))
+            .map(|a| a.node)
+    }
+}
+
 /// 未取得画像プレースホルダの hit 領域（roadmap/20）。
 #[derive(Debug, Clone)]
 pub struct ImageArea {
@@ -1384,6 +1396,10 @@ mod tests {
         assert_eq!(frame.image_areas[0].node, img_idx);
         // 領域は属性寸法（40×30・CSS px=物理 px @scale1）
         assert!((frame.image_areas[0].rect.w - 40.0).abs() < 0.5);
+        // 両 shell の当たり判定の唯一の定義（T-05）: 領域の内側は node・外側は None
+        let r = &frame.image_areas[0].rect;
+        assert_eq!(frame.image_at(r.x + r.w / 2.0, r.y + r.h / 2.0), Some(img_idx));
+        assert_eq!(frame.image_at(r.x + r.w + 5.0, r.y + r.h + 5.0), None);
 
         // scale=2 で hit 領域も 2 倍
         let frame2 = e.render(&doc, 400, 2.0);

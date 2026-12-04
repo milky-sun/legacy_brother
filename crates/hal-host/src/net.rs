@@ -50,11 +50,11 @@ impl HostNet {
         self.net.set_force_revalidate(on);
     }
 
-    /// egress gate: 対話 gate 対象の top-level URL をアンカーする（roadmap/21 §5）。
-    /// shell が engine.load 直前に load へ渡すのと **byte 同一** の URL で呼ぶ（配線不変条件）。
-    /// host shell は解除しない（arm し直すまで残る）——Android は 1 ナビで解除する（T-05 で揃える）。
-    pub fn arm_egress_gate(&self, top_url: &str) {
-        self.net.arm_egress_gate(Some(top_url));
+    /// egress gate: 対話 gate 対象の top-level URL をアンカーする（roadmap/21 §5・`None` で解除）。
+    /// shell が engine.load 直前に load へ渡すのと **byte 同一** の URL で呼び、load 後に `None` で
+    /// 解除する（arm の寿命は 1 ナビゲーション＝Android と同じ・T-05）。
+    pub fn arm_egress_gate(&self, top_url: Option<&str>) {
+        self.net.arm_egress_gate(top_url);
     }
 
     /// egress gate: 停止した hop の送出記述子を回収（roadmap/23 §4.2 の契約名・1 回）。
@@ -514,7 +514,7 @@ mod tests {
         });
         let net = test_net("egress_gate");
         let url = format!("http://127.0.0.1:{port}/start");
-        net.arm_egress_gate(&url);
+        net.arm_egress_gate(Some(&url));
         let err = net.fetch(&url).unwrap_err();
         assert_eq!(err, NetError::EgressBlocked);
         let spec = net.take_pending_request().expect("gate hop の spec を回収");
@@ -540,7 +540,7 @@ mod tests {
         });
         let net = test_net("egress_same_site");
         let url = format!("http://127.0.0.1:{port}/start");
-        net.arm_egress_gate(&url);
+        net.arm_egress_gate(Some(&url));
         let res = net.fetch(&url).unwrap();
         assert_eq!(res.body, b"arrived", "same-site redirect は arm 済みでも Auto");
         assert!(net.take_pending_request().is_none());
@@ -599,7 +599,7 @@ mod tests {
         });
         let net = test_net("egress_once_allow");
         let url = format!("http://127.0.0.1:{port}/start");
-        net.arm_egress_gate(&url);
+        net.arm_egress_gate(Some(&url));
         net.set_egress_once(OnceDecision::Allow);
         let res = net.fetch(&url).unwrap();
         assert_eq!(res.body, b"arrived", "once=Allow で gate hop を通す");

@@ -196,6 +196,45 @@ mod tests {
     use super::*;
     use crate::Disposition;
 
+    #[derive(Default)]
+    struct Mem(alloc::collections::BTreeMap<String, Vec<u8>>);
+    impl StateStore for Mem {
+        fn get(&self, key: &str) -> Option<Vec<u8>> {
+            self.0.get(key).cloned()
+        }
+        fn put(&mut self, key: &str, value: &[u8]) {
+            self.0.insert(String::from(key), value.to_vec());
+        }
+        fn remove(&mut self, key: &str) {
+            self.0.remove(key);
+        }
+    }
+
+    /// arm の寿命は 1 ナビゲーション: arm した URL の fetch だけ対話 gate・解除後は同じ URL でも
+    /// 非対話（サブリソースの URL が偶然一致しても gate を立てない）。両 shell の共通の意味（T-05）。
+    #[test]
+    fn arm_makes_only_the_anchored_url_interactive_until_unarmed() {
+        let n = NetState::new(Mem::default(), 0, 8);
+        let u = "https://e.jp/";
+        n.arm_egress_gate(Some(u));
+        n.begin_fetch(u);
+        assert!(n.egress.borrow().interactive, "arm した URL は対話");
+        n.begin_fetch("https://e.jp/a.css");
+        assert!(!n.egress.borrow().interactive, "別 URL は非対話");
+        n.arm_egress_gate(None);
+        n.begin_fetch(u);
+        assert!(!n.egress.borrow().interactive, "解除後は同じ URL でも非対話");
+    }
+
+    /// once は 1-fetch 限定（消費の有無に関わらず end_fetch で消える）。
+    #[test]
+    fn end_fetch_clears_once() {
+        let n = NetState::new(Mem::default(), 0, 8);
+        n.set_egress_once(OnceDecision::Strip);
+        n.end_fetch();
+        assert!(n.egress.borrow().once.is_none());
+    }
+
     /// 上限超過は古いもの（先頭）から捨てる（hal-android から移設・T-04）。
     #[test]
     fn cap_log_drops_oldest() {

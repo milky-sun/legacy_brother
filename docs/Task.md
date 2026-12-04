@@ -64,13 +64,23 @@
 
 ### T-05 両 shell に重複した制御（決定ハンドラ・`hit_image`・ブックマーク/履歴の load/save）を寄せる
 
-- status: `open`
+- status: `done`
 - blockedBy: `—`
 - order: 4
 - 本文: （T-04 からの承継）host shell は `arm_egress_gate` を解除しない（Android は 1 ナビで解除）。両 shell の差なので揃える。
   `crates/shell-host/src/main.rs` の `EngineWorker`/`App` と `crates/hal-android/src/session.rs` の `Session` で、`hit_image`(0.979)・`load_bookmarks`(0.964)・`handle_resend`(0.952)・`save_bookmarks`(0.944)・`handle_cookie_decision`(0.933)・`record_history`(0.923)・`handle_history_decision`(0.921) が近い本体（括弧内は類似度）。綴りの解釈は既に `pagemin` にあるが、解釈結果を状態へ適用する部分が両側に残っている。適用（純ロジック部分）を `shellmin` / `pagemin` へ寄せ、shell 固有（戻り値の型・再ナビ・永続 I/O）は各 shell に残す。何を寄せないかは着手時に本文へ追記する。移設は逐語コピー＋同居 commit で挙動保存を立証する（DEVELOPMENT §5.5）。
-- 受入: ①寄せた関数ごとに本体が 1 か所 ②移設前後でテスト関数名の集合を diff し、消えたテストの移設先が全てある ③`tools/check.sh` 全通過 ④Android ビルドが通る ⑤実機で回帰なし（T-09 に含める）
-- SoT: コード・`design/roadmap/24_internal_pages.md` または implement
+- 受入: ①寄せた関数ごとに本体が 1 か所 ②移設前後でテスト関数名の集合を diff し、消えたテストの移設先が全てある ③`tools/check.sh` 全通過 ④Android ビルドが通る ⑤実機で回帰なし（**T-09 へ承継**）
+- 結果 2026-12-04: 寄せたもの（共有先 → 両 shell は 1 行の呼び出し）
+  - 永続の読み書き: `shellmin::{load, save, update}`＋trait `Persisted`（`crates/shellmin/src/persist.rs`）。キー・寛容な読み・「空でも remove せず put」・「変化が無ければ書かない」が 1 か所。ブックマークの追加/削除・履歴の記録/消去は `update` の 1 行になった。両 shell の `load_*` は型を固定する 1 行の別名として残した（呼び出し箇所とテストを書き換えないため）
+  - 画像プレースホルダの当たり判定: `engine::Frame::image_at`
+  - 再送の解釈・ログ参照・編集: `pagemin::resend_spec`（両 shell は `fetch_spec` で送るだけ）
+  - egress の arm の寿命: host shell も load 後に `arm_egress_gate(None)` で解除する（Android と同じ 1 ナビ）。`HostNet::arm_egress_gate` の引数を `Option<&str>` にした。意味は `NetState` のテスト `arm_makes_only_the_anchored_url_interactive_until_unarmed` で固定
+- 寄せなかったもの:
+  - `hit_link`: 意味が違う（Android は同一ページアンカーを返さない＝reload 化を防ぐ。host は `ClickAction::Anchor` でスクロールする）
+  - 決定ハンドラの振り分け（prefix 判定と `navigate`/`navigate_inner` への再ナビ）: 戻り値の型（`Option<UserEvent>` と JNI の `i32`）と再ナビの経路が shell 固有。中身（解釈・適用）は上で共有済みなので、残る重複は振り分けの数行だけ
+  - `handle_cookie_decision`: 既に `pagemin::parse_cookie_decision` と `set_cookie_policy` の 2 行
+- 実測 2026-12-04: テスト名の集合は追加 6・削除 0（`tools/check.sh` 全通過・579 → 585）。armv7 ビルド成功。変異: `image_at` を常に None → engine・hal-android が赤／`resend_spec` が編集を無視 → pagemin・hal-android が赤／`update` が書かない → shellmin・hal-android・shell-host が赤。**shell-host には hit_image と再送の編集を縛るテストが無い**（前の 2 つの変異で緑のまま）。共有元のテストで縛ったので shell 側の残りは 1 行の配線だけ
+- SoT: コード（各共有モジュールの doc）
 
 ### T-06 `starts_with_ignore_case` の重複（charsetmin・engine）を確認して寄せる
 

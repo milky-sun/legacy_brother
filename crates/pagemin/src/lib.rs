@@ -54,7 +54,8 @@ pub use egress::{
     egress_consent_page, EgressDecision, EGRESS_DECISIONS, EGRESS_PAGE_URL, EGRESS_PREFIX,
 };
 pub use network::{
-    apply_resend, network_page, parse_resend, ResendKind, NETWORK_PAGE_URL, REQUEST_PREFIX,
+    apply_resend, network_page, parse_resend, resend_spec, ResendKind, NETWORK_PAGE_URL,
+    REQUEST_PREFIX,
 };
 
 use alloc::format;

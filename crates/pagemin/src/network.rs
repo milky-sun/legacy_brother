@@ -75,6 +75,16 @@ pub fn apply_resend(spec: &RequestSpec, kind: ResendKind) -> Option<RequestSpec>
     }
 }
 
+/// 再送の決定リンク（`about:request/` の残り）を、ログに対して**送る spec**へ解く（T-05）。
+/// 綴りの解釈（`parse_resend`）・ログ行の参照（範囲外と spec 無し＝`file://` は None）・編集の
+/// 適用（`apply_resend`）を 1 つにした——以前は両 shell が同じ 3 段を手で繋いでいた。
+/// **`None` は「再送しない」**（呼び手は安全 no-op で一覧へ戻す）。送る（`fetch_spec`）のは呼び手。
+pub fn resend_spec(rest: &str, log: &[RequestRecord]) -> Option<RequestSpec> {
+    let (idx, kind) = parse_resend(rest)?;
+    let spec = log.get(idx)?.spec.as_ref()?;
+    apply_resend(spec, kind)
+}
+
 /// net-inspector（roadmap/22 §7.3・roadmap/23 §4.3）: fetch ログを自作エンジンで描画。
 /// 各レコードの帰結（Network/キャッシュ/再検証）・status・サイズ・URL と、送出リクエストの
 /// 「親注入の前提条件」（送った Cookie・query param）を由来タグ付きで見せる。読み取り専用
@@ -203,6 +213,32 @@ pub fn network_page(log: &[RequestRecord]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn log_row(url: &str, spec: Option<RequestSpec>) -> RequestRecord {
+        RequestRecord {
+            url: String::from(url),
+            final_url: String::from(url),
+            disposition: Disposition::Network,
+            redirected: false,
+            status: 200,
+            body_len: 0,
+            spec,
+        }
+    }
+
+    /// 解釈・ログ参照・編集の 3 段が繋がっていること（T-05）。範囲外・spec 無し・不正形は None。
+    #[test]
+    fn resend_spec_resolves_against_the_log() {
+        let u = Url::parse("https://e.jp/p?a=1&b=2").unwrap();
+        let spec = build_spec(&u, 443, 443, None, &[]);
+        let log = [log_row("file:///x.html", None), log_row("https://e.jp/p?a=1&b=2", Some(spec.clone()))];
+        assert_eq!(resend_spec("resend/1", &log), Some(spec.clone()));
+        let dropped = resend_spec("dropparam/1/0", &log).expect("param 0 を外して送る");
+        assert_eq!(dropped.query.params().len(), 1);
+        assert_eq!(resend_spec("resend/0", &log), None, "spec 無し（file://）は送らない");
+        assert_eq!(resend_spec("resend/2", &log), None, "範囲外は送らない");
+        assert_eq!(resend_spec("dropparam/1/5", &log), None, "範囲外 param は送らない");
+        assert_eq!(resend_spec("bogus/1", &log), None, "不正形は送らない");
+    }
     use alloc::vec;
     use alloc::vec::Vec;
     use httpmin::spec::build_spec;
