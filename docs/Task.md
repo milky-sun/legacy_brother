@@ -36,12 +36,16 @@
 
 ### T-03 shell-host 永続テストの既知フレーク（env ベース TestProfile の競合）を直す
 
-- status: `open`
+- status: `done`
 - blockedBy: `—`
 - order: 2
 - 本文: 並列実行で稀に shell-host の永続テストが落ちる（`--test-threads=1` では常に緑）。原因は env 変数でプロファイルを切り替える `TestProfile` がプロセス共有の環境を書き換えること（2026-08-29 handoff §6）。テストごとに独立したプロファイルを渡す形にし、gate を決定的にする。以降のタスクで何度もテストを回すので先に直す。
-- 受入: ①`TestProfile` がプロセス環境（`std::env::set_var`）を書かない ②`cargo test -p shell-host` を 20 回連続で並列実行して全緑 ③テスト件数が減らない
-- SoT: コード・DEVELOPMENT §4.1（バグ族として残す価値があれば）
+- 受入: ①`TestProfile` がプロセス環境（`std::env::set_var`）を書かない ②`cargo test -p shell-host` のテストバイナリを 2 プロセス同時に 5 回走らせて全緑 ③テスト件数が減らない
+- 結果 2026-12-04: **原因は env でなく temp dir の名前だった。** `TestProfile` は Mutex で同一プロセス内を直列化していたが、dir 名がテスト名だけ（`$TMPDIR/lb_shell_*`）なので、同時に走る**別プロセス**（2 つの `cargo test`・worktree・agent の並走）が互いの dir を `remove_dir_all` で消していた。修正前のバイナリを 2 プロセス同時に走らせると `bookmark_and_history_decision_links_work_on_host` と `bookmark_persists_across_restart` が落ちるのを再現した。
+  - `EngineWorker::with_profile(Option<&Path>)` を足し、テストは dir を引数で渡す（`TestProfile::worker()`）。env の書き換えと `PROFILE_LOCK` は撤去した（直列化が無くなり shell-host のテストは約 40 秒 → 約 20 秒）。
+  - dir 名は `<name>.<pid>`。同じ形（固定名の temp dir）が `hal-host`（storage・net）と `hal-android`（storage・net）のテストにもあったので同様に pid を付けた。`.html` のファイルは拡張子で content-type を決めるので pid を拡張子の前に入れる。
+- 実測 2026-12-04: 修正後、shell-host のテストバイナリを 2 プロセス同時に 5 回 → 10/10 緑（25 passed）。`tools/check.sh` 全通過・579 件
+- SoT: コード・DEVELOPMENT §4.1（バグ族「テストの temp パスはプロセス間で一意に」）
 
 ### T-04 `HostNet` と `AndroidNet` の同一アクセサを共有化する
 

@@ -279,14 +279,14 @@ mod tests {
 
     /// テスト用 HostNet（状態層は一時ディレクトリ＝実行間で干渉しない）
     fn test_net(tag: &str) -> HostNet {
-        let dir = std::env::temp_dir().join(format!("lb_net_state_{tag}"));
+        let dir = std::env::temp_dir().join(format!("lb_net_state_{tag}.{}", std::process::id()));
         HostNet::new(HostStorage::with_dir(dir).unwrap())
     }
 
     #[test]
     fn file_scheme_reads_local_html() {
         let dir = std::env::temp_dir();
-        let p = dir.join("lb_net_test.html");
+        let p = dir.join(format!("lb_net_test.{}.html", std::process::id()));
         std::fs::write(&p, "<p>ローカル</p>").unwrap();
         let net = test_net("file_scheme");
         let url = format!("file://{}", p.display());
@@ -485,7 +485,7 @@ mod tests {
     #[test]
     fn request_log_records_file_scheme() {
         let dir = std::env::temp_dir();
-        let p = dir.join("lb_net_log_file.html");
+        let p = dir.join(format!("lb_net_log_file.{}.html", std::process::id()));
         std::fs::write(&p, "<p>x</p>").unwrap();
         let net = test_net("log_file");
         net.fetch(&format!("file://{}", p.display())).unwrap();
@@ -502,7 +502,7 @@ mod tests {
     #[test]
     fn clear_request_log_empties() {
         let dir = std::env::temp_dir();
-        let p = dir.join("lb_net_log_clear.html");
+        let p = dir.join(format!("lb_net_log_clear.{}.html", std::process::id()));
         std::fs::write(&p, "<p>x</p>").unwrap();
         let net = test_net("log_clear");
         net.fetch(&format!("file://{}", p.display())).unwrap();
@@ -514,7 +514,7 @@ mod tests {
     #[test]
     fn request_log_capped_at_max() {
         let dir = std::env::temp_dir();
-        let p = dir.join("lb_net_log_cap.html");
+        let p = dir.join(format!("lb_net_log_cap.{}.html", std::process::id()));
         std::fs::write(&p, "<p>x</p>").unwrap();
         let net = test_net("log_cap");
         let url = format!("file://{}", p.display());
@@ -689,7 +689,7 @@ mod tests {
         ]);
         // 前回実行の永続ポリシーを消す（残っていると /set が store 段階で拒否され
         // 「送出抑止」でなく「未保存」で緑になり弁別力が落ちる＝コードレビュー Nit-1）。
-        let _ = std::fs::remove_dir_all(std::env::temp_dir().join("lb_net_state_cookie_deny"));
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("lb_net_state_cookie_deny.{}", std::process::id())));
         let net = test_net("cookie_deny");
         // 送出先 host（127.0.0.1）で Deny（spawn_server は 127.0.0.1 bind）
         net.fetch(&format!("{base}/set")).unwrap();
@@ -702,7 +702,7 @@ mod tests {
     #[test]
     fn cookie_policy_persists_across_new_net() {
         // set_cookie_policy → 同じ state dir で新 HostNet を建てても Deny が復元される。
-        let dir = std::env::temp_dir().join("lb_net_state_cookie_persist");
+        let dir = std::env::temp_dir().join(format!("lb_net_state_cookie_persist.{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); // 前回実行の残骸を消して決定的に（Nit-1 と同旨）
         {
             let net = HostNet::new(HostStorage::with_dir(dir.clone()).unwrap());
@@ -765,7 +765,7 @@ mod tests {
                 body_resp("Cache-Control: no-store\r\n", &cookie)
             }),
         ]);
-        let _ = std::fs::remove_dir_all(std::env::temp_dir().join("lb_net_state_fetch_spec_strip"));
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("lb_net_state_fetch_spec_strip.{}", std::process::id())));
         let net = test_net("fetch_spec_strip");
         net.fetch(&format!("{base}/set")).unwrap(); // cookie 保存
         let res = net.fetch(&format!("{base}/echo")).unwrap();

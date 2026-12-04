@@ -449,7 +449,7 @@ mod tests {
 
     /// ホストの一時ディレクトリに実 store を開く（libc I/O をそのまま検証）。
     fn store(tag: &str) -> AndroidStorage {
-        let dir = format!("{}/lb_android_store_{tag}", std::env::temp_dir().display());
+        let dir = format!("{}/lb_android_store_{tag}.{}", std::env::temp_dir().display(), std::process::id());
         let _ = std::fs::remove_dir_all(&dir);
         AndroidStorage::new(&dir).expect("open")
     }
@@ -515,7 +515,7 @@ mod tests {
     /// 起動時 GC: crash 残骸（temp）だけ消し、本体と `.tmp.` 無し dotfile は残す
     #[test]
     fn init_sweeps_orphan_temp() {
-        let dir = format!("{}/lb_android_store_gc", std::env::temp_dir().display());
+        let dir = format!("{}/lb_android_store_gc.{}", std::env::temp_dir().display(), std::process::id());
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(format!("{dir}/cookies"), b"[1]").unwrap();
@@ -543,10 +543,7 @@ mod tests {
         if unsafe { libc::getuid() } == 0 {
             return; // root は permission を無視するので検証にならない
         }
-        let dir = format!(
-            "{}/lb_android_store_ro",
-            std::env::temp_dir().display()
-        );
+        let dir = format!("{}/lb_android_store_ro.{}", std::env::temp_dir().display(), std::process::id());
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o500)).unwrap();
@@ -567,7 +564,7 @@ mod tests {
     /// ここは実際の外部入力面。混入してもディレクトリを飛び出さない＝コードレビュー m-7）
     #[test]
     fn rawfs_rejects_unsafe_names() {
-        let dir = format!("{}/lb_android_store_rawfs", std::env::temp_dir().display());
+        let dir = format!("{}/lb_android_store_rawfs.{}", std::env::temp_dir().display(), std::process::id());
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut fs = AndroidFs { dir: dir.clone() };

@@ -143,17 +143,27 @@ enum LoadFail {
 }
 
 impl EngineWorker {
+    /// 既定プロファイル（`$LB_PROFILE_DIR` か `~/.legacy_brother/`）で起動する。
     fn new() -> Result<Self, String> {
+        Self::with_profile(None)
+    }
+
+    /// プロファイルのディレクトリを**引数で**指定して起動する（`None`＝既定）。
+    /// テストはプロセス環境（`LB_PROFILE_DIR`）を書き換えずにここへ専用 dir を渡す
+    /// ——env はプロセス共有で、dir 名が固定だと**別プロセスのテストとも衝突する**（T-03）。
+    fn with_profile(dir: Option<&std::path::Path>) -> Result<Self, String> {
+        let open = || match dir {
+            Some(d) => hal_host::HostStorage::with_dir(d.to_path_buf()),
+            None => hal_host::HostStorage::new(),
+        };
         let mut engine = engine::Engine::new();
         let font = hal_host::HostFontProvider::new()
             .map_err(|e| format!("フォント読込失敗: {e}"))?;
         engine.ensure_font(&font).map_err(|e| e.to_string())?;
-        let storage = hal_host::HostStorage::new()
-            .map_err(|e| format!("ストレージ初期化失敗: {e}"))?;
+        let storage = open().map_err(|e| format!("ストレージ初期化失敗: {e}"))?;
         // Net の状態層（Cookie/キャッシュ）用に同じプロファイルの Storage を注入
         // （キーは分離: bookmarks/history と cookies/cache_*——roadmap/06 §8）
-        let net_state = hal_host::HostStorage::new()
-            .map_err(|e| format!("ストレージ初期化失敗: {e}"))?;
+        let net_state = open().map_err(|e| format!("ストレージ初期化失敗: {e}"))?;
         let mut w = EngineWorker {
             engine,
             net: hal_host::HostNet::new(net_state),
@@ -1231,11 +1241,6 @@ impl ApplicationHandler<UserEvent> for App {
 mod tests {
     use super::*;
 
-    /// `LB_PROFILE_DIR` はプロセス全体で共有されるため、これを設定して固有の
-    /// profile dir を使うテストは直列化する（並列だと互いの dir を踏む）。poison は
-    /// 無視（前テストの panic でロック対象データは壊れない）。
-    static PROFILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     /// システムフォント（無い環境ではテストを skip する）。
     fn font_bytes_for_test() -> Option<Vec<u8>> {
         for p in [
@@ -1249,27 +1254,27 @@ mod tests {
         None
     }
 
-    /// テスト用の隔離 profile。**`EngineWorker::new()`（= `HostStorage::new()`）を呼ぶ
-    /// テストは必ずこれを先頭で取る**——`new()` は移行で store を書き換える破壊的操作
-    /// ゆえ、env 未設定だと開発者の実プロファイル（`~/.legacy_brother`）を汚染する。
-    /// ロックを保持して直列化し、専用 temp dir を `LB_PROFILE_DIR` に向け、drop で
-    /// env と temp を掃除する（panic 時も Drop で復旧）。
+    /// テスト用の隔離 profile。**`EngineWorker` を作るテストは必ずこれを取り、
+    /// `EngineWorker::with_profile(Some(&p.dir))` で開く**——`new()` は移行で store を
+    /// 書き換える破壊的操作で、既定プロファイル（`~/.legacy_brother`）を汚染する。
+    /// dir 名は `<name>.<pid>`: テスト名だけだと、同時に走る**別プロセス**（2 つの
+    /// `cargo test`・worktree）が同じ dir を消し合う（T-03 で再現: 2 並走で 2 件落ちた）。
+    /// プロセス環境は書かない（env はプロセス共有で並列テストと競合する）。drop で dir を掃除する。
     struct TestProfile {
-        _guard: std::sync::MutexGuard<'static, ()>,
         dir: std::path::PathBuf,
     }
     impl TestProfile {
         fn new(name: &str) -> Self {
-            let guard = PROFILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let dir = std::env::temp_dir().join(name);
+            let dir = std::env::temp_dir().join(format!("{name}.{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
-            std::env::set_var("LB_PROFILE_DIR", &dir);
-            TestProfile { _guard: guard, dir }
+            TestProfile { dir }
+        }
+        fn worker(&self) -> EngineWorker {
+            EngineWorker::with_profile(Some(&self.dir)).expect("worker")
         }
     }
     impl Drop for TestProfile {
         fn drop(&mut self) {
-            std::env::remove_var("LB_PROFILE_DIR");
             let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
@@ -1394,7 +1399,7 @@ mod tests {
     fn bookmark_persists_across_restart() {
         let _p = TestProfile::new("lb_shell_bm_test");
         {
-            let mut b = EngineWorker::new().expect("worker");
+            let mut b = _p.worker();
             let doc = b
                 .engine
                 .parse_html("<title>テスト頁</title>".as_bytes(), "https://t.jp/");
@@ -1410,7 +1415,7 @@ mod tests {
             assert_eq!(b.load_bookmarks().len(), 1);
         }
         // 再起動相当
-        let b2 = EngineWorker::new().expect("worker2");
+        let b2 = _p.worker();
         assert_eq!(b2.load_bookmarks().len(), 1);
     }
 
@@ -1418,7 +1423,7 @@ mod tests {
     #[test]
     fn worker_navigate_about_pushes_history() {
         let _p = TestProfile::new("lb_shell_nav_about");
-        let mut w = EngineWorker::new().expect("worker");
+        let mut w = _p.worker();
         let ev = w.navigate("about:home", 800, 1.0).expect("rendered");
         match ev {
             UserEvent::Rendered { reset_scroll, .. } => assert!(reset_scroll),
@@ -1434,7 +1439,7 @@ mod tests {
     #[test]
     fn worker_back_forward_moves_pos() {
         let _p = TestProfile::new("lb_shell_back_fwd");
-        let mut w = EngineWorker::new().expect("worker");
+        let mut w = _p.worker();
         w.navigate("about:home", 800, 1.0);
         w.navigate("about:bookmarks", 800, 1.0);
         assert_eq!(w.pos, 1);
@@ -1450,7 +1455,7 @@ mod tests {
     #[test]
     fn worker_navigate_failure_sets_overlay_not_history() {
         let _p = TestProfile::new("lb_shell_nav_fail");
-        let mut w = EngineWorker::new().expect("worker");
+        let mut w = _p.worker();
         // 存在しない file:// はネット不要で即エラー（DNS/接続を伴わない）
         let ev = w
             .navigate("file:///lb_no_such_file_xyz.html", 800, 1.0)
@@ -1467,7 +1472,7 @@ mod tests {
     #[test]
     fn worker_reload_replaces_in_place() {
         let _p = TestProfile::new("lb_shell_reload_inplace");
-        let mut w = EngineWorker::new().expect("worker");
+        let mut w = _p.worker();
         w.navigate("about:home", 800, 1.0);
         w.navigate("about:bookmarks", 800, 1.0);
         assert_eq!(w.history.len(), 2);
@@ -1487,7 +1492,7 @@ mod tests {
     #[test]
     fn worker_error_overlay_reload_pushes_not_replaces() {
         let _p = TestProfile::new("lb_shell_overlay_reload");
-        let mut w = EngineWorker::new().expect("worker");
+        let mut w = _p.worker();
         w.navigate("about:home", 800, 1.0); // history=[home], pos=0
         assert_eq!(w.history.len(), 1);
         assert_eq!(w.pos, 0);
@@ -1520,7 +1525,7 @@ mod tests {
     #[test]
     fn worker_rerender_needs_doc() {
         let _p = TestProfile::new("lb_shell_rerender");
-        let mut w = EngineWorker::new().expect("worker");
+        let mut w = _p.worker();
         assert!(w.rerender(800, 1.0).is_none());
         w.navigate("about:home", 800, 1.0);
         match w.rerender(800, 1.0).expect("rendered") {
@@ -1537,7 +1542,7 @@ mod tests {
     #[test]
     fn toggle_autofetch_on_respects_blacklist() {
         let _p = TestProfile::new("lb_shell_toggle_bl");
-        let mut w = EngineWorker::new().expect("worker");
+        let mut w = _p.worker();
         let base = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/");
         let base_url = format!("file://{base}");
         let html =
@@ -1569,7 +1574,7 @@ mod tests {
     #[test]
     fn bookmark_and_history_decision_links_work_on_host() {
         let _p = TestProfile::new("lb_shell_decision_links");
-        let mut w = EngineWorker::new().expect("worker");
+        let mut w = _p.worker();
         let doc = w
             .engine
             .parse_html("<title>頁</title>".as_bytes(), "https://t.jp/");
@@ -1605,7 +1610,7 @@ mod tests {
     #[test]
     fn history_list_url_is_not_eaten_by_decision_prefix() {
         let _p = TestProfile::new("lb_shell_hist_list");
-        let mut w = EngineWorker::new().expect("worker");
+        let mut w = _p.worker();
         w.record_history("https://t.jp/", "頁");
         w.navigate(pagemin::HISTORY_PAGE_URL, 800, 1.0);
         let doc = w.display_doc().expect("一覧が描かれる");
@@ -1630,7 +1635,7 @@ mod tests {
     #[test]
     fn navigate_without_policy_does_not_autofetch() {
         let _p = TestProfile::new("lb_shell_noautofetch_test");
-        let mut w = EngineWorker::new().expect("worker");
+        let mut w = _p.worker();
         // 画像付き HTML を about: 経由でなく file:// で読ませるのは面倒なので、
         // parse_html で直接 doc を組み maybe_autofetch を通す（純粋な wiring 確認）
         let mut doc = w.engine.parse_html(
@@ -1646,7 +1651,7 @@ mod tests {
     #[test]
     fn always_with_blacklist_fetches_only_allowed() {
         let _p = TestProfile::new("lb_shell_bl_fetch");
-        let mut w = EngineWorker::new().expect("worker");
+        let mut w = _p.worker();
         // repo ルートの実画像 2 枚を指す最小 doc（file:// で解決）
         let base = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/");
         let base_url = format!("file://{base}");
@@ -1694,7 +1699,7 @@ mod tests {
     fn worker_egress_decision_without_pending_falls_back_home() {
         // stale リンク・二重クリック（pending 無し）は home へ安全に落とす（クラッシュしない）
         let _p = TestProfile::new("lb_shell_egress_stale");
-        let mut w = EngineWorker::new().expect("worker");
+        let mut w = _p.worker();
         let ev = w.handle_egress_decision(pagemin::EgressDecision::Allow, 800, 1.0);
         assert!(ev.is_some(), "home を描画");
         assert_eq!(w.display_doc().unwrap().final_url, "about:home");
@@ -1703,7 +1708,7 @@ mod tests {
     #[test]
     fn worker_egress_decision_cancel_returns_to_current() {
         let _p = TestProfile::new("lb_shell_egress_cancel");
-        let mut w = EngineWorker::new().expect("worker");
+        let mut w = _p.worker();
         w.navigate("about:home", 800, 1.0); // 現ページ = home
         // gate 中を模す: pending を積み overlay に consent を載せる
         let u = urlmin::Url::parse("https://b.com/x?utm_source=a").unwrap();
@@ -1728,7 +1733,7 @@ mod tests {
     #[test]
     fn worker_cookie_decision_sets_policy_and_shows_list() {
         let _p = TestProfile::new("lb_shell_cookie_decision");
-        let mut w = EngineWorker::new().expect("worker");
+        let mut w = _p.worker();
         let ev = w.handle_cookie_decision("deny/e.com", 800, 1.0).expect("rendered");
         match ev {
             UserEvent::Rendered { page_url, .. } => assert_eq!(page_url, "about:cookies"),
@@ -1744,7 +1749,7 @@ mod tests {
     #[test]
     fn worker_cookie_decision_malformed_is_noop() {
         let _p = TestProfile::new("lb_shell_cookie_malformed");
-        let mut w = EngineWorker::new().expect("worker");
+        let mut w = _p.worker();
         // host 欠落・未知トークン・空 host は設定せず一覧へ戻す（クラッシュしない）
         w.handle_cookie_decision("deny", 800, 1.0);
         w.handle_cookie_decision("bogus/e.com", 800, 1.0);

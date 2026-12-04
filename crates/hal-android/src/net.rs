@@ -1091,7 +1091,7 @@ mod tests {
 
     /// 一時ディレクトリの実 store（テストごとに一意名＝並列実行でも干渉しない）。
     fn test_store(tag: &str) -> AndroidStorage {
-        let dir = alloc::format!("{}/lb_android_net_{tag}", std::env::temp_dir().display());
+        let dir = alloc::format!("{}/lb_android_net_{tag}.{}", std::env::temp_dir().display(), std::process::id());
         let _ = std::fs::remove_dir_all(&dir);
         AndroidStorage::new(&dir).expect("state dir")
     }
@@ -1177,7 +1177,7 @@ mod tests {
             "cookies blob が state dir に書かれる"
         );
         // 別プロセス相当（同じ dir から load_jar し直す）でも cookie が復元される
-        let dir = alloc::format!("{}/lb_android_net_cookie", std::env::temp_dir().display());
+        let dir = alloc::format!("{}/lb_android_net_cookie.{}", std::env::temp_dir().display(), std::process::id());
         let reopened = AndroidStorage::new(&dir).expect("reopen");
         let jar2 = fetchmin::load_jar(&reopened, now_unix());
         let mut c2 = SeqConnector::new(&["HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok"]);
@@ -1372,7 +1372,7 @@ mod tests {
 
     /// 既存の state ディレクトリを**消さずに**開き直す（force-stop→再起動 相当）。
     fn reopen_android_net(tag: &str) -> AndroidNet {
-        let dir = alloc::format!("{}/lb_android_net_{tag}", std::env::temp_dir().display());
+        let dir = alloc::format!("{}/lb_android_net_{tag}.{}", std::env::temp_dir().display(), std::process::id());
         AndroidNet::new(AndroidStorage::new(&dir).expect("state dir"))
     }
 

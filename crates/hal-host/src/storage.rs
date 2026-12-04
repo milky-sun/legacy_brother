@@ -213,7 +213,7 @@ mod tests {
     use super::*;
 
     fn temp_storage(tag: &str) -> HostStorage {
-        let dir = std::env::temp_dir().join(format!("lb_storage_{tag}"));
+        let dir = std::env::temp_dir().join(format!("lb_storage_{tag}.{}", std::process::id()));
         HostStorage::with_dir(dir).unwrap()
     }
 
@@ -246,7 +246,7 @@ mod tests {
 
     /// クリーンな dir を用意（列挙検証用・parallel test の相互干渉を避け一意名）
     fn clean_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("lb_storage_{tag}"));
+        let dir = std::env::temp_dir().join(format!("lb_storage_{tag}.{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
