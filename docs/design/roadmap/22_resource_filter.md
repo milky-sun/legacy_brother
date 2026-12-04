@@ -1,6 +1,6 @@
 # リソース・フィルタと Android ポリシー/診断 UI — per-site の種別ごと取得ゲート [2026-7-22-resource-filter]
 
-> 状態: 設2（**残りの設計**。実装済みの部分＝P1 `resource-policy`〔データモデル・画像候補の列挙〕と P2 のパネル・「常に画像取得」は 2026-12-05 に [`architecture/02 §6.5`](../architecture/02_hal_contract.md)・[`architecture/01 §8`](../architecture/01_engine_pipeline.md) へ昇格した〔T-14〕。ここに残るのは blacklist の作成 UI と全取得の非対称の再判断〔T-11〕、iframe・CSS・JS への拡張と inspect element〔§7 forward〕） · 最終更新: 2026-12-05 · SoT: このdoc（残りの設計）
+> 状態: 設2（**残りの設計**。実装済みの部分＝P1 `resource-policy`〔データモデル・画像候補の列挙〕と P2 のパネル・「常に画像取得」は 2026-12-05 に [`architecture/02 §6.5`](../architecture/02_hal_contract.md)・[`architecture/01 §8`](../architecture/01_engine_pipeline.md) へ昇格した〔T-14〕。blacklist の作成 UI も 2026-12-05 に実装して §6.5 へ書いた〔T-11〕。ここに残るのは全取得の非対称の再判断〔T-11 の裁定待ち〕、iframe・CSS・JS への拡張と inspect element〔§7 forward〕） · 最終更新: 2026-12-05 · SoT: このdoc（残りの設計）
 > **核心**: [`architecture/02 §6.1`](../architecture/02_hal_contract.md) の「auto-fetch 軸（リソース種別単位）」を **Placeholder/All の二値から per-site リソース・フィルタへ拡張**する。ページの各サブリソース（画像・CSS・JS・iframe）を **engine が fetch せず manifest として列挙**し、**per-site ポリシー（種別ごと既定＋URL blacklist）と、開いた時にユーザーが候補から選ぶ opt-in ローダー**で取得を制御する。UI は Android の **app_icon → overlay パネル（背後のページは生きたまま）**。ポリシー**評価**は no_std 純ロジック・**状態/UI/blacklist は shell**・**crates/engine は原則無改変**（画像は既に遅延・shell 駆動＝[`architecture/01 §9`](../architecture/01_engine_pipeline.md)）。
 > **便益**: (1) fetch-minimal（[`DEVELOPMENT §1.2①②`](../DEVELOPMENT.md)）の実用形＝text 先行、重リソースはユーザー/ポリシー主導で取得。(2) 広告・トラッカー・不都合 iframe を **per-site 恒久ブロック**（blacklist）＝コンテンツブロッカー相当を no-JS 軽量ブラウザに内蔵（[`roadmap/19 §3`](19_threat_hardening.md) の制御＋透明性）。(3) JS 導入時（[`roadmap/19 §7`](19_threat_hardening.md)）の「読み込みを止めて選ぶ」ステッパーの器を先に確立。
 > **昇格先予約**: 設計確定・実装・検証後に [`architecture/00 §shell 層`](../architecture/00_overview.md)（Android UI・ポリシー plane）＋[`architecture/01 §engine API`](../architecture/01_engine_pipeline.md)（リソース manifest の列挙 API）へ吸収。closure（§7 の粒度で）を [`GLOSSARY`](../GLOSSARY.md) へ。
@@ -80,7 +80,7 @@ per-site ポリシー ＝ **`{ 種別ごと既定 } + { blacklist: Vec<Pattern> 
 本 closure は**設計＋独立設計レビュー APPROVE まで**。実装は独立性/リスク順に分割（各フルサイクル）:
 
 1. ~~`resource-policy`~~ **実装済**（host・Android・2026-07〜08）→ [`architecture/02 §6.5`](../architecture/02_hal_contract.md)・[`architecture/01 §8`](../architecture/01_engine_pipeline.md)（`image_manifest`）。
-2. `policy-panel`（Android）: パネルと画像候補一覧・「常に画像取得」は**実装済**（closure `loading-panel`／`android-shell-state`→[`architecture/02 §6.5`](../architecture/02_hal_contract.md)）。**残＝blacklist の作成 UI**（`add_blacklist_url`/`promotion_suggestions` の production 呼び手はまだ無い）と、「ユーザー明示の全取得が blacklist を上書きする」非対称の再判断（両 shell 対称・implement/37 §3）＝[`Task.md` T-11](../../Task.md)。
+2. `policy-panel`（Android）: パネルと画像候補一覧・「常に画像取得」は**実装済**（closure `loading-panel`／`android-shell-state`→[`architecture/02 §6.5`](../architecture/02_hal_contract.md)）。blacklist の作成 UI も**実装済**（2026-12-05・内部ページ `about:blocklist`→[`architecture/02 §6.5`](../architecture/02_hal_contract.md)）。**残＝**「ユーザー明示の全取得が blacklist を上書きする」非対称の再判断（両 shell 対称・implement/37 §3）＝[`Task.md` T-11](../../Task.md) の裁定待ち。
 3. **forward（各々別 closure・依存明記）**:
    - **iframe placeholder+navigate**（`IframeArea`・engine に iframe 列挙/placeholder 追加＝engine 改変小・新タブは tabs 依存）。
    - **CSS 遅延ゲート**（`collect_sheets` の遅延化・engine 改変中）。
