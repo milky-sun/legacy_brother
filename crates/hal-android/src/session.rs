@@ -88,6 +88,9 @@ pub struct Session {
     store: Box<dyn Storage>,
     /// 履歴のタイムスタンプ源（UNIX ms）。テストは fake を注入して決定的にする。
     clock: Box<dyn Clock>,
+    /// `about:blocklist` の対象（開いた時点のページの host と画像候補・T-11）。一覧へ遷移すると
+    /// `doc` は一覧に替わるので、開く瞬間に控えて決定後も使い回す（host shell と同じ）。
+    block_subject: Option<pagemin::BlockSubject>,
 }
 
 impl Session {
@@ -113,6 +116,7 @@ impl Session {
             pending_host: None,
             store,
             clock,
+            block_subject: None,
         })
     }
 
@@ -200,6 +204,16 @@ impl Session {
         if let Some(rest) = url.strip_prefix(pagemin::HISTORY_PREFIX) {
             return self.handle_history_decision(rest, css_width, scale);
         }
+        // 画像のブロック（T-11）。一覧 `about:blocklist` は prefix `about:block/` の下に無い。
+        if let Some(rest) = url.strip_prefix(pagemin::BLOCK_PREFIX) {
+            return self.handle_block_decision(rest, css_width, scale);
+        }
+        if url == pagemin::BLOCKLIST_PAGE_URL {
+            // 遷移で `doc` が一覧に替わる前に対象を控える
+            let prev = self.block_subject.take();
+            self.block_subject =
+                pagemin::capture_block_subject(&self.engine, self.doc.as_ref(), prev);
+        }
         // **新しい訪問だけ履歴に記録する**（reload・決定後の内部再ナビ・BACK 復帰は記録しない
         // ＝implement/37 §2.2。host shell の記録条件と揃える）。
         self.navigate_inner(url, css_width, scale, record)
@@ -244,6 +258,20 @@ impl Session {
         self.navigate_inner(pagemin::HISTORY_PAGE_URL, css_width, scale, false)
     }
 
+    /// 画像のブロックの決定（`about:block/<add|remove|promote>/<idx>`・T-11）。解釈と適用は
+    /// pagemin（host shell と同じコード）。変えたときだけ保存し、一覧へ内部再ナビで戻る。
+    fn handle_block_decision(&mut self, rest: &str, css_width: u32, scale: f32) -> i32 {
+        if let (Some(action), Some(subject)) =
+            (pagemin::parse_block_decision(rest), self.block_subject.clone())
+        {
+            let mut policy = self.load_policy();
+            if pagemin::apply_block_action(&mut policy, &subject, action) {
+                self.save_policy(&policy);
+            }
+        }
+        self.navigate_inner(pagemin::BLOCKLIST_PAGE_URL, css_width, scale, false)
+    }
+
     /// cookie ポリシー決定（`about:cookie/<policy>/<host>` リンク由来・architecture/02 §6.2）。
     /// 綴りの解釈は `pagemin` が唯一の正。不正形は設定せず一覧へ戻す（安全側）。
     fn handle_cookie_decision(&mut self, rest: &str, css_width: u32, scale: f32) -> i32 {
@@ -281,6 +309,10 @@ impl Session {
                 pagemin::HINT_ADD_TOUCH,
             )),
             pagemin::HISTORY_PAGE_URL => Some(pagemin::history_page(self.load_history().list())),
+            pagemin::BLOCKLIST_PAGE_URL => Some(pagemin::blocklist_page(
+                self.block_subject.as_ref(),
+                &self.load_policy(),
+            )),
             pagemin::HISTORY_CLEAR_PAGE_URL => {
                 Some(pagemin::history_clear_confirm_page(self.load_history().len()))
             }
@@ -1742,6 +1774,7 @@ mod tests {
             pagemin::BOOKMARK_ADD_URL,
             pagemin::NETWORK_PAGE_URL,
             pagemin::COOKIES_PAGE_URL,
+            pagemin::BLOCKLIST_PAGE_URL,
         ] {
             assert!(
                 panel.contains(&alloc::format!("\"{url}\"")),
@@ -2016,6 +2049,40 @@ mod tests {
         assert!(s2.frame().unwrap().image_areas.is_empty(), "再起動後も自動取得");
         assert_eq!(fetched2.borrow().len(), 3, "ページ＋画像 2 枚");
         drop(fetched);
+    }
+
+    /// `about:blocklist` で入れたブロックが、次の自動取得で wire から消える（T-11 の配線の両端）。
+    /// 一覧から 2 度目の決定でも対象（開いた時点のページ）が保たれることも見る。
+    #[test]
+    fn blocklist_add_is_respected_by_autofetch_on_the_wire() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let store = MemStore::default();
+        let (net, _fetched) = image_page_net();
+        let mut s = session_with_store(&font, net, store.clone());
+        assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
+        assert_eq!(s.navigate(pagemin::BLOCKLIST_PAGE_URL, 320, 1.0), CODE_OK);
+        assert!(hrefs(&s).iter().any(|h| h == "about:block/add/1"), "{:?}", hrefs(&s));
+        assert_eq!(s.navigate("about:block/add/1", 320, 1.0), CODE_OK);
+        // 一覧へ戻った後も対象は http://e/（ads.png はブロック中・a.png はまだリンク）
+        assert!(!hrefs(&s).iter().any(|h| h == "about:block/add/1"));
+        assert!(hrefs(&s).iter().any(|h| h == "about:block/add/0"));
+        assert!(hrefs(&s).iter().any(|h| h == "about:block/remove/0"));
+        let mut policy = ResourcePolicy::deserialize(&store.get(RESOURCE_POLICY_KEY).unwrap());
+        assert!(policy.is_blacklisted("e", "http://e/ads.png"));
+        policy.toggle_image_always("e");
+        store
+            .map
+            .borrow_mut()
+            .insert(String::from(RESOURCE_POLICY_KEY), policy.serialize());
+        // 再起動相当: 自動取得はブロックした 1 枚を取らない
+        let (net2, fetched2) = image_page_net();
+        let mut s2 = session_with_store(&font, net2, store.clone());
+        assert_eq!(s2.navigate("http://e/", 320, 1.0), CODE_OK);
+        let got = fetched2.borrow().clone();
+        assert!(got.iter().any(|u| u == "http://e/a.png"), "{got:?}");
+        assert!(!got.iter().any(|u| u == "http://e/ads.png"), "ブロックした画像は取らない: {got:?}");
     }
 
     /// **ポリシーの適用が blacklist を尊重している**ことを wire（fetch した URL）で見る。

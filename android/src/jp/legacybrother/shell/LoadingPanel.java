@@ -55,6 +55,12 @@ final class LoadingPanel {
     /** Cookie 設定ページの URL。native の {@code pagemin::COOKIES_PAGE_URL} と対の綴り。 */
     private static final String URL_COOKIES = "about:cookies";
 
+    /**
+     * 画像のブロック（T-11）。native の {@code pagemin::BLOCKLIST_PAGE_URL} と対の綴り。
+     * 対象は「今表示しているページ」で、開く瞬間に native が控える。
+     */
+    private static final String URL_BLOCKLIST = "about:blocklist";
+
     /** ブックマーク一覧（ページ本体は native が pagemin で組む）。 */
     private static final String URL_BOOKMARKS = "about:bookmarks";
 
@@ -158,8 +164,15 @@ final class LoadingPanel {
         cookiesButton.setText("Cookie 設定");
         cookiesButton.setOnClickListener(v -> host.onOpenPage(URL_COOKIES));
 
+        // 画像のブロック（T-11）。一覧・追加・外す・まとめるは内部ページ（pagemin）が持つ。
+        // 3 つ目のボタンは短い文言にする（360dp 幅で横 1 行に収める・policyRow の注記と同じ理由）。
+        Button blocklistButton = new Button(container.getContext());
+        blocklistButton.setText("ブロック");
+        blocklistButton.setOnClickListener(v -> host.onOpenPage(URL_BLOCKLIST));
+
         tools.addView(networkButton);
         tools.addView(cookiesButton);
+        tools.addView(blocklistButton);
 
         // shell 永続状態への入口（closure `android-shell-state`）。ここも**表は Java に書かない**
         // ——一覧は内部ページ（pagemin）で、Java は遷移させるだけ。
