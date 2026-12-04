@@ -142,4 +142,4 @@ tools/        補助スクリプト
 
 ## ライセンス
 
-MIT
+[MIT](LICENSE)。ただし `docs/reference/uBlock-master/` は第三者（uBlock Origin）の素材の写しで、MIT の対象外（GPL-3.0・同梱の `LICENSE.txt` に従う）。設計の参考に置いているだけで、crate にも APK にも取り込まない（[`docs/reference/README.md`](docs/reference/README.md)）。

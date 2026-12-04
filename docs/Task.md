@@ -102,7 +102,7 @@
 - 結果 2026-12-04: host の `cargo clippy --workspace --all-targets` 19 件と armv7 の `cargo clippy -p hal-android --target armv7-linux-androideabi` 1 件を 0 にした。挙動を変えない直し（`sort_by_key`・範囲 for を slice の反復へ・`is_some_and`・`repeat_n`・冗長な closure・`assert!`・`to_vec`・型の別名 `CascadeKey`/`Handler`・match guard）。
   - **理由つきで allow にしたもの**: ① `clippy::chunks_exact_to_as_chunks`（imagedec・paint・engine の crate 属性）——勧めの `as_chunks` は Rust 1.88 の API。言語機能・新しい std API への依存を増やさない方針（hal-android が trait upcasting を避けたのと同じ判断）② `hal-android/src/storage.rs` の `unnecessary_cast`——`c_char` は armv7 で u8・host で i8 なので target によって不要に見えるだけ ③ `video_rect_px` の dead_code（host のみ）——呼び手の `jni` は android target でだけ build される
   - MSRV は宣言が無い。宣言するなら `clippy.toml` の `msrv` で①の allow を外せる（判断は user）
-  - clippy を `tools/check.sh` に入れて 0 を保つかは未決（gate の所要時間と方針の判断。提案として残す）
+  - clippy を `tools/check.sh` に入れて 0 を保つ（user 裁定 2026-12-04）→ 段 4/4 に `cargo clippy --workspace --all-targets -- -D warnings` を足した。違反を 1 件入れると gate が exit 101 で止まるのを確認。android target は NDK が要るので gate に入れず、APK ビルド時に手で回す
 - 実測 2026-12-04: clippy の警告 host 0・armv7 0、`tools/check.sh` 全通過（585 件・ビルド警告 0）
 - SoT: コード
 
@@ -167,9 +167,12 @@
 
 ### T-13 ライセンスの扱いを決める
 
-- status: `open`
-- blockedBy: `user`
+- status: `done`
+- blockedBy: `—`
 - order: 12
 - 本文: README は「MIT」だが LICENSE ファイルが無い。`docs/reference/uBlock-master`（1049 ファイル・GPLv3）が commit されている。公開・配布するなら LICENSE を置き、uBlock の扱い（取り除いて参照リンクにする／残して扱いを明記する）を決める。DEVELOPMENT §2.1 では `design/reference/` が外部素材の置き場で、`docs/reference/` は routing に無い。
 - 受入: user の裁定が本文にあり、それに沿って LICENSE と配置が直っている
 - SoT: README・DEVELOPMENT §2.1
+- 裁定 2026-12-04 user: 「作って」（LICENSE を置く）
+- 結果 2026-12-04: `LICENSE`（MIT・Copyright (c) 2026 milky-sun。著作権者は commit の作者・年は初 commit の 2026-07-16）を置いた。uBlock の写しは**残し**、MIT の対象外（GPL-3.0・同梱の `LICENSE.txt`）であることを `LICENSE` 末尾・README・`docs/reference/README.md`（新設の目録）に明記した。crate と APK には取り込まれていない（`crates`・`android`・`tools` に uBlock への参照 0 件・設計の参照は roadmap/23 の 1 か所だけ）。DEVELOPMENT §2.1 の routing に `docs/reference/` の行を足した
+- 残る判断: uBlock の写し（1049 ファイル・15MB）を repo から外してリンクだけにするか。公開時に GPL の素材を同居させたくなければ外す（今は外していない）
