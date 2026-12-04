@@ -126,8 +126,7 @@
 
 ### T-09 実機で回収分と T-04/T-05 の回帰を確認する
 
-- status: `open`
-- blockedBy: `device`
+- status: `done`（2026-12-05・手順 3 は T-11 へ承継）
 - order: 8
 - 本文: 2026-08-29 handoff §5-1 の未実施分 ①A→B→BACK→⟳ で履歴が 2 行のまま ②BACK 由来のナビが gate されて「今回だけ許可」を押しても履歴が増えない ③「常に画像取得」トグル ON で blacklist 済み URL がサーバに来ない。加えて T-04/T-05 で触った経路（cookie/履歴/ブックマークの決定・再送・画像タップ）の回帰。再現手順と検証サーバは `implement/37 §8.3`。端末は KYV43、ネットワーク ADB で `10.88.115.107` に接続する（2026-12-04 user）。判別力は「修正だけ revert した APK で落ちる」まで確認する（DEVELOPMENT §4.1 系の教訓）。
 - 準備 2026-12-04: `android/build_apk.sh` は SDK から `platforms/android-34` が消えていて javac が 288 エラーで落ちた（API 面が引けない）。既定を `android-35` に直してビルド成功（`android/legacy_brother.apk`・1.5MB・commit `1f21e20` の時点のコード）。adb は `~/Library/Android/sdk/platform-tools/adb`（PATH に無い）。
@@ -139,6 +138,14 @@
   4. 回帰（T-04/T-05 で触った経路）: `/set` → `about:cookies` で 127.0.0.1 を Deny → 再訪で受信ログの cookie が `-`／`about:network` の再送（nocookie）で受信ログに cookie 無しの再送が 1 行／`/two` で画像タップ → その 1 枚だけ受信／ブックマーク追加・削除・履歴全消去（2 段）が一覧に反映し、force-stop 後も残る
   5. 判別力: 1. を `navigate_reload` の record=false だけ戻した APK で踏み、履歴が 3 行になることを確認
 - 受入: ①手順 1・2・4 の各項目の合否が受信ログか画面で取れている ②手順 5 で revert APK が落ちる ③手順 3 は T-11 へ承継したことが本文にある
+- 実測 2026-12-05（KYV43・Android 7.1.2・USB 接続。ネットワーク ADB の `10.88.115.107:5555` は時間切れで繋がらず。APK は commit `22dd85a` のコード）:
+  - 接続: 端末は機内モードで Wi-Fi も無いので、ネットは gnirehtet（`brew install gnirehtet`・ADB 経由の逆テザリング・初回だけ端末で VPN 許可を**指で**押す＝adb の tap は効かない）で Mac から共有。T-09 自体は `adb reverse tcp:8099` だけで足りる
+  - 署名: 端末に入っていた APK と `android/debug.keystore` の署名が違い上書きできなかった（`INSTALL_FAILED_UPDATE_INCOMPATIBLE`）。user 了承の上で uninstall → install（端末内の state は消えた）
+  - 手順 1 ✅: 受信ログ `GET /second` → BACK で `GET /` → ⟳ で `GET /`。`about:history` は 2 行（Page One・Second Page）のまま
+  - 手順 2 ✅: `/redir` の並びでは BACK 先が着地先 `/landing`（同一 site＝gate が立たない）になり作れなかった。検証サーバに `/flip`（`/arm` の後だけ cross-site 302）を足し、`/flip` → second → `/arm` → BACK で同意ページ → 「今回だけ」。受信ログ `GET /flip`（BACK）→ `GET /flip`・`GET /landing?utm_source=verify&keep=1`（決定後の再ナビ）。履歴は前後とも 3 行（Second Page・Flip・Page One）で Landing が増えない
+  - 手順 4 ✅: cookie は Deny 前 `cookie=sid=1` → Deny 後 `cookie=-`／`about:network` の「cookie 無しで再送」で受信は 1 行・`cookie=-`／`/two` で画像 1 枚タップ → `GET /img/a.png` の 1 行だけ／ブックマーク追加・削除（1 タップ＝implement/37 の仕様どおり）・履歴全消去（確認ページ「9 件…元に戻せません」→ 消す）が force-stop 後も保たれた
+  - 判別力 ✅: `navigate_reload` の record を true に戻した APK で手順 1 → 履歴 3 行（Page One が 1 行増える）。`handle_egress_decision` の record を true に戻した APK で手順 2 → Landing が 1 行増える（3 → 4 行）。どちらも修正入りの APK を入れ直して終えた
+  - 気づき（不具合ではない）: 履歴の時刻は UTC 表示（implement/37 §8.3 の仕様どおり）。画面が 15 秒で消灯し、消灯中の tap は黙って落ちる（検証中は `screen_off_timeout` を延ばした）。アドレスバーへの `adb shell input text` は日本語 IME（iWnn）が変換してしまうので、about: ページは ≡ パネルから開く
 - SoT: implement/37 §8・handoff
 
 ## 機能（handoff 2026-08-29 §5 の残）
