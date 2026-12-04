@@ -180,12 +180,20 @@
 
 ### T-14 検証済みの roadmap（06・20・21・22・23）を Repo 接地で状態更新し architecture へ昇格する
 
-- status: `open`
+- status: `done`（2026-12-05）
 - blockedBy: `—`
 - order: 9
 - 本文: roadmap/21・22・23 の状態行は「設2（設計＋設計レビューまで）」のままだが、§7 の phasing は大半が実装・検証済（GLOSSARY の closure 台帳と実コード）。06 は実3・20 は設3=実3 で昇格待ち。DEVELOPMENT §2.5 の「状態は Repo で判定」に沿って状態行を更新し、検証済み部分は §2.5.1 の昇格チェックリストで architecture/00・01・02 へ吸収する（handoff 2026-08-29「site-policy 系（21/22/23）は検証後に architecture/00・02 へ吸収予定」）。未実装の残（22 の blacklist 作成 UI＝T-11 など）は roadmap に残す。architecture は人間監修の層なので、変更点は完了報告で列挙する。
 - 受入: ①各 doc の状態行が Repo の実装と一致 ②昇格した節が architecture にあり roadmap 側の節は撤去 ③GLOSSARY の在処が更新 ④相対リンク切れ 0
 - SoT: architecture/00〜02・roadmap/README・GLOSSARY
+- 結果 2026-12-05（デモ段階の特例 DEVELOPMENT §5.1 で進めた＝人間の事後承認待ち。architecture で変えた所は下の一覧）:
+  - 段 1 状態行: 21・22・23 の §7 phasing を実コードとテストで裏取り（Sonnet の read-only 調査・file:line 付き）。21 は全 phasing 実装済、22・23 は実装済＋未実装の残り。GLOSSARY `autofetch-policy` の「Android UI は follow-up」を実態に直した（`c099bdd`）
+  - 段 2 roadmap/06 → **architecture/02 §5「HTTP 状態層」**（旧 §k→§5.(k−1)・Android as-built は §5.7.1）。§1 の Storage・Clock の呼び手に Net 実装、§2 の trait 表に `Storage::remove`、§3 の Storage に storemin、§4 に Android 配線済みの旨。検証計画と backlog の差分は implement/14 付録 A（`ebfa323`・参照の張り替え `5e9c6dd`）
+  - 段 3 roadmap/20 → **architecture/01 §9「遅延リソース」**。あわせて §4（img の 3 状態と placeholder の寸法）・§6（placeholder の描画）・§8（load は画像を取得しない・`load_image`/`load_all_images`・取得の会計・`image_areas`）が**2026-07-22 からの遅延契約に追いついていなかった**のを直した。検証方針と as-built は implement/23 付録 B（`e9cabf3`・`64ef39c`）
+  - 段 4 roadmap/21・23 → **architecture/02 §6「サイトごとのポリシーと送出リクエストの制御」**（§6.1 置き場所・§6.2 cookie・§6.3 egress 同意・§6.4 RequestSpec と通信ログ・§6.5 画像のポリシー）。§2 の trait 表に `NetError::EgressBlocked`、architecture/00 の shell 層にポリシーの状態と UI。未実装の残り 6 件は 04_backlog「サイトごとの制御の残り」行。設計時の議論の全文は撤去前の commit `64ef39c` の版を §6 冒頭で指した（`25f0e78`・`ac81f38`）
+  - 段 5 roadmap/22: 実装済みの部分を architecture/02 §6.5・01 §8（`image_manifest`）・00 へ移し、22 は残りの設計（blacklist の作成 UI＝T-11・iframe/CSS/JS への拡張・inspect element）に絞った。状態は「設2（残り）」（`b641e9b`）
+  - 参照の張り替え: コードのコメントと implement の文書で約 80 ファイル。日付つきの handoff（sessions/）・notes・memory は当時の記録として残した
+- 実測 2026-12-05: 変更した文書の相対リンク切れ 0（repo の外を指す roadmap/19 の fuchrome への既存 3 件を除く）。`tools/check.sh` 全通過（段ごと）。roadmap/ の実ファイルと README の表の差 0
 
 ## 標準適合（2026-12-04 起票）
 
