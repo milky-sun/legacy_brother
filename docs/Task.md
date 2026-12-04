@@ -153,12 +153,53 @@
 
 ### T-10 host follow-up
 
-- status: `open`
+- status: `done`（2026-12-05・T-24〜T-27 に分けた）
 - blockedBy: `—`
 - order: 10
 - 本文: 後続 hop の spec のログ化／same-site 再付与の enforce／内部ページの `#` アンカー／内部ページを履歴（戻るスタック）に積まないかの検討。着手時に個別タスクへ分ける。
 - 受入: 着手時に分けたタスクごとに書く
-- SoT: roadmap/23・roadmap/24
+- SoT: architecture/02 §6.4・04_backlog（roadmap/23・24 は撤去済み）
+- 結果 2026-12-05: T-24（後続 hop のログ）・T-25（内部ページの `#` アンカー）・T-26（内部ページと戻るスタック）・T-27（same-site の redirect で外した cookie が付け直る件）に分けた
+
+### T-24 redirect の後続 hop で送ったものを通信ログに残す
+
+- status: `done`（2026-12-05）
+- blockedBy: `—`
+- order: 10
+- 本文: `RequestRecord` は最初の hop の spec しか持たず、redirect の 2 hop 目以降に何を送ったか（same-site で jar から付け直った cookie・egress が剥がした後の query）が `about:network` で見えなかった。代わりに「原則 egress guard が抑止」という推測の文言で開示していた。
+- 受入: ①後続 hop の記録が wire に出したバイト列と一致（fetchmin のテスト）②`about:network` が hop 順に URL・cookie・param を出し、推測の文言を出さない（pagemin のテスト）③再送リンクは最初の hop だけ ④`tools/check.sh` 通過
+- SoT: architecture/02 §6.4
+- 結果 2026-12-05: `RequestRecord.later_hops`（hop 順・最大 `MAX_REDIRECTS` 件）を足し、fetchmin の観測者を全 hop を控える `SpecCapture` に替えた。httpmin は wire へ書く直前の spec を観測者に渡すので、strip 後・再付与込みの実送出が残る。`about:network` は「hop N: URL」と、その hop の cookie・param を並べる
+- 実測 2026-12-05: fetchmin `log_later_hops_match_wire`（3 hop・hop 2 は same-site で `sid=1` が付け直り・hop 3 は cross-site で `utm_source` を strip）で記録と wire が byte 一致。pagemin `network_page_lists_later_hop_sends` 通過
+
+### T-25 内部ページの `#` アンカー
+
+- status: `open`
+- blockedBy: `—`
+- order: 22
+- 本文: `about:` の内部ページは基底 URL として parse できないので、同一ページ内のアンカー（`#foo`）が効かない。`make_link` が生の `final_url` を持たないので、署名の変更が要る（04_backlog「内部ページの拡張」①）。内部ページは今のところ短く、困っている画面は無い。長い内部ページ（通信ログなど）に目次を付けるときに一緒にやる。
+- 受入: 着手時に書く
+- SoT: architecture/01 §URL 解決・04_backlog
+
+### T-26 内部ページを戻るスタックに積むか
+
+- status: `done`（2026-12-05・今のまま積む）
+- blockedBy: `—`
+- order: 10
+- 本文: `about:network`・`about:history` などの内部ページを開くと、host・Android とも通常のページと同じく戻るスタックに積む。積まないようにするか検討した。
+- 受入: 判断と理由が本文にある
+- SoT: 本台帳
+- 結果 2026-12-05: **今のまま積む**（判断は自分でした。挙動を変えないので裁定を待たない）。理由: ①Firefox・Chrome も `about:` ページを履歴に積み、戻るで元のページへ帰れるのが利用者の期待どおり ②積まないと「通信ログ → 再送 → 戻る」で一覧へ帰れない ③egress の同意画面はすでに積んでいない（host は `show_egress_consent` が overlay に置くだけ）。履歴の消去の確認ページ `about:history-clear` は通常の遷移として積まれるが、戻ると履歴一覧へ帰れるのでこれも今のままでよい。閲覧履歴（`about:history`）に内部ページを残さないのは既存どおり（`navigate_records_history_but_not_internal_pages`）
+
+### T-27 same-site の redirect で、外した cookie が jar から付け直る件
+
+- status: `open`
+- blockedBy: `user`
+- order: 11
+- pending: [`pending-decision/T-27-1.md`](../pending-decision/T-27-1.md)（「cookie 無しで再送」の後、同じサイト内の redirect でも cookie を付けないようにするか）
+- 本文: 04_backlog「サイトごとの制御の残り」⑤。T-24 で、付け直った cookie は `about:network` の hop ごとの表示で見えるようになった。
+- 受入: 裁定に沿って書く
+- SoT: architecture/02 §6.4
 
 ### T-11 blacklist の作成 UI（P2 policy-panel の残）
 
