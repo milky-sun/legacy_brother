@@ -212,6 +212,9 @@ pub fn to_wire(spec: &RequestSpec) -> Result<Vec<u8>, FetchError> {
         target.push('?');
         target.push_str(&q);
     }
+    // request-target は ASCII のみ（RFC 9112 §3.2）。`Url` は表示のため非 ASCII（日本語の path/query）を
+    // UTF-8 のまま持つので、wire に出す直前でだけ percent-encode する（T-22）。バイト列は同じ UTF-8。
+    let target = percent_encode_non_ascii(&target);
     let mut req = format!("{} {target} HTTP/1.1\r\n", spec.method.as_str());
     for h in &spec.headers {
         // ヘッダ行を壊す CR/LF・制御文字は機械的に拒否（wire_safe と同じ流儀）。
@@ -226,6 +229,25 @@ pub fn to_wire(spec: &RequestSpec) -> Result<Vec<u8>, FetchError> {
     }
     req.push_str("\r\n");
     Ok(req.into_bytes())
+}
+
+/// 0x80 以上のバイトを `%XX`（大文字 hex）にする。ASCII と既存の `%XX` は触らない（冪等）。
+fn percent_encode_non_ascii(s: &str) -> String {
+    if s.is_ascii() {
+        return String::from(s);
+    }
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(s.len() * 3);
+    for &b in s.as_bytes() {
+        if b < 0x80 {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
 }
 
 /// エクスポート＝curl コマンド文字列（`curl -H '…' '<url>'`）。

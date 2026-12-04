@@ -338,3 +338,15 @@ fn to_curl_reflects_edited_query() {
     let spec = apply_edit(spec, &Edit::DropParam("a".to_string()));
     assert!(to_curl(&spec).ends_with("'http://h/p'"));
 }
+
+/// 非 ASCII の path/query は wire に出す直前でだけ percent-encode（`Url` は日本語のまま・T-22）。
+#[test]
+fn non_ascii_target_is_percent_encoded_on_wire_only() {
+    let spec = spec_for("http://example.com/日本?q=語&x=%41", None, &[]);
+    assert!(
+        wire_str(&spec).starts_with("GET /%E6%97%A5%E6%9C%AC?q=%E8%AA%9E&x=%41 HTTP/1.1\r\n"),
+        "{}",
+        wire_str(&spec)
+    );
+    assert_eq!(spec.url.path, "/日本", "表示用の Url は変えない");
+}

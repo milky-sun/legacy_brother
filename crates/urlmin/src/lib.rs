@@ -27,7 +27,7 @@ pub struct Url {
 impl Url {
     /// 絶対 URL のパース。fragment は捨てる。
     pub fn parse(s: &str) -> Option<Url> {
-        let cleaned = sanitize_input(s.trim()); // タブ/改行除去（architecture/01 §2）
+        let cleaned = backslash_to_slash(&sanitize_input(s.trim())); // タブ/改行除去（architecture/01 §2）
         let s = strip_fragment(&cleaned);
         let scheme_end = s.find("://")?;
         let scheme = s[..scheme_end].to_ascii_lowercase();
@@ -108,7 +108,7 @@ impl Url {
 
     /// 相対参照の解決。fragment のみの参照は None（クリック無視の契約）。
     pub fn resolve(&self, reference: &str) -> Option<Url> {
-        let r0 = sanitize_input(reference.trim()); // タブ/改行除去（architecture/01 §2）
+        let r0 = backslash_to_slash(&sanitize_input(reference.trim())); // タブ/改行除去（architecture/01 §2）
         let r = strip_fragment(&r0);
         if r.is_empty() {
             return None; // fragment のみ・空
@@ -197,11 +197,41 @@ fn encode_forbidden(s: &str) -> String {
     String::from_utf8(out).expect("forbidden bytes are single ASCII; UTF-8 stays valid")
 }
 
+/// `\` を `/` として読む（WHATWG URL: special scheme の authority と path）。実ページの href に
+/// Windows 流の `\` が混ざるため・全ブラウザ共通（T-22）。対象は query・fragment より前だけで、
+/// scheme が http/https/file か、scheme の無い相対参照のときだけ。
+fn backslash_to_slash(s: &str) -> String {
+    let end = s.find(['?', '#']).unwrap_or(s.len());
+    if !s[..end].contains('\\') {
+        return String::from(s);
+    }
+    let special = match s.find(':') {
+        Some(i) if s[..i].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.') && i > 0 => {
+            let sc = &s[..i];
+            ["http", "https", "file"].iter().any(|x| sc.eq_ignore_ascii_case(x))
+        }
+        _ => true, // scheme 無し＝相対参照（base は http/https/file のみ）
+    };
+    if !special {
+        return String::from(s);
+    }
+    let mut out = s[..end].replace('\\', "/");
+    out.push_str(&s[end..]);
+    out
+}
+
+/// host に置けない文字（WHATWG の forbidden domain code point のうち、分解の後に残り得るもの）。
+/// `%`（percent-encode された host は decode しない＝拒否が安全側）・`:`（port の分解に失敗した残り）・
+/// `[` `]`（IPv6 リテラルは未対応）など。名前として DNS に流すより URL ごと拒否する（T-22）。
+fn host_forbidden(b: u8) -> bool {
+    b <= 0x20 || b == 0x7f || b"#%/:<>?@[\\]^|".contains(&b)
+}
+
 /// URL を確定（architecture/01 §3.1）: host に禁止バイト（<=0x20 || ==0x7f）があれば拒否。
 /// http/https は path/query の禁止バイトを percent-encode する（file は encode 免除・§2.3＝
 /// 消費側 fetch_file が literal path を使い decode しないため）。冪等（再適用しても安全）。
 fn finish(mut u: Url) -> Option<Url> {
-    if u.host.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+    if u.host.bytes().any(host_forbidden) {
         return None;
     }
     // 既定 port は省く（RFC 3986 §6.2.3・WHATWG）。`:80` 付きと無しを同じ URL に揃える。
@@ -561,5 +591,26 @@ mod tests {
         // 数で終わらない host は触らない
         assert_eq!(p("http://a1.example/").host, "a1.example");
         assert_eq!(p("http://1.example/").host, "1.example");
+    }
+
+    // --- T-22: WHATWG 寄せ（`\` の扱い・host の禁止文字）---
+
+    #[test]
+    fn backslash_is_slash_before_query() {
+        assert_eq!(p("http:\\\\foo.com\\a\\b?x=\\y").to_string(), "http://foo.com/a/b?x=\\y");
+        let base = p("http://example.org/foo/bar");
+        assert_eq!(base.resolve("\\\\x\\hello").unwrap().to_string(), "http://x/hello");
+        assert_eq!(base.resolve("\\x").unwrap().to_string(), "http://example.org/x");
+        assert_eq!(base.resolve("a\\b#c\\d").unwrap().path, "/foo/a/b");
+        // host に紛れた `\` は区切りになる（`evil.com\@good.com` の host は evil.com）
+        assert_eq!(p("http://evil.com\\@good.com/").host, "evil.com");
+    }
+
+    #[test]
+    fn forbidden_host_code_points_are_rejected() {
+        for bad in ["http://a%41.com/", "http://[::1]/", "http://a<b/", "http://a^b/", "http://a|b/", "http://a:b:80/"] {
+            assert!(Url::parse(bad).is_none(), "{bad}");
+        }
+        assert_eq!(p("http://日本語.jp/").host, "日本語.jp", "非 ASCII は IDNA 未対応のまま通す");
     }
 }
