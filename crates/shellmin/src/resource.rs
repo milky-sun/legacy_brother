@@ -219,6 +219,40 @@ impl ResourcePolicy {
         }
     }
 
+    /// 当該 site の blacklist の `idx` 番目（[`ResourcePolicy::sites`] の並び）を外す。
+    /// 外したら true。範囲外・site 無しは何もせず false。site が既定に戻れば掃除する
+    /// （`toggle_image_always` と同基準）。呼び手は `about:blocklist` の「外す」（T-11）。
+    pub fn remove_blacklist_at(&mut self, host: &str, idx: usize) -> bool {
+        let Some(site) = self.sites.get_mut(host) else {
+            return false;
+        };
+        if idx >= site.blacklist.len() {
+            return false;
+        }
+        site.blacklist.remove(idx);
+        if site.is_default() {
+            self.sites.remove(host);
+        }
+        true
+    }
+
+    /// 昇格提案 `p` を適用する: `p` を足し、`p` が覆う `Exact` を消す（同じ URL を 2 度
+    /// 数えない・一覧に冗長な行を残さない）。`insert_blacklist_pattern` は復元・移行用で
+    /// 何も消さないので、UI からの昇格はこちらを使う（T-11）。
+    pub fn apply_promotion(&mut self, host: &str, p: Pattern) {
+        if host.is_empty() {
+            return;
+        }
+        let site = self.sites.entry(host.to_string()).or_default();
+        site.blacklist.retain(|q| match q {
+            Pattern::Exact(u) => !p.matches(u, urlmin::Url::parse(u).as_ref()),
+            _ => true,
+        });
+        if !site.blacklist.contains(&p) {
+            site.blacklist.push(p);
+        }
+    }
+
     /// 当該 site の画像モードを直接指定する（直列化からの復元・移行用）。
     /// 既定（`Placeholder`）は記憶せず、site が空になれば掃除する（`toggle_image_always` と同基準）。
     pub fn set_image_mode(&mut self, host: &str, mode: ImageMode) {
@@ -451,6 +485,47 @@ mod tests {
         p.add_blacklist_url("ex.jp", "https://ads.ex.jp/a.png");
         // 別 site には効かない
         assert!(!p.is_blacklisted("other.jp", "https://ads.ex.jp/a.png"));
+    }
+
+    #[test]
+    fn remove_blacklist_at_and_prune() {
+        let mut p = ResourcePolicy::default();
+        p.add_blacklist_url("ex.jp", "https://ads.ex.jp/a.png");
+        p.add_blacklist_url("ex.jp", "https://ads.ex.jp/b.png");
+        assert!(!p.remove_blacklist_at("ex.jp", 2), "範囲外は false");
+        assert!(!p.remove_blacklist_at("none.jp", 0), "site 無しは false");
+        assert!(p.remove_blacklist_at("ex.jp", 0));
+        assert!(!p.is_blacklisted("ex.jp", "https://ads.ex.jp/a.png"));
+        assert!(p.is_blacklisted("ex.jp", "https://ads.ex.jp/b.png"));
+        assert!(p.remove_blacklist_at("ex.jp", 0));
+        assert!(p.sites().is_empty(), "既定に戻った site は掃除する");
+        // 画像モードが Always なら site は残る
+        p.toggle_image_always("ex.jp");
+        p.add_blacklist_url("ex.jp", "https://ads.ex.jp/a.png");
+        assert!(p.remove_blacklist_at("ex.jp", 0));
+        assert_eq!(p.sites().len(), 1);
+    }
+
+    #[test]
+    fn apply_promotion_drops_covered_exacts() {
+        let mut p = ResourcePolicy::default();
+        for u in ["https://ads.trk.net/a.gif", "https://ads.trk.net/b.gif", "https://ads.trk.net/c.gif", "https://cdn.ex.jp/x.png"] {
+            p.add_blacklist_url("ex.jp", u);
+        }
+        let sug = p.promotion_suggestions("ex.jp");
+        assert_eq!(sug.len(), 1);
+        p.apply_promotion("ex.jp", sug[0].clone());
+        let list = p.sites()[0].2.to_vec();
+        assert_eq!(
+            list,
+            vec![
+                Pattern::Exact(String::from("https://cdn.ex.jp/x.png")),
+                Pattern::HostSuffix(String::from("ads.trk.net")),
+            ],
+            "覆われた Exact 3 件は消え、覆われないものは残る"
+        );
+        assert!(p.is_blacklisted("ex.jp", "https://ads.trk.net/new.gif"));
+        assert!(p.promotion_suggestions("ex.jp").is_empty(), "適用後は提案が消える");
     }
 
     #[test]

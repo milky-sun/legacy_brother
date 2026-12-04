@@ -32,12 +32,17 @@
 
 extern crate alloc;
 
+pub mod blocklist;
 pub mod bookmarks;
 pub mod cookies;
 pub mod egress;
 pub mod history;
 pub mod network;
 
+pub use blocklist::{
+    apply_block_action, blocklist_page, capture_block_subject, parse_block_decision, BlockAction, BlockSubject,
+    BLOCKLIST_PAGE_URL, BLOCK_PREFIX,
+};
 pub use bookmarks::{
     bookmarks_page, parse_bookmark_decision, BookmarkAction, BOOKMARKS_PAGE_URL,
     BOOKMARK_ADD_URL, BOOKMARK_PREFIX, HINT_ADD_DESKTOP, HINT_ADD_TOUCH,
