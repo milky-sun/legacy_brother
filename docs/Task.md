@@ -156,7 +156,7 @@
 
 - status: `open`
 - blockedBy: `—`
-- order: 11
+- order: 16
 - 本文: `add_blacklist_url`／`promotion_suggestions` に production の呼び手が無い。あわせて「ユーザー明示の全取得が blacklist を上書きする」非対称を再判断する（両 shell 対称）。
 - 受入: 着手時に書く
 - SoT: roadmap/22
@@ -165,7 +165,7 @@
 
 - status: `open`
 - blockedBy: `—`
-- order: 12
+- order: 19
 - 本文: ビューポート描画は大物で設計から。POST・Referer は `hal::Net` trait の変更で engine に波及する。どちらも roadmap に起票してから着手する。
 - 受入: 着手時に書く
 - SoT: roadmap（新規）
@@ -178,6 +178,88 @@
 - 本文: roadmap/21・22・23 の状態行は「設2（設計＋設計レビューまで）」のままだが、§7 の phasing は大半が実装・検証済（GLOSSARY の closure 台帳と実コード）。06 は実3・20 は設3=実3 で昇格待ち。DEVELOPMENT §2.5 の「状態は Repo で判定」に沿って状態行を更新し、検証済み部分は §2.5.1 の昇格チェックリストで architecture/00・01・02 へ吸収する（handoff 2026-08-29「site-policy 系（21/22/23）は検証後に architecture/00・02 へ吸収予定」）。未実装の残（22 の blacklist 作成 UI＝T-11 など）は roadmap に残す。architecture は人間監修の層なので、変更点は完了報告で列挙する。
 - 受入: ①各 doc の状態行が Repo の実装と一致 ②昇格した節が architecture にあり roadmap 側の節は撤去 ③GLOSSARY の在処が更新 ④相対リンク切れ 0
 - SoT: architecture/00〜02・roadmap/README・GLOSSARY
+
+## 標準適合（2026-12-04 起票）
+
+出所: 2026-12-04 の見直し。DEVELOPMENT §1「spec カバレッジは現役・安定を先に」と roadmap/19 §4 は**どの spec を参照するか**を決めているが、**どこまで適合しているかを測る手段**が repo に無い。各 crate の doc は「〇〇のサブセット」と宣言するだけで、範囲の内側で何割通るか・範囲の外を踏んだとき安全に倒れるかは、手書きの単体テストしか根拠が無い。ブラウザの標準には**公開の適合テスト集**があるので、それで測る。
+
+| 領域 | crate | 参照 spec | 公開テスト集（ライセンス） |
+|---|---|---|---|
+| URL | urlmin | WHATWG URL（主要ブラウザの実装基準）／RFC 3986（現行の宣言） | WPT `url/resources/urltestdata.json`（BSD-3-Clause） |
+| 文字コード | charsetmin | WHATWG Encoding（label 表・Shift_JIS/EUC-JP の decoder） | WPT `encoding/`（`legacy-mb-japanese/` ほか・BSD-3-Clause） |
+| HTML パース | html | WHATWG HTML §13.2（tokenizer・tree construction） | html5lib-tests `tokenizer/`・`tree-construction/`（MIT） |
+| HTTP キャッシュ | fetchmin | RFC 9111 | httpwg cache-tests（BSD-3-Clause） |
+| Cookie | fetchmin | RFC 6265（bis） | WPT `cookies/`（http-state の後継・BSD-3-Clause） |
+| CSS・レイアウト | css・style・layout | CSS 2.1 | W3C CSS 2.1 test suite・Acid1/Acid2（reftest） |
+| TLS | hal-host・hal-android | RFC 8446・証明書検証（RFC 5280） | badssl.com の負例ホスト群 |
+
+共通の規律:
+- テスト集は**宣言したサブセットで分母を切る**。範囲外のケースは「通らなくてよい」が「panic せず・安全側に倒れる」ことは測る（鉄律＝壊れた入力で落ちない）。範囲の切り方（除外の規則）は測る前に書く。
+- 結果は**一致率（分子/分母）**で `実測` 行に書く。率そのものを上げることは目的にしない。落ちたケースから、現役サイトに効くもの・安全に効くものを起票する。
+- テスト集を repo に取り込むか（vendor）・実行時に取りに行くかは T-15 で決める。決まるまでは scratchpad の写しで測る。
+
+### T-17 urlmin を WPT の URL テストで測る（RFC 3986 と WHATWG URL の差を洗う）
+
+- status: `open`
+- blockedBy: `—`
+- order: 11
+- 本文: urlmin は RFC 3986 のサブセットだが、主要ブラウザとサーバ側の多くの URL ライブラリは WHATWG URL に従う。両者は `\` の扱い・前後の空白と制御文字の除去・host の正規化（大文字・末尾 `.`・数値 IPv4 の別表記）・既定 port の省略・percent-encode の集合で異なる。**host の解釈がずれると egress/cookie/site policy の判定先がずれる**ので、安全の面でも測る価値が高い。`urltestdata.json` の各ケース（input・base → href と各成分、または failure）を urlmin に通し、一致・不一致・範囲外を分類する。
+- 受入: ①全ケースを分類した表（一致・不一致・範囲外・panic）②panic 0 ③不一致のうち host 成分に関わるものの一覧と、それぞれ「直す／WHATWG に寄せない理由」の判断 ④直すものは起票
+- SoT: architecture/01 §7（宣言の更新）・本台帳
+
+### T-18 charsetmin を WHATWG Encoding と WPT で測る
+
+- status: `open`
+- blockedBy: `—`
+- order: 12
+- 本文: 検出の入口（HTTP の charset・`<meta>`）は **label 文字列**で来る。WHATWG Encoding の label 表（`sjis`・`x-sjis`・`windows-31j`・`ms932`・`csshiftjis`・`x-euc-jp` など）をどこまで受けるか、未知の label で UTF-8 fallback に倒れるかを測る。decoder は WPT `encoding/legacy-mb-japanese/` の期待値（不正バイト列の U+FFFD 置換の位置と個数を含む）と突き合わせる。
+- 受入: ①Shift_JIS・EUC-JP の label 全件の受否表 ②decoder の一致率（分母＝範囲内のケース）③不一致の分類と起票
+- SoT: architecture/01 §2・本台帳
+
+### T-16 html を html5lib-tests で測る
+
+- status: `open`
+- blockedBy: `—`
+- order: 13
+- 本文: html は「WHATWG の完全なエラー回復は求めない」と宣言している。tokenizer テスト（状態遷移・文字参照・属性）と tree-construction テスト（暗黙の終了・入れ子の修復）を通し、**範囲内の一致率**と、範囲外で panic・無限ループ・巨大メモリを起こさないこと（roadmap/19 の資源予算）を測る。範囲外の切り方（`<script>` の扱い・foreign content・template など）を先に書く。
+- 受入: ①tokenizer・tree-construction それぞれの一致率 ②panic・時間超過 0 ③現役サイトで効く不一致（例: 暗黙の `</p>`・テーブルの foster parenting）の起票
+- SoT: architecture/01 §2・本台帳
+
+### T-21 TLS の負例を badssl.com で確かめる（host・実機）
+
+- status: `open`
+- blockedBy: `—`
+- order: 14
+- 本文: 期限切れ・host 名不一致・自己署名・未知のルート・失効・弱い鍵/古いプロトコルの各ホストへ繋ぎ、**全部拒否する**ことを確かめる（rustls の既定に任せている前提の確認）。拒否したときに shell がどう表示するかも見る。実機は T-09 の後に同じ手順で行う。
+- 受入: host で負例ホスト全件が接続拒否・正例（`badssl.com` 本体など）が接続成功。実機は T-09 後に同じ表を埋める
+- SoT: roadmap/02（TLS）・本台帳
+
+### T-15 適合の測り方を roadmap に起票し、テスト集の取り込み方を決める
+
+- status: `open`
+- blockedBy: `user`
+- order: 15
+- 本文: T-16〜T-18・T-21 の結果をまとめ、領域ごとの「参照 spec・宣言したサブセット・一致率・既知の不一致」を 1 枚の表にした roadmap doc を起票する。テスト集を repo に vendor するか（ライセンスは MIT/BSD-3 で可・サイズとリポジトリの肥大が論点）、`tools/` のスクリプトが版を固定して取りに行くか、`tools/check.sh` に入れるか（入れるなら一致率の下限を gate にする）を決める。**どれにするかは user が決める**。
+- 受入: roadmap doc があり、表が T-16〜T-18・T-21 の実測と一致する。取り込み方の決定が DEVELOPMENT か roadmap に書かれる
+- SoT: roadmap（新規）・DEVELOPMENT
+
+### T-19 HTTP キャッシュと Cookie を httpwg cache-tests と WPT で測る
+
+- status: `open`
+- blockedBy: `—`
+- order: 17
+- 本文: どちらもテスト用サーバを立てて UA 側の振る舞いを観測する形式。fetchmin は host で単体の connector を差し替えられるので、テストサーバの応答を再生する harness を作れば実機なしで測れる。RFC 9111・6265 のうち実装した範囲で一致率を出す。
+- 受入: 範囲内の一致率と不一致の分類・起票
+- SoT: roadmap/06・本台帳
+
+### T-20 CSS 2.1 と Acid1/Acid2 で描画を測る（reftest）
+
+- status: `open`
+- blockedBy: `—`
+- order: 18
+- 本文: 描画の適合は reftest（期待画像との比較）で測る。shell-host で Frame を画像に書き出す経路を作るところから。マージン相殺の非対応など**意図的な簡略**が多いので、通らないケースを「宣言済みの簡略」と「バグ」に分けるのが主目的。Acid2 は全体像の目安として 1 枚撮る。
+- 受入: reftest の harness・CSS 2.1 の範囲内の一致率・バグに分類したものの起票
+- SoT: architecture/01 §3〜§4・本台帳
 
 ## 判断待ち
 
