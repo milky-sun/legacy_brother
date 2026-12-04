@@ -20,6 +20,9 @@
     /set         Set-Cookie: sid=1（about:cookies の確認用）
     /redir       cross-site の追跡 redirect（127.0.0.1 → localhost・utm 付き）＝ egress 同意 gate が立つ
     /landing     redirect の着地先
+    /flip        最初は普通のページ（/second への link）。/arm の後は /redir と同じ cross-site redirect を返す。
+                 「BACK で戻った先で gate が立つ」並びを作る（T-09 手順 2: /flip → second → /arm → BACK）
+    /arm・/disarm  /flip の切り替え（Mac 側から curl で叩く・受信ログには残る）
     /log         受信ログ（text/plain）。/log?clear=1 で空にする。/log 自身は記録しない
 """
 
@@ -39,6 +42,7 @@ PNG_1X1 = base64.b64decode(
 
 LOG = []
 LOCK = threading.Lock()
+FLIP_ARMED = False
 
 
 def page(title, body):
@@ -100,6 +104,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/redir":
             loc = "http://localhost:%d/landing?utm_source=verify&keep=1" % PORT
             return self.send(302, b"", extra=[("Location", loc)])
+        if path in ("/arm", "/disarm"):
+            global FLIP_ARMED
+            FLIP_ARMED = path == "/arm"
+            return self.send(200, ("armed=%s\n" % FLIP_ARMED).encode("utf-8"), "text/plain; charset=utf-8")
+        if path == "/flip":
+            if FLIP_ARMED:
+                loc = "http://localhost:%d/landing?utm_source=verify&keep=1" % PORT
+                return self.send(302, b"", extra=[("Location", loc)])
+            return self.send(200, page("Flip", '<p><a href="/second">second</a></p>'))
         if path == "/landing":
             return self.send(200, page("Landing", "<p>landed</p>"))
         return self.send(404, page("Not Found", ""))
