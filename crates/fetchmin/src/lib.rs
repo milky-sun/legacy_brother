@@ -11,6 +11,7 @@ extern crate alloc;
 pub mod cache;
 pub mod cookie;
 pub mod policy;
+pub mod state;
 
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
@@ -25,6 +26,7 @@ use urlmin::Url;
 pub use cache::{CacheEntry, CACHE_INDEX_KEY, MAX_CACHE_ENTRY_BYTES, MAX_CACHE_TOTAL_BYTES};
 pub use cookie::{CookieView, Jar};
 pub use policy::{CookiePolicy, EgressPolicy};
+pub use state::NetState;
 /// net-inspector の記録が参照する送出記述子（roadmap/23）を再エクスポート。
 pub use httpmin::spec::{Header, Param, Source};
 

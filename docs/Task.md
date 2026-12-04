@@ -49,19 +49,26 @@
 
 ### T-04 `HostNet` と `AndroidNet` の同一アクセサを共有化する
 
-- status: `open`
+- status: `done`
 - blockedBy: `—`
 - order: 3
 - 本文: `cookie_policy_list`・`cookie_views`・`set_cookie_policy`・`set_egress_policy`・`set_egress_once`・`set_force_revalidate`・`take_pending_request`・`request_log` が `crates/hal-host/src/net.rs` と `crates/hal-android/src/net.rs` で本体同一。fetchmin の状態を包むだけの層なので、共有の no_std crate（fetchmin 側）へ寄せ、両 Net は委譲だけにする。共有 crate に寄せる範囲は「綴りだけでなく解釈と適用まで」「資源予算は寄せない」（DEVELOPMENT §4.1 系の教訓）に従う。
 - 受入: ①上記アクセサの本体が 1 か所 ②`tools/check.sh` 全通過（no_std 純度を含む）③`cargo build -p hal-android --target armv7-linux-androideabi` が通る ④テスト件数が減らない
-- SoT: コード・implement（必要なら）
+- 結果 2026-12-04: 新しい型 `fetchmin::NetState<S: StateStore>`（`crates/fetchmin/src/state.rs`）に、状態の束（state・jar・egress・log・armed・force_revalidate）と、上記アクセサ・`arm_egress_gate`・`fetch_spec`・fetch の前後処理（`begin_fetch`＝対話 gate の判定、`end_fetch`＝once の消去とログの詰め）・`mode()` を置いた。`HostNet` と `AndroidNet` は `NetState` を 1 つ持って委譲するだけになった（両 net.rs で 276 行減・73 行増）。
+  - 残したもの: `Net::fetch` の本体（host は file:// の記録、Android は logcat への出力と `run_fetch` のテスト口がある）と、connector・時刻・応答の写像。fetch は `NetState` の公開フィールドを借りて組む。
+  - ログの上限は**引数で渡す**（host 256・Android 64）。資源予算は OS 依存の量なので共有しない。
+  - `arm_egress_gate` は Android の意味（`None` で解除・**解除時は pending を消さない**）に揃えた。host の `HostNet::arm_egress_gate(&str)` は `Some` を渡すだけで挙動は不変。ただし **host shell は解除を呼ばない**（arm が次のナビまで残り、サブリソースの URL が偶然 top-level と一致すると gate が立つ）——両 shell の差なので T-05 で揃える。
+  - `cap_log_vec` とそのテストは fetchmin へ移した。
+- 実測 2026-12-04: 変更前後でテスト名の集合が一致（581 名・ignored 含む）。変異（`begin_fetch` の対話判定を常に false）で hal-android 3 件・hal-host 1 件が赤になり、共有した本体が両側のテストで縛られていることを確認して戻した。`tools/check.sh` 全通過・579 件。`cargo build -p hal-android --target armv7-linux-androideabi` 成功
+- SoT: コード（`crates/fetchmin/src/state.rs` のモジュール doc）
 
 ### T-05 両 shell に重複した制御（決定ハンドラ・`hit_image`・ブックマーク/履歴の load/save）を寄せる
 
 - status: `open`
 - blockedBy: `—`
 - order: 4
-- 本文: `crates/shell-host/src/main.rs` の `EngineWorker`/`App` と `crates/hal-android/src/session.rs` の `Session` で、`hit_image`(0.979)・`load_bookmarks`(0.964)・`handle_resend`(0.952)・`save_bookmarks`(0.944)・`handle_cookie_decision`(0.933)・`record_history`(0.923)・`handle_history_decision`(0.921) が近い本体（括弧内は類似度）。綴りの解釈は既に `pagemin` にあるが、解釈結果を状態へ適用する部分が両側に残っている。適用（純ロジック部分）を `shellmin` / `pagemin` へ寄せ、shell 固有（戻り値の型・再ナビ・永続 I/O）は各 shell に残す。何を寄せないかは着手時に本文へ追記する。移設は逐語コピー＋同居 commit で挙動保存を立証する（DEVELOPMENT §5.5）。
+- 本文: （T-04 からの承継）host shell は `arm_egress_gate` を解除しない（Android は 1 ナビで解除）。両 shell の差なので揃える。
+  `crates/shell-host/src/main.rs` の `EngineWorker`/`App` と `crates/hal-android/src/session.rs` の `Session` で、`hit_image`(0.979)・`load_bookmarks`(0.964)・`handle_resend`(0.952)・`save_bookmarks`(0.944)・`handle_cookie_decision`(0.933)・`record_history`(0.923)・`handle_history_decision`(0.921) が近い本体（括弧内は類似度）。綴りの解釈は既に `pagemin` にあるが、解釈結果を状態へ適用する部分が両側に残っている。適用（純ロジック部分）を `shellmin` / `pagemin` へ寄せ、shell 固有（戻り値の型・再ナビ・永続 I/O）は各 shell に残す。何を寄せないかは着手時に本文へ追記する。移設は逐語コピー＋同居 commit で挙動保存を立証する（DEVELOPMENT §5.5）。
 - 受入: ①寄せた関数ごとに本体が 1 か所 ②移設前後でテスト関数名の集合を diff し、消えたテストの移設先が全てある ③`tools/check.sh` 全通過 ④Android ビルドが通る ⑤実機で回帰なし（T-09 に含める）
 - SoT: コード・`design/roadmap/24_internal_pages.md` または implement
 

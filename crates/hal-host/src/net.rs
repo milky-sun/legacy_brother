@@ -5,7 +5,6 @@
 //! 4xx/5xx もボディを返す（契約: コンテンツとして描画）。timeout・上限の
 //! 実効値は connector.rs と httpmin の定数が正準。
 
-use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -16,7 +15,7 @@ use crate::connector::{build_tls_config, HostConnector};
 use crate::storage::HostStorage;
 
 use fetchmin::{
-    CookiePolicy, CookieView, Disposition, EgressGuard, EgressPolicy, OnceDecision, RequestRecord,
+    CookiePolicy, CookieView, Disposition, EgressPolicy, NetState, OnceDecision, RequestRecord,
 };
 use httpmin::spec::RequestSpec;
 
@@ -27,143 +26,93 @@ use httpmin::spec::RequestSpec;
 /// ——統一しようとしないこと（implement/36 §1.1）。
 pub const MAX_REQUEST_LOG: usize = 256;
 
-/// Net 実装。HTTP 状態層（Cookie jar・キャッシュ）を内包する（roadmap/06 §2）。
-/// `Net::fetch(&self)` の trait 面を保つため内部可変性（RefCell/Cell）を使う——
+/// Net 実装。HTTP 状態層（Cookie jar・キャッシュ・egress・fetch ログ）を内包する（roadmap/06 §2）。
+/// 状態の解釈と適用は `fetchmin::NetState`（`AndroidNet` と共有・T-04）。ここに残るのは
+/// OS 依存（rustls の connector・時刻・file:// の読み出し・ログの上限値）だけ。
 /// shell-host は単一イベントループで並行アクセスは構造的に無い（roadmap/06 §8）。
 pub struct HostNet {
     tls_config: Arc<rustls::ClientConfig>,
-    state: RefCell<HostStorage>,
-    jar: RefCell<fetchmin::Jar>,
-    /// リロード時に shell が立てる（寿命＝ナビゲーション単位・解除も shell 責務）
-    force_revalidate: Cell<bool>,
-    /// net-inspector の fetch ログ（Net 実装内・cookie/cache と同じ流儀＝roadmap/06 同型）。
-    /// 単一イベントループで並行アクセスは構造的に無い（他フィールドと同じ内部可変性）。
-    log: RefCell<Vec<RequestRecord>>,
-    /// egress ポリシー hook（per-destination policy＋gate 捕捉——roadmap/21 §5）。
-    egress: RefCell<EgressGuard>,
-    /// 対話 gate 対象の top-level URL（arm 済み）。fetch チェーン起点がこれと byte 一致
-    /// する時だけ interactive gate を有効化する（roadmap/21 §5 の URL アンカー方式）。
-    armed: RefCell<Option<String>>,
+    net: NetState<HostStorage>,
 }
 
 impl HostNet {
     /// state＝Cookie/キャッシュの永続化先（プロファイルディレクトリ。
     /// shell 起動時に注入——roadmap/06 §8）
     pub fn new(state: HostStorage) -> Self {
-        let jar = fetchmin::load_jar(&state, now_unix());
-        let egress = EgressGuard::load(&state);
         HostNet {
             tls_config: build_tls_config(),
-            state: RefCell::new(state),
-            jar: RefCell::new(jar),
-            force_revalidate: Cell::new(false),
-            log: RefCell::new(Vec::new()),
-            egress: RefCell::new(egress),
-            armed: RefCell::new(None),
+            net: NetState::new(state, now_unix(), MAX_REQUEST_LOG),
         }
     }
 
     /// リロード（fresh でも検証を強制）。navigate 完了で shell が false に戻す
     pub fn set_force_revalidate(&self, on: bool) {
-        self.force_revalidate.set(on);
+        self.net.set_force_revalidate(on);
     }
 
     /// egress gate: 対話 gate 対象の top-level URL をアンカーする（roadmap/21 §5）。
     /// shell が engine.load 直前に load へ渡すのと **byte 同一** の URL で呼ぶ（配線不変条件）。
-    /// stale pending の窓を閉じる（Minor-1）。once は消さない（decision handler が set 済）。
+    /// host shell は解除しない（arm し直すまで残る）——Android は 1 ナビで解除する（T-05 で揃える）。
     pub fn arm_egress_gate(&self, top_url: &str) {
-        *self.armed.borrow_mut() = Some(top_url.to_string());
-        self.egress.borrow_mut().clear_pending();
+        self.net.arm_egress_gate(Some(top_url));
     }
 
     /// egress gate: 停止した hop の送出記述子を回収（roadmap/23 §4.2 の契約名・1 回）。
     pub fn take_pending_request(&self) -> Option<RequestSpec> {
-        self.egress.borrow_mut().take_pending()
+        self.net.take_pending_request()
     }
 
     /// egress gate: per-destination policy を設定して永続（AlwaysAllow/AlwaysStrip/Prompt）。
     pub fn set_egress_policy(&self, host: &str, policy: EgressPolicy) {
-        self.egress.borrow_mut().set_policy(host, policy);
-        let mut state = self.state.borrow_mut();
-        self.egress.borrow_mut().persist(&mut *state);
+        self.net.set_egress_policy(host, policy);
     }
 
     /// egress gate: consent 決定の 1-fetch オーバーライドを set（再ナビ前に呼ぶ）。
     pub fn set_egress_once(&self, once: OnceDecision) {
-        self.egress.borrow_mut().set_once(once);
+        self.net.set_egress_once(once);
     }
 
     /// cookie-policy: per-host cookie ポリシーを設定して永続（Allow/Deny/SessionOnly——
     /// roadmap/21 §4）。trait 面でなく inherent（`set_egress_policy` 前例と同型）。
-    /// state と jar は別 RefCell ゆえ同時 borrow_mut で panic しない。
     pub fn set_cookie_policy(&self, host: &str, policy: CookiePolicy) {
-        self.jar.borrow_mut().set_policy(host, policy);
-        let mut state = self.state.borrow_mut();
-        let mut jar = self.jar.borrow_mut();
-        fetchmin::persist_cookie_policy(&mut *state, &mut jar);
+        self.net.set_cookie_policy(host, policy);
     }
 
     /// cookie-policy: 非既定ポリシーの一覧（UI 用・host 昇順）。
     pub fn cookie_policy_list(&self) -> Vec<(String, CookiePolicy)> {
-        self.jar.borrow().policy_list()
+        self.net.cookie_policy_list()
     }
 
     /// cookie-policy: 保管 cookie のサマリ（UI 用・値は含めない）。
     pub fn cookie_views(&self) -> Vec<CookieView> {
-        self.jar.borrow().views()
+        self.net.cookie_views()
     }
 
-    /// net-inspector: 直近 fetch ログのスナップショット（新しい順でなく記録順・shell が並べ替え）。
+    /// net-inspector: 直近 fetch ログのスナップショット（記録順・shell が並べ替え）。
     /// trait 面でなく inherent（`set_force_revalidate` 前例と同型）＝hal::Net は無改変。
     pub fn request_log(&self) -> Vec<RequestRecord> {
-        self.log.borrow().clone()
+        self.net.request_log()
     }
 
     /// net-inspector: ログを空にする（呼び手は後続——本 closure では UI 導線を出さない）。
     pub fn clear_request_log(&self) {
-        self.log.borrow_mut().clear();
+        self.net.clear_request_log();
     }
 
-    /// request-spec forward: ログ済み/編集済み spec を再送する（roadmap/23 §4.4）。
-    /// trait 面でなく inherent（`take_pending_request` 前例と同型）＝hal::Net は無改変。
-    /// connector は実装内で調達（引数へ露出しない）。cache は読まない/書かない（fetch_spec）。
-    /// egress guard は **非対話（`interactive=false`）** で通す: 再送は arm された top-level ナビ
-    /// でない＝サブリソース扱い。cross-site 追跡 redirect は silent strip（Stop 不発＝pending 回収の
-    /// 再入 gate 不要）・same-site は egress 対象外で cookie 再付与（roadmap/21 §5・設計レビュー
-    /// Major-1 の cross-site leak を enforce）。`once` は触れない（arm しない・Stop 不発で不消費）。
+    /// request-spec forward: ログ済み/編集済み spec を再送する（roadmap/23 §4.4・意味論は
+    /// `fetchmin::NetState::fetch_spec`）。connector は実装内で調達（引数へ露出しない）。
     pub fn fetch_spec(&self, spec: &RequestSpec) -> Result<Response, NetError> {
         let mut connector = HostConnector::new(self.tls_config.clone());
-        // 直前の armed 状態に依らず決定的に非対話へ倒す（`fetch` の :190 と同じく毎回設定）。
-        // `once` はここでリセットしない（`fetch` は末尾で once=None にするが、再送は中立＝
-        // 次の armed 再ナビ用に温存すべき・interactive=false で Stop 不発ゆえ消費もされない）。
-        self.egress.borrow_mut().interactive = false;
-        let res = fetchmin::fetch_spec(
-            &mut *self.state.borrow_mut(),
-            &mut self.jar.borrow_mut(),
-            &mut connector,
-            now_unix(),
-            spec,
-            Some(&mut self.log.borrow_mut()),
-            Some(&mut self.egress.borrow_mut()),
-        )
-        .map_err(map_err);
-        self.cap_log();
-        let res = res?;
+        let res = self
+            .net
+            .fetch_spec(&mut connector, now_unix(), spec)
+            .map_err(map_err)?;
         let content_type = res.header("content-type").map(String::from);
         Ok(Response {
             body: res.body,
             final_url: res.final_url,
             content_type,
         })
-    }
-
-    /// ログを上限まで詰める（超過ぶんを先頭から drain＝古いものを捨てる）。
-    fn cap_log(&self) {
-        let mut log = self.log.borrow_mut();
-        if log.len() > MAX_REQUEST_LOG {
-            let drop = log.len() - MAX_REQUEST_LOG;
-            log.drain(..drop);
-        }
     }
 }
 
@@ -177,7 +126,7 @@ impl Net for HostNet {
                 Ok(resp) => (200, resp.body.len()),
                 Err(_) => (0, 0),
             };
-            self.log.borrow_mut().push(RequestRecord {
+            self.net.log.borrow_mut().push(RequestRecord {
                 url: url.to_string(),
                 final_url: r.as_ref().map(|x| x.final_url.clone()).unwrap_or_default(),
                 disposition: Disposition::Network,
@@ -186,39 +135,30 @@ impl Net for HostNet {
                 body_len,
                 spec: None,
             });
-            self.cap_log();
+            self.net.cap_log();
             return r;
         }
         let mut connector = HostConnector::new(self.tls_config.clone());
-        let mode = if self.force_revalidate.get() {
-            fetchmin::Mode::ForceRevalidate
-        } else {
-            fetchmin::Mode::Normal
-        };
-        // このチェーンの起点 URL が arm 済み top_url と byte 一致するときだけ対話 gate を
-        // 有効化する（roadmap/21 §5）。engine.load は同じ url を net.fetch へ素通しゆえ
-        // top-level のみに効き、サブリソース（CSS/画像・別 URL）は非対話 strip になる。
-        let interactive = self.armed.borrow().as_deref() == Some(url);
-        self.egress.borrow_mut().interactive = interactive;
+        // 起点 URL が arm 済み top_url と byte 一致するときだけ対話 gate（roadmap/21 §5）。
+        self.net.begin_fetch(url);
         let res = fetchmin::fetch(
-            &mut *self.state.borrow_mut(),
-            &mut self.jar.borrow_mut(),
+            &mut *self.net.state.borrow_mut(),
+            &mut self.net.jar.borrow_mut(),
             &mut connector,
             now_unix(),
             url,
-            mode,
-            Some(&mut self.log.borrow_mut()),
-            Some(&mut self.egress.borrow_mut()),
+            self.net.mode(),
+            Some(&mut self.net.log.borrow_mut()),
+            Some(&mut self.net.egress.borrow_mut()),
         )
         .map_err(map_err);
-        // once は 1-fetch 限定（消費有無に関わらずリセット・単一イベントループで race なし）
-        self.egress.borrow_mut().once = None;
-        // strip カウンタも 1-fetch 限定で回収する（読まないと累積する契約——fetchmin
+        // strip カウンタは 1-fetch 限定で回収する（読まないと累積する契約——fetchmin
         // `take_stripped`）。**host は現状これを表示しない**: top-level は Stop→同意 overlay で
         // ユーザーに見えており、silent strip はサブリソースだけ。about:network に strip 列を
         // 出すのは net-inspector の後続 follow-up（コードレビュー m-4）。
-        let _stripped = self.egress.borrow_mut().take_stripped();
-        self.cap_log();
+        let _stripped = self.net.egress.borrow_mut().take_stripped();
+        // once のリセット（1-fetch 限定）とログの詰め。
+        self.net.end_fetch();
         let res = res?;
         let content_type = res.header("content-type").map(String::from);
         Ok(Response {

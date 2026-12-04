@@ -31,14 +31,12 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ffi::c_void;
 
-use core::cell::{Cell, RefCell};
-
 use hal::{Net, NetError, Response};
 
 use crate::os_errno;
 use crate::storage::AndroidStorage;
 use fetchmin::{
-    CookiePolicy, CookieView, Disposition, EgressGuard, EgressPolicy, Jar, OnceDecision,
+    CookiePolicy, CookieView, Disposition, EgressGuard, EgressPolicy, Jar, NetState, OnceDecision,
     RequestRecord,
 };
 use httpmin::spec::RequestSpec;
@@ -75,145 +73,20 @@ pub const MAX_REQUEST_LOG: usize = 64;
 /// 構造的に無い（hal-host が単一イベントループで同じ流儀を採るのと対称）。
 pub struct AndroidNet {
     tls_config: Arc<ClientConfig>,
-    /// Cookie/キャッシュ/policy の永続先（`<filesDir>/state`）。
-    state: RefCell<AndroidStorage>,
-    /// Cookie jar（起動時に blob から復元）。
-    jar: RefCell<Jar>,
-    /// egress ポリシー hook（per-destination policy＋分類）。
-    egress: RefCell<EgressGuard>,
-    /// net-inspector の fetch ログ（`about:network` が読む）。cookie/キャッシュ/policy と
-    /// **同じ「状態は Net 実装の内側」契約**（roadmap/06 §2・`HostNet` と同型）。
-    /// logcat 出力は残す——観測窓が違う（アプリが落ちた後に読めるのは logcat だけ）。
-    log: RefCell<Vec<RequestRecord>>,
-    /// 対話 gate 対象の top-level URL（arm 済み）。fetch チェーンの起点がこれと **byte 一致**
-    /// する時だけ interactive gate を有効にする（host の `HostNet` と同じ URL アンカー方式・
-    /// roadmap/21 §5）。`Session::navigate_inner` が `engine.load` へ渡すのと同一文字列で arm する。
-    armed: RefCell<Option<String>>,
-    /// リロード（fresh でもキャッシュ検証を強制）。寿命は 1 ナビゲーション＝
-    /// `Session::navigate_reload` が立てて必ず戻す（フラグが Java 側に漏れない形）。
-    force_revalidate: Cell<bool>,
+    /// Cookie/キャッシュ/egress policy/fetch ログ/gate のアンカー（永続先は `<filesDir>/state`）。
+    /// 解釈と適用は `fetchmin::NetState`（`HostNet` と共有・T-04）。fetch ログは logcat にも
+    /// 出す——観測窓が違う（アプリが落ちた後に読めるのは logcat だけ）。
+    net: NetState<AndroidStorage>,
 }
 
 impl AndroidNet {
     /// TLS 設定を構築し、永続層から Cookie jar と egress policy を復元する
     /// （Session 生成時に 1 度・JNI create から呼ぶ）。
     pub fn new(store: AndroidStorage) -> Self {
-        let jar = fetchmin::load_jar(&store, now_unix());
-        let egress = EgressGuard::load(&store);
         AndroidNet {
             tls_config: build_tls_config(),
-            state: RefCell::new(store),
-            jar: RefCell::new(jar),
-            egress: RefCell::new(egress),
-            armed: RefCell::new(None),
-            force_revalidate: Cell::new(false),
-            log: RefCell::new(Vec::new()),
+            net: NetState::new(store, now_unix(), MAX_REQUEST_LOG),
         }
-    }
-
-    /// リロード時の強制検証を切り替える（`SessionNet` 経由で `Session` が使う）。
-    /// 1 ナビゲーションの間だけ true にする（`crate::session::Session::navigate_reload`）。
-    pub fn set_force_revalidate(&self, on: bool) {
-        self.force_revalidate.set(on);
-    }
-
-    /// egress gate: 対話 gate 対象の top-level URL をアンカーする（roadmap/21 §5）。
-    /// `Session` が `engine.load` へ渡すのと **byte 同一**の URL で呼ぶ（配線不変条件）。
-    /// `None` で解除（arm の寿命は 1 ナビゲーション）。
-    ///
-    /// ⚠️ **`clear_pending` は arm 時だけ**行う（stale pending の窓を閉じる）。解除時に消すと、
-    /// `engine.load` が `EgressBlocked` を返した直後の解除で **gate hop の spec を消してしまい**、
-    /// 同意ページが「確認対象がありません」になって**決定リンクが 1 本も出ない**
-    /// （実機検証 2026-08-29 で検出）。
-    pub fn arm_egress_gate(&self, top_url: Option<&str>) {
-        *self.armed.borrow_mut() = top_url.map(String::from);
-        if top_url.is_some() {
-            self.egress.borrow_mut().clear_pending();
-        }
-    }
-
-    /// egress gate: 停止した hop の送出記述子を回収（1 回・以降 None）。
-    pub fn take_pending_request(&self) -> Option<RequestSpec> {
-        self.egress.borrow_mut().take_pending()
-    }
-
-    /// egress gate: consent 決定の 1-fetch オーバーライドを set（再ナビ前に呼ぶ）。
-    pub fn set_egress_once(&self, once: OnceDecision) {
-        self.egress.borrow_mut().set_once(once);
-    }
-
-    /// egress gate: per-destination policy を設定して**永続**する（AlwaysAllow/AlwaysStrip）。
-    /// 永続まで行わないと「常に許可」がアプリ再起動で消える（host の `HostNet` と同型）。
-    /// `state` と `egress` は別 RefCell ゆえ同時 borrow_mut で panic しない。
-    pub fn set_egress_policy(&self, host: &str, policy: EgressPolicy) {
-        self.egress.borrow_mut().set_policy(host, policy);
-        let mut state = self.state.borrow_mut();
-        self.egress.borrow_mut().persist(&mut *state);
-    }
-
-    /// net-inspector: 直近 fetch ログのスナップショット（**記録順**・新しい順への並べ替えは
-    /// ページ側＝`pagemin::network_page`）。`hal::Net` は無改変で inherent に足す
-    /// （`set_force_revalidate` 前例と同型・`HostNet::request_log` と対称）。
-    pub fn request_log(&self) -> Vec<RequestRecord> {
-        self.log.borrow().clone()
-    }
-
-    /// cookie-policy: 非既定ポリシーの一覧（UI 用・host 昇順）。
-    pub fn cookie_policy_list(&self) -> Vec<(String, CookiePolicy)> {
-        self.jar.borrow().policy_list()
-    }
-
-    /// cookie-policy: 保管 cookie のサマリ（UI 用・**値は含めない**）。
-    pub fn cookie_views(&self) -> Vec<CookieView> {
-        self.jar.borrow().views()
-    }
-
-    /// cookie-policy: per-host cookie ポリシーを設定して**永続**する（roadmap/21 §4）。
-    /// 永続まで行わないと設定がアプリ再起動で消える（`set_egress_policy` と同型）。
-    /// `state` と `jar` は別 RefCell ゆえ同時 borrow_mut で panic しない。
-    pub fn set_cookie_policy(&self, host: &str, policy: CookiePolicy) {
-        self.jar.borrow_mut().set_policy(host, policy);
-        let mut state = self.state.borrow_mut();
-        let mut jar = self.jar.borrow_mut();
-        fetchmin::persist_cookie_policy(&mut *state, &mut jar);
-    }
-
-    /// request-spec forward: ログ済み／編集済み spec を再送する（roadmap/23 §4.4）。
-    /// `HostNet::fetch_spec` と**同じ意味論**——cache は読まない/書かない・egress guard は
-    /// **非対話**（再送は arm された top-level ナビでない＝cross-site 追跡は silent strip）・
-    /// `once` は触らない（arm しないので Stop 不発＝消費もされない）。帰結はログに残る。
-    pub fn fetch_spec(&self, spec: &RequestSpec) -> Result<Response, NetError> {
-        let mut connector = AndroidConnector {
-            tls_config: self.tls_config.clone(),
-        };
-        // 直前の armed 状態に依らず決定的に非対話へ倒す（`fetch` と同じく毎回設定）。
-        self.egress.borrow_mut().interactive = false;
-        let res = fetchmin::fetch_spec(
-            &mut *self.state.borrow_mut(),
-            &mut self.jar.borrow_mut(),
-            &mut connector,
-            now_unix(),
-            spec,
-            Some(&mut self.log.borrow_mut()),
-            Some(&mut self.egress.borrow_mut()),
-        )
-        .map_err(map_err);
-        self.cap_log();
-        Ok(to_hal_response(res?))
-    }
-
-    /// ログを上限まで詰める（超過ぶんを先頭から drain＝古いものを捨てる）。
-    fn cap_log(&self) {
-        cap_log_vec(&mut self.log.borrow_mut(), MAX_REQUEST_LOG);
-    }
-}
-
-/// リングバッファの詰め（純関数＝上限を小さくして単体テストできる）。
-/// 超過ぶんを**先頭から**捨てる＝新しい記録を残す。
-fn cap_log_vec(log: &mut Vec<RequestRecord>, max: usize) {
-    if log.len() > max {
-        let drop = log.len() - max;
-        log.drain(..drop);
     }
 }
 
@@ -277,35 +150,44 @@ impl SessionNet for AndroidNet {
     fn as_net(&self) -> &dyn Net {
         self
     }
+    /// リロード時の強制検証（1 ナビゲーションの間だけ true＝`Session::navigate_reload`）。
     fn set_force_revalidate(&self, on: bool) {
-        AndroidNet::set_force_revalidate(self, on);
+        self.net.set_force_revalidate(on);
     }
+    /// `Session` が `engine.load` へ渡すのと **byte 同一**の URL で arm し、load 後に `None` で
+    /// 解除する（arm の寿命は 1 ナビゲーション）。解除時に pending を消さない理由は
+    /// `fetchmin::NetState::arm_egress_gate`。
     fn arm_egress_gate(&self, top_url: Option<&str>) {
-        AndroidNet::arm_egress_gate(self, top_url);
+        self.net.arm_egress_gate(top_url);
     }
     fn take_pending_request(&self) -> Option<RequestSpec> {
-        AndroidNet::take_pending_request(self)
+        self.net.take_pending_request()
     }
     fn set_egress_once(&self, once: OnceDecision) {
-        AndroidNet::set_egress_once(self, once);
+        self.net.set_egress_once(once);
     }
     fn set_egress_policy(&self, host: &str, policy: EgressPolicy) {
-        AndroidNet::set_egress_policy(self, host, policy);
+        self.net.set_egress_policy(host, policy);
     }
     fn request_log(&self) -> Vec<RequestRecord> {
-        AndroidNet::request_log(self)
+        self.net.request_log()
     }
     fn cookie_policy_list(&self) -> Vec<(String, CookiePolicy)> {
-        AndroidNet::cookie_policy_list(self)
+        self.net.cookie_policy_list()
     }
     fn cookie_views(&self) -> Vec<CookieView> {
-        AndroidNet::cookie_views(self)
+        self.net.cookie_views()
     }
     fn set_cookie_policy(&self, host: &str, policy: CookiePolicy) {
-        AndroidNet::set_cookie_policy(self, host, policy);
+        self.net.set_cookie_policy(host, policy);
     }
+    /// 再送（roadmap/23 §4.4・意味論は `fetchmin::NetState::fetch_spec`＝`HostNet` と同一）。
     fn fetch_spec(&self, spec: &RequestSpec) -> Result<Response, NetError> {
-        AndroidNet::fetch_spec(self, spec)
+        let mut connector = AndroidConnector {
+            tls_config: self.tls_config.clone(),
+        };
+        let res = self.net.fetch_spec(&mut connector, now_unix(), spec);
+        Ok(to_hal_response(res.map_err(map_err)?))
     }
 }
 
@@ -320,24 +202,17 @@ impl Net for AndroidNet {
         // 有効化する（roadmap/21 §5）。`engine.load` は同じ url を `net.fetch` へ素通しするので
         // top-level のみに効き、サブリソース（CSS/画像・`load_image`）は非対話 strip になる。
         // ここが唯一の choke point（テストが直接呼ぶ `run_fetch` に置くと引数が全テストへ波及する）。
-        let interactive = self.armed.borrow().as_deref() == Some(url);
-        self.egress.borrow_mut().interactive = interactive;
-        // state / jar / egress は別 RefCell ゆえ同時 borrow_mut で衝突しない。
-        let mode = if self.force_revalidate.get() {
-            fetchmin::Mode::ForceRevalidate
-        } else {
-            fetchmin::Mode::Normal
-        };
+        self.net.begin_fetch(url);
+        // state / jar / egress / log は別 RefCell ゆえ同時 borrow_mut で衝突しない。
         let r = fetch_with_state(
-            &mut self.state.borrow_mut(),
-            &mut self.jar.borrow_mut(),
-            &mut self.egress.borrow_mut(),
-            &mut self.log.borrow_mut(),
+            &mut self.net.state.borrow_mut(),
+            &mut self.net.jar.borrow_mut(),
+            &mut self.net.egress.borrow_mut(),
+            &mut self.net.log.borrow_mut(),
             &mut connector,
             url,
-            mode,
+            self.net.mode(),
         );
-        self.cap_log();
         match &r {
             Ok(resp) => log::debug!(
                 "AndroidNet::fetch ok final_url={} body_len={}",
@@ -346,8 +221,8 @@ impl Net for AndroidNet {
             ),
             Err(e) => log::warn!("AndroidNet::fetch error={:?}", e),
         }
-        // once は 1-fetch 限定（消費有無に関わらずリセット・単一 engine thread で race なし）。
-        self.egress.borrow_mut().once = None;
+        // once のリセット（1-fetch 限定）とログの詰め。
+        self.net.end_fetch();
         r
     }
 }
@@ -1485,26 +1360,6 @@ mod tests {
     }
 
     /// リングバッファは**先頭から**捨てる（新しい記録を残す）。
-    #[test]
-    fn cap_log_drops_oldest() {
-        let mut log: Vec<RequestRecord> = (0..5)
-            .map(|i| RequestRecord {
-                url: alloc::format!("http://e/{i}"),
-                final_url: String::new(),
-                disposition: Disposition::Network,
-                redirected: false,
-                status: 200,
-                body_len: 0,
-                spec: None,
-            })
-            .collect();
-        cap_log_vec(&mut log, 3);
-        assert_eq!(log.len(), 3);
-        assert_eq!(log[0].url, "http://e/2", "古いものから捨てる");
-        cap_log_vec(&mut log, 10);
-        assert_eq!(log.len(), 3, "上限未満は触らない");
-    }
-
     /// 再送（`about:request/nocookie/*` 相当）が **実際に wire を変える**＋ログが増える。
     /// 編集の適用は `pagemin::apply_resend`＝host と同一実装を通す。
     #[test]
