@@ -1,6 +1,6 @@
 # 全体像 — 鉄律・三層構造・移植戦略 [2026-7-16-index]
 
-> 状態: 実3 検証済 · 最終更新: 2026-07-17 · SoT: このdoc（MVP 検証記録は [`implement/09`](../../implement/09_mvp_verification.md)。Android 移植・動画は roadmap で育成中）
+> 状態: 実3 検証済 · 最終更新: 2026-12-04 · SoT: このdoc（MVP 検証記録は [`implement/09`](../../implement/09_mvp_verification.md)。Android 移植・動画は roadmap で育成中）
 > **核心**: 移植性が最上位。`#![no_std]` のエンジン + 薄い HAL + shell の三層に分け、まず macOS ホストで完成させる。Android 4 移植は「HAL と shell をもう一組実装するだけ」に還元する。
 > 前提知識: [`DEVELOPMENT.md`](../DEVELOPMENT.md)（開発規約）・[`GLOSSARY.md`](../GLOSSARY.md)（用語）。パイプラインの中身は [`01`](01_engine_pipeline.md)、HAL 契約は [`02`](02_hal_contract.md)。
 
@@ -40,7 +40,7 @@ flowchart TD
 
 依存方向は常に「shell → エンジン、shell/エンジン → HAL trait」の一方向（HAL 側から上への逆流なし）。HAL の具体実装は shell が起動時に注入する。
 
-## 3. クレート構成と依存方向 [2026-7-16-index]
+## 3. クレート構成と依存方向 [2026-7-16-index][2026-12-4-shell-shared]
 
 | クレート | 区分 | 責務 |
 |---|---|---|
@@ -54,7 +54,10 @@ flowchart TD
 | `imagedec` | no_std+alloc | `<img>` 画像デコード（zune-jpeg/zune-png 委譲・magic bytes 判別・RGBA8 化） |
 | `urlmin` | no_std+alloc | 最小 URL 型・相対→絶対解決・入力衛生（制御文字の除去/encode） |
 | `httpmin` | no_std+alloc | HTTP/1.1 クライアント（GET・redirect/gzip・wire ガード。hal-host/hal-android が socket/TLS を注入） |
-| `fetchmin` | no_std+alloc | Cookie＋HTTP キャッシュの状態層（httpmin を包む） |
+| `fetchmin` | no_std+alloc | Cookie＋HTTP キャッシュ＋egress ポリシーの状態層（httpmin を包む）。両 Net 実装が内側に持つ状態の束 `NetState` もここ |
+| `storemin` | no_std+alloc | キー値の永続（キー字種・temp+rename の atomic put・durability の段・temp 残骸の GC・行指向のフィールド escape）。byte I/O は `RawFs` として OS 側が注入 |
+| `shellmin` | no_std+alloc | shell の永続状態のモデル（ブックマーク・履歴・per-site リソースポリシー）と読み書きの口・ポリシーの適用 |
+| `pagemin` | no_std+alloc | 内部ページ（`about:*`・エラー・egress 同意）の HTML 生成と決定リンクの解釈 |
 | `hal` | no_std | プラットフォーム trait 定義のみ |
 | `engine` | no_std+alloc | パイプライン統合。二段 API: load（URL+Hal→Document）と render（Document+幅→Frame） |
 | `hal-host` | std | ホスト HAL 実装（通信・fs・フォント供給） |
@@ -62,6 +65,18 @@ flowchart TD
 | `shell-host` | std, bin | ウィンドウ・イベントループ・ナビゲーション |
 
 ワークスペースは `crates/` 直下に flat に置く。core 群（[`GLOSSARY`](../GLOSSARY.md) に明示列挙＝上表の `no_std` 行のうち cdylib/bin の OS adapter〔hal-android〕を除く）は **OS 依存を持たない**。外部クレートへの依存は下記「自作と委譲の線引き」の委譲表にある no_std クレート（fontdue 等）に限り、core 群内部の依存はパイプライン順の一方向（html→dom、engine→全段など）。fontdue に依存するのは layout（テキスト計測）と paint（ラスタライズ）で、計測インタフェースは両者で共有する。
+
+### 3.1 両 shell が共有する crate [2026-12-4-shell-shared]
+
+🔗依存: internal-pages-shared（`pagemin`）; shell-state-core（`shellmin`）; android-http-state（`storemin`）
+
+host（`shell-host`）と Android（`hal-android`）は**同じブラウザの 2 つの shell** で、同じ意味で動かなければならない。片方だけ直す改修（実例: Android だけ決定の `record` を捨てる・host だけ egress の arm を解除しない）を構造的に防ぐため、**OS に依らない「解釈と適用」は no_std の共有 crate に置き、shell には OS 依存（画面・入力・JNI・socket/TLS・fs・時刻）と振り分けだけを残す**。
+
+- 共有 crate: `pagemin`（内部ページ）・`shellmin`（shell の永続状態）・`storemin`（永続の正しさ）・`fetchmin::NetState`（Net 実装の HTTP 状態）。これらは core 群と同じく `tools/check.sh` の no_std 純度検査の対象＝std が混ざると Android だけビルド不能になる事故を機械的に止める。
+- **寄せるのは綴りだけでなく解釈と適用まで**: 綴り（URL 定数・直列化）だけを共有して適用を各 shell に残すと、片方が適用を忘れてもテストは全緑になる。
+- **資源予算は寄せない**: ログ上限など OS 依存の量は各 shell が持ち、共有層には引数で渡す（例: fetch ログ上限 host 256・Android 64）。
+- **意味が違うものは寄せない**（例: リンクの当たり判定——Android は同一ページアンカーを返さない）。
+- 依存方向は `pagemin → shellmin → storemin` と `pagemin → fetchmin → httpmin`（逆流・循環なし）。shell が新たに持つ依存辺は共有 crate への辺だけ。
 
 ## 4. 自作と委譲の線引き [2026-7-16-index]
 

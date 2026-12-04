@@ -897,7 +897,7 @@ mod tests {
         )
     }
 
-    /// gate で停止したら**同意ページが描かれ、5 択が実際に hit できる**（roadmap/24 の
+    /// gate で停止したら**同意ページが描かれ、5 択が実際に hit できる**（architecture/01 §7 の
     /// 「描ける」ではなく「押せる」を固定。engine の about: リンク修理が壊れたらここで落ちる）。
     #[test]
     fn gate_renders_consent_page_with_tappable_decisions() {
@@ -1729,7 +1729,7 @@ mod tests {
     /// **Java の入口 URL と `pagemin` の定数が一致している**ことを固定する（独立コードレビュー MI-3）。
     ///
     /// 決定リンクの綴りがずれても native 側は「不正形＝安全 no-op で一覧へ」に倒すので、
-    /// **押せるのに効かない**形で黙って壊れる（roadmap/24 が塞いだ欠陥と同形）。Java 側には
+    /// **押せるのに効かない**形で黙って壊れる（architecture/01 §7 で塞いだ欠陥と同形）。Java 側には
     /// テスト機構が無いため、ソースを読み込んで綴りの一致だけを機械的に見る（drift ガード）。
     #[test]
     fn java_entry_urls_match_pagemin_constants() {

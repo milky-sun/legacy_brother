@@ -421,7 +421,7 @@ public final class BrowserActivity extends Activity
      * <p>⚠️ 綴りのずれ方で失敗の見え方が違う: <b>一覧ページ</b>（{@code about:bookmarks} 等）は
      * ずれるとエラーページで大きく失敗するが、<b>決定リンク</b>（{@code about:bookmark/...}）は
      * prefix さえ合っていれば native 側が「不正形＝安全 no-op で一覧へ」に倒すため、
-     * <b>押せるのに効かない</b>形で黙って壊れる（roadmap/24 が塞いだ欠陥と同形）。
+     * <b>押せるのに効かない</b>形で黙って壊れる（architecture/01 §7 で塞いだ欠陥と同形）。
      * ∴ 綴りは Java 側で持たず、`pagemin` の定数と一致することを
      * {@code hal-android} の {@code java_entry_urls_match_pagemin_constants} が固定する。
      * <p>ロード中（{@code navInFlight}）は {@code loadUrl} が false を返し、パネルも閉じない

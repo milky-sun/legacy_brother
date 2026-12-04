@@ -108,12 +108,19 @@
 
 ### T-08 入口の文書を実装に追いつかせる（architecture 昇格）
 
-- status: `open`
+- status: `done`
 - blockedBy: `—`
 - order: 7
 - 本文: README の crate 構成表と `architecture/00` に `storemin`・`pagemin`・`shellmin` が無い。`roadmap/README.md` の表に 22・23・24 が無く、06（残＝hal-android 配線）と 21（設2）の状態が古い。roadmap/24 は実3 検証済で昇格予約（architecture/01 のリンク契約・00 の crate 一覧・本 doc 撤去）が書かれている。DEVELOPMENT §2.5.1 の昇格チェックリストに従って片付ける。architecture は人間監修の層なので、変更点は完了報告で列挙する（デモ段階の特例 §5.1）。T-04/T-05 で crate の責務が変わるので、それらの後に行う。
 - 受入: ①README・architecture/00 の crate 一覧が `Cargo.toml` の members と一致 ②roadmap/README の表が roadmap/ の実ファイルと一致し状態が各 doc の状態行と一致 ③roadmap/24 の昇格予約 4 点が済む
 - SoT: README・architecture/00・01・roadmap/README・GLOSSARY
+- 結果 2026-12-04:
+  - crate 一覧: README と `architecture/00 §3` に `storemin`・`shellmin`・`pagemin` を足し、`fetchmin` に `NetState` を書いた。`architecture/00` に新節 **§3.1 両 shell が共有する crate**（解釈と適用まで寄せる・資源予算は寄せない・意味が違うものは寄せない）を置いた。GLOSSARY の「core 群」を `tools/check.sh` の `CORE` と一致させた
+  - roadmap/24 の昇格: ①`architecture/01 §7` に「内部生成ページの `about:` href は verbatim」の契約と理由を追記し、「http/https/file のみ」は基底がパースできるページに適用と明記 ②crate 一覧（上記）③GLOSSARY の在処を architecture へ張り替え ④roadmap/24 を撤去。§1（欠陥の実測）と §4（検証計画）は `implement/35` 付録 A へ、§5 の backlog は `04_backlog` へ移した。参照はコード 9 か所（Cargo.toml・コメント）と implement/35〜37・roadmap/21・22・memory を張り替え、日付つきの handoff は当時の記録として残した
+  - `roadmap/README.md`: 22・23 を足し、各行の状態を doc の状態行に合わせた（02 実装中・06 実3・20 設3=実3）。21・22・23 は**状態行そのものが設計時点のまま**（phasing は実装・検証済）なので「⚠️ T-14」と注記した
+  - 既存のリンク切れ 1 件（`04_backlog` の `GLOSSARY.md` 相対パス）を直した
+- 実測 2026-12-04: README・architecture/00 の crate 一覧と `Cargo.toml` の members の差 0（スクリプトで照合）。roadmap/ の実ファイルと索引の差 0。変更した 14 文書の相対リンク切れ 0。`tools/check.sh` 全通過
+- 承継: roadmap/06・20・21・22・23 の状態行の更新と architecture 昇格は T-14 へ
 
 ## 実機（KYV43）
 
@@ -140,7 +147,7 @@
 
 - status: `open`
 - blockedBy: `—`
-- order: 9
+- order: 10
 - 本文: 後続 hop の spec のログ化／same-site 再付与の enforce／内部ページの `#` アンカー／内部ページを履歴（戻るスタック）に積まないかの検討。着手時に個別タスクへ分ける。
 - 受入: 着手時に分けたタスクごとに書く
 - SoT: roadmap/23・roadmap/24
@@ -149,7 +156,7 @@
 
 - status: `open`
 - blockedBy: `—`
-- order: 10
+- order: 11
 - 本文: `add_blacklist_url`／`promotion_suggestions` に production の呼び手が無い。あわせて「ユーザー明示の全取得が blacklist を上書きする」非対称を再判断する（両 shell 対称）。
 - 受入: 着手時に書く
 - SoT: roadmap/22
@@ -158,10 +165,19 @@
 
 - status: `open`
 - blockedBy: `—`
-- order: 11
+- order: 12
 - 本文: ビューポート描画は大物で設計から。POST・Referer は `hal::Net` trait の変更で engine に波及する。どちらも roadmap に起票してから着手する。
 - 受入: 着手時に書く
 - SoT: roadmap（新規）
+
+### T-14 検証済みの roadmap（06・20・21・22・23）を Repo 接地で状態更新し architecture へ昇格する
+
+- status: `open`
+- blockedBy: `—`
+- order: 9
+- 本文: roadmap/21・22・23 の状態行は「設2（設計＋設計レビューまで）」のままだが、§7 の phasing は大半が実装・検証済（GLOSSARY の closure 台帳と実コード）。06 は実3・20 は設3=実3 で昇格待ち。DEVELOPMENT §2.5 の「状態は Repo で判定」に沿って状態行を更新し、検証済み部分は §2.5.1 の昇格チェックリストで architecture/00・01・02 へ吸収する（handoff 2026-08-29「site-policy 系（21/22/23）は検証後に architecture/00・02 へ吸収予定」）。未実装の残（22 の blacklist 作成 UI＝T-11 など）は roadmap に残す。architecture は人間監修の層なので、変更点は完了報告で列挙する。
+- 受入: ①各 doc の状態行が Repo の実装と一致 ②昇格した節が architecture にあり roadmap 側の節は撤去 ③GLOSSARY の在処が更新 ④相対リンク切れ 0
+- SoT: architecture/00〜02・roadmap/README・GLOSSARY
 
 ## 判断待ち
 
@@ -169,7 +185,7 @@
 
 - status: `done`
 - blockedBy: `—`
-- order: 12
+- order: 13
 - 本文: README は「MIT」だが LICENSE ファイルが無い。`docs/reference/uBlock-master`（1049 ファイル・GPLv3）が commit されている。公開・配布するなら LICENSE を置き、uBlock の扱い（取り除いて参照リンクにする／残して扱いを明記する）を決める。DEVELOPMENT §2.1 では `design/reference/` が外部素材の置き場で、`docs/reference/` は routing に無い。
 - 受入: user の裁定が本文にあり、それに沿って LICENSE と配置が直っている
 - SoT: README・DEVELOPMENT §2.1

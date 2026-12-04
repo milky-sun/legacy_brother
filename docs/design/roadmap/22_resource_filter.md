@@ -29,7 +29,7 @@
   ⚠️ **as-built（closure `android-diagnostics`・2026-08-29）**: Cookies／Network は**タブにしない**。
   **内部ページ**（`about:cookies`／`about:network`）として出し、パネルは**そこへの入口ボタン 2 つ**だけを持つ。
   理由＝タブにすると同じ表を Java でもう一度書くことになり host（shell-host）と drift する
-  （共有 crate `pagemin` を作った理由そのもの＝[`roadmap/24 §3`](24_internal_pages.md)）。
+  （共有 crate `pagemin` を作った理由そのもの＝[`architecture/00 §3.1`](../architecture/00_overview.md)）。
   「app_icon → この site の制御＋診断」という入口設計は保たれる。詳細＝[`implement/36 §1.6`](../../implement/36_android_diagnostics_plan.md)。
 - **前向き設計（ユーザー指定）**: 将来 **パネルから DOM/リソース項目 → 生ページの表示要素へ飛ぶ**（inspect element 相当）。これは engine に **ノード→矩形（ページ座標）の read-only getter** が要る（座標→ノードの `hit_*` の逆）。取得後 shell が `scrollTo`（#anchor と同型・既存）＋ハイライト overlay。**engine getter 追加＝engine 無改変ではなくなる**ので後段（§7）。
 

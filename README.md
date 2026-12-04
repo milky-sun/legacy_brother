@@ -32,7 +32,9 @@ hal-host（rustls・std::fs）/ hal-android（JNI）
 | `layout` / `paint` | no_std+alloc | ボックスツリー・整形 / ディスプレイリスト → RGBA |
 | `imagedec` | no_std+alloc | 画像デコード（JPEG/PNG 委譲・RGBA8 化） |
 | `urlmin` | no_std+alloc | 最小 URL 型・相対→絶対解決・入力衛生 |
-| `httpmin` / `fetchmin` | no_std+alloc | HTTP/1.1 クライアント / Cookie＋キャッシュ状態層 |
+| `httpmin` / `fetchmin` | no_std+alloc | HTTP/1.1 クライアント / Cookie＋キャッシュ＋egress の状態層 |
+| `storemin` | no_std+alloc | キー値の永続の正しさ（atomic put・durability・temp の GC） |
+| `shellmin` / `pagemin` | no_std+alloc | 両 shell が共有する永続状態（ブックマーク・履歴・リソースポリシー）/ 内部ページ（`about:*`）の生成と決定リンクの解釈 |
 | `hal` | no_std | プラットフォーム trait 定義のみ |
 | `engine` | no_std+alloc | パイプライン統合。二段 API（`load`: URL→Document / `render`: Document→Frame） |
 | `hal-host` | std | ホスト HAL 実装（rustls 通信・fs・フォント供給） |

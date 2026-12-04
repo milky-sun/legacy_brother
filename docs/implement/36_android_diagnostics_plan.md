@@ -1,6 +1,6 @@
 # implement/36 — Android の診断/操作ページ（about:network・about:cookies）
 
-> 状態: 実3 検証済（実機 KYV43・2026-08-29） · 最終更新: 2026-08-29 · SoT: [`roadmap/24`](../design/roadmap/24_internal_pages.md)（内部ページ機構＝§3 の「第 2 弾」）＋[`roadmap/21 §4`](../design/roadmap/21_site_policy.md)（cookie policy）＋[`roadmap/22 §2・§7.3`](../design/roadmap/22_resource_filter.md)（パネルの役割・Network/Cookies の phasing＝**本 closure で意図的に逸脱する相手**）＋[`roadmap/23 §4.3-4.4`](../design/roadmap/23_request_spec.md)（net-inspector／forward）。本 doc は実装記録。
+> 状態: 実3 検証済（実機 KYV43・2026-08-29） · 最終更新: 2026-08-29 · SoT: [`architecture/00 §3.1`](../design/architecture/00_overview.md)（共有 crate）＋[`GLOSSARY`](../design/GLOSSARY.md) `internal-pages-shared`（`pagemin` の「第 2 弾」）＋[`roadmap/21 §4`](../design/roadmap/21_site_policy.md)（cookie policy）＋[`roadmap/22 §2・§7.3`](../design/roadmap/22_resource_filter.md)（パネルの役割・Network/Cookies の phasing＝**本 closure で意図的に逸脱する相手**）＋[`roadmap/23 §4.3-4.4`](../design/roadmap/23_request_spec.md)（net-inspector／forward）。本 doc は実装記録。
 > **これは何か**: closure **`android-diagnostics`** の実装計画。host（shell-host）にしか無かった 2 つの内部ページ——`about:network`（通信ログ＋再送）と `about:cookies`（per-host cookie 可否）——を **Android でも出す**。ページ生成は前段 closure **`internal-pages-shared`**（commit `19bee26`）で `pagemin` へ移設済みなので、本 closure は **Android 側に「読む口」と「傍受」と「入口」を足す**。
 > **進め方**: 設計は独立レビュー APPROVE を条件に人間 ratify を待たず進める（[`DEVELOPMENT §5.1`](../design/DEVELOPMENT.md) のデモ段階特例）。ただし §1.6 は **roadmap（人間監修層）からの意図的逸脱**を含むので、逸脱の内容と理由を roadmap 側へ明記して残す。
 > 実機＝KYV43 / Android 7.1.2 / API25（serial `179609313184`）。
@@ -109,7 +109,7 @@ policy host と合流する。
   理由＝タブにすると同じ表を Java でもう一度書くことになり host と drift する（`pagemin` を作った理由そのもの）。
   roadmap/22 §2 の「app_icon → この site の制御＋**診断**パネル」という入口設計は保たれる。**§2 と §7.3 の両方**を
   更新する（§7.3 だけだと §2 の記述が残って矛盾する）。
-- ⚠️ **アドレスバー直打ちに依存しない**ことが要件（tap しか入力手段が無い＝roadmap/24 §1 の欠陥と同じ理由）。
+- ⚠️ **アドレスバー直打ちに依存しない**ことが要件（tap しか入力手段が無い＝implement/35 付録 A.1 の欠陥と同じ理由）。
 - 内部ページ間の相互リンクは**張らない**（`pagemin` のページを片方の shell の都合で変えない）。入口はパネルに一本化。
 - ロード中（`navInFlight`）は `loadUrl` が false を返し**パネルも閉じない**＝「何も起きていない」ことが見えるので、
   `onOpenPage` はそのまま何もしない。
@@ -244,7 +244,7 @@ BACK でアプリが終了する**（1 ページ消える）。
   非対称・logcat は `redact_query` でクエリを落とすがページはしない）。host から継承した挙動で本 closure では変えない。
 - 再送結果ページの描画（host と同じく「ログの新しい行で見る」だけ）。
 - cookie 個別削除・`EgressPolicy` を `Prompt` に戻す UI（host にも無い）。
-- 内部ページの `#` アンカー（roadmap/24 §5 の残余）。
+- 内部ページの `#` アンカー（[`roadmap/04_backlog`](../design/roadmap/04_backlog.md)）。
 - §1.2 の残余: 内部ページは arm しないので `clear_pending` も走らず、直前 gate の spec がガード内に残る（実害なし）。
 
 ## 5. 想定リスク

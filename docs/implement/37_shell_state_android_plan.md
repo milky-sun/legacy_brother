@@ -1,6 +1,6 @@
 # implement/37 — shell 永続状態の共有化と Android 配線（ブックマーク・履歴・リソースポリシー）
 
-> 状態: 実3 検証済（実機 KYV43・2026-08-29。独立設計レビュー REQUEST_CHANGES→Blocker 1・Major 5・Minor 11・Nit 5＝§7／独立コードレビュー REQUEST_CHANGES→Major 3・Minor 4・Nit 4＝§9 を全件回収。as-built は §8） · 最終更新: 2026-08-29 · SoT: [`roadmap/24 §3`](../design/roadmap/24_internal_pages.md)（内部ページ crate の「残＝shell 固有型に依存するページの置き場」）＋[`roadmap/22 §4・§7.2`](../design/roadmap/22_resource_filter.md)（リソースポリシーのデータモデルと Android 配線）＋[`roadmap/06 §8`](../design/roadmap/06_http_state.md)（永続の共有機構）。本 doc は実装 Plan＋as-built（§8）。
+> 状態: 実3 検証済（実機 KYV43・2026-08-29。独立設計レビュー REQUEST_CHANGES→Blocker 1・Major 5・Minor 11・Nit 5＝§7／独立コードレビュー REQUEST_CHANGES→Major 3・Minor 4・Nit 4＝§9 を全件回収。as-built は §8） · 最終更新: 2026-08-29 · SoT: [`architecture/00 §3.1`](../design/architecture/00_overview.md)（旧 roadmap/24 §3）（内部ページ crate の「残＝shell 固有型に依存するページの置き場」）＋[`roadmap/22 §4・§7.2`](../design/roadmap/22_resource_filter.md)（リソースポリシーのデータモデルと Android 配線）＋[`roadmap/06 §8`](../design/roadmap/06_http_state.md)（永続の共有機構）。本 doc は実装 Plan＋as-built（§8）。
 > **これは何か**: closure **`shell-state-core`**（前段・host 完結）と **`android-shell-state`**（後段・Android 配線＋実機検証）の実装計画。host にしか無い **shell 永続状態**——ブックマーク・閲覧履歴・per-site リソースポリシー——を **no_std core crate へ昇格**し、Android の shell（`hal-android`）が同じモデル・同じページ・同じ enforce で動くようにする。
 > **禁じ手（先に宣言）**: `crates/shell-host/src/resource_policy.rs`（370 行）を **Java へ再実装しない**。ポリシーの評価・掃除・昇格提案は no_std 純粋計算であって OS 依存が無く、2 実装に割ると「片方だけ直る」バグ族（[`DEVELOPMENT §4.1-4`](../design/DEVELOPMENT.md)）に必ず落ちる。Java に置くのは**入口のボタン**だけ。
 > **進め方**: [`DEVELOPMENT §5.1`](../design/DEVELOPMENT.md) のデモ段階特例（独立レビュー APPROVE＋ログ機構）に従う。
@@ -35,7 +35,7 @@ net の状態層にも属さない。既存 crate のどれに置いても意味
 （フィールドのエスケープ＝§1.2）・`engine`＋`hal`（ポリシーの**適用**＝画像取得のゲート・§1.6）。
 `pagemin → shellmin` の辺を 1 本足す（逆流・循環なし）。
 
-**なぜ「解釈」だけでなく「適用」も入れるか**: 先行 closure の教訓（[`roadmap/24 §3`](../design/roadmap/24_internal_pages.md)・
+**なぜ「解釈」だけでなく「適用」も入れるか**: 先行 closure の教訓（[`architecture/00 §3.1`](../design/architecture/00_overview.md)・
 `parse_resend` と `apply_resend` を分けると片方だけ範囲ガードが外れる）。ポリシー判定（`is_blacklisted`）と
 その適用（どの画像を取るか）が別 crate に散ると、「Android だけ blacklist を無視して全部取る」が
 テスト全緑のまま起こる。
@@ -276,7 +276,7 @@ host の対応操作は既存 **Cmd+Shift+I**（`ToggleAutofetchSite`。Cmd+I �
 
 - [`roadmap/22 §4`](../design/roadmap/22_resource_filter.md): 永続キー名（`resource_policy`→`resource_policy_v1`）と
   直列化形式（serde_json→行指向 `v1`）、Android 配線の as-built。
-- [`roadmap/24 §3`](../design/roadmap/24_internal_pages.md): 「残: `bookmarks_page`/`history_page` は型の置き場を
+- 旧 roadmap/24 §3（2026-12-04 に [`architecture/00 §3.1`](../design/architecture/00_overview.md) へ昇格）: 「残: `bookmarks_page`/`history_page` は型の置き場を
   決めてから」を解消（`shellmin` に置いた、と記す）＋pagemin のモジュール一覧に `bookmarks`/`history` を追加。
 - [`GLOSSARY`](../design/GLOSSARY.md): closure 台帳へ `shell-state-core`／`android-shell-state`、`shellmin` の在処。
 - [`architecture/00 §クレート構成`](../design/architecture/00_overview.md): 昇格予約済みの `pagemin` 追記と同時に

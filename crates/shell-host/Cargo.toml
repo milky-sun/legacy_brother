@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 engine = { path = "../engine" }
-# 内部ページ（エラー/egress 同意）の HTML と決定リンクの解釈＝Android shell と共有（roadmap/24）
+# 内部ページ（エラー/egress 同意）の HTML と決定リンクの解釈＝Android shell と共有（architecture/00 §3.1）
 pagemin = { path = "../pagemin" }
 # shell 永続状態のモデル（ブックマーク・履歴・リソースポリシー）＝Android shell と共有（implement/37）
 shellmin = { path = "../shellmin" }

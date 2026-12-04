@@ -5,7 +5,7 @@
 
 - [デモ段階の ratify 特例](demo-phase-ratify-waiver.md) — レビュー APPROVE＋ログ機構で人間 ratify 不要（正典=DEVELOPMENT §5.1）。対象 OS 下限は Android 4.4+/API19 に user 確定（2026-07-17）
 - [Android ビルドツールチェーン](android-build-toolchain.md) — NDK r25/JBR(javac)/build-tools の所在。Gradle 無し→APK は hand-roll。§実機テストの型（screencap+pull・adb reverse）。**§API19 機体は調達不可確定（2026-08-29）＝実機は API25 が下限**。**§実機駆動は VIEW インテント**（`am start -a VIEW -d <url>`・IME 入力に頼らない）＋受信ヘッダを echo する自作サーバ
-- [内部ページのリンクが消えていた欠陥](internal-pages-link-defect.md) — about: ページの決定リンクは engine で落ちていた（3 closure の UI 導線が元から押せない）。修理＝make_link の about: 限定素通し／再発防止＝「押せる」テスト（正典=roadmap/24）
+- [内部ページのリンクが消えていた欠陥](internal-pages-link-defect.md) — about: ページの決定リンクは engine で落ちていた（3 closure の UI 導線が元から押せない）。修理＝make_link の about: 限定素通し／再発防止＝「押せる」テスト（正典=architecture/01 §7）
 - [共有 crate に何を寄せるか](shared-crate-scope-lens.md) — 綴りだけでなく**解釈と適用**まで一緒に寄せる（片方だけ変える改修を目に入れる）／**資源予算（ログ上限等）は寄せない**＝OS 依存の量。別値なら両側 const に逆参照コメント（出自=internal-pages-shared/android-diagnostics 2026-08-29）
 - [実機回帰の判別力](device-regression-discrimination.md) — 試験できる状況はサーバ側で作る／判定は**受信側のログ**で取る／**修正だけ revert した APK で落ちる**ことまで確認して初めて判別力がある（出自=android-diagnostics 2026-08-29）
 - [永続化 atomic 化のレビュー観点](atomic-persistence-review-lens.md) — crash consistency と durability の分離／**再生成可能データに fsync を課さない**／**検出と fail-fast は別判断**／**壊れ方が OS に依らないなら共有 crate へ**／temp orphan の GC（正典=DEVELOPMENT §4.1・出自=roadmap/16 レビュー 2026-07-21＋closure android-http-state 2026-08-29）
@@ -22,7 +22,7 @@
   - **`shell-state-core`（前段・host 完結）**: ブックマーク・履歴・per-site リソースポリシーを **新 no_std crate `shellmin`** へ昇格（`resource_policy.rs` 370 行を Java へ再実装しない根本対策）。直列化は **serde_json→行指向 `v1`**、escape は `storemin::escape_field` へ一本化。移行は host 限定（[[serialization-format-migration]]）。ページは `pagemin` へ移設し**旧実装との byte 同一を同居 commit で実測**（[[refactor-test-set-diff]]）。
   - **`android-shell-state`**: Android で永続が効く（内部ページ `about:bookmarks`/`about:history`＋確認ページ、決定リンク、狭い JNI トグル 2 つ、Java は入口 4 ボタンのみ）。⚠️**確認ページを決定 prefix の下に置くと無限再帰**（[[decision-link-reentry-trap]]）。
   - **レビューが効いた点**: 設計レビュー Blocker＝「Android にブックマーク追加の入口が無い」（機能が丸ごと不達）。コードレビュー Major 3＝**⟳ が履歴を記録**（畳み込みが偶然マスク）・**gate 決定が record を捨てる**（Java は正しく引き継いでいた）・**トグル経路の blacklist 尊重が無テスト**。回収 9 種＋当初 12 種のミューテーションで判別力を確認。
-  - **次のおすすめ順＝①実機で回収分の再確認 ②architecture 昇格（roadmap/24 は実3・crate 一覧に pagemin/storemin/shellmin）③host follow-up ④blacklist 作成 UI（P2 policy-panel の残）⑤C ビューポート描画／POST・Referer**。
+  - **次のおすすめ順＝①実機で回収分の再確認 ②architecture 昇格（2026-12-04 に roadmap/24 を昇格・撤去済＝docs/Task.md T-08）③host follow-up ④blacklist 作成 UI（P2 policy-panel の残）⑤C ビューポート描画／POST・Referer**。
   - ⚠️既知フレーク＝並列複数 crate 実行で稀に shell-host 永続テストが env ベース TestProfile 競合で失敗（`--test-threads=1` は常緑）。
 
 ## 過去 handoff（新しい順・各 §1-6 自己完結・詳細は当該 doc）

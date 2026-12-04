@@ -1,4 +1,4 @@
-//! `about:egress` — cross-site egress の同意ページ（roadmap/21 §5・roadmap/24 §3）。
+//! `about:egress` — cross-site egress の同意ページ（roadmap/21 §5・architecture/00 §3.1）。
 //!
 //! gate で停止した hop の「何を運ぶか」を開示して 5 択を選ばせる。決定リンクの綴りは
 //! [`EgressDecision`] が唯一の正（生成側と解釈側が同じ 1 箇所を共有する）。

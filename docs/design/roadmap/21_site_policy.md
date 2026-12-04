@@ -92,7 +92,7 @@ cookie 可否と自動取得は既存フックへの gate 追加で素直に済�
 
 ### Android の実装（as-built・closure `egress-consent-android`） [2026-8-29-egress-consent-android]
 
-🔗依存: android-http-state（Android を fetchmin 経路へ載せた＝[`roadmap/06 §8.1`](06_http_state.md)）; internal-pages（内部ページのリンク解決＝[`roadmap/24`](24_internal_pages.md)）
+🔗依存: android-http-state（Android を fetchmin 経路へ載せた＝[`roadmap/06 §8.1`](06_http_state.md)）; internal-pages（内部ページのリンク解決＝[`architecture/01 §7`](../architecture/01_engine_pipeline.md)）
 
 Android も **本節の確定契約どおり**に動く（2026-08-29・実機 KYV43 検証済・[`implement/35`](../../implement/35_egress_consent_android_plan.md)）。
 `android-http-state` の時点で残っていた逸脱（同意 UI が無いため top-level でも silent strip・

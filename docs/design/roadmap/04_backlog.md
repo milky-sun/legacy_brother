@@ -9,13 +9,14 @@
 | ~~細粒度ポリシー層~~（[`21`](21_site_policy.md) へ起票済） | cookie/redirect/リソース種別の per-site ユーザーポリシー＋egress 同意（次ホストへ運ぶ cookie/param を提示し go/no-go/データ除去。[`19 §3 哲学2・§5.3`](19_threat_hardening.md)・fuchrome T-08/T-11 を一体化）。**設計＋独立設計レビュー APPROVE 済（2026-07-22・closure `site-policy`）**・実装は §7 の 3 phasing（autofetch-policy／cookie-policy／egress-consent） | architecture/00 shell 層・02 §Net/§HTTP 状態層 |
 | ビューポート単位描画 | 全ページ RGBA から脱却し、スクロール時に必要域だけ再描画（2D カリング＋パン UI＋状態/リソース分離〔Status のみ永続・Resource は再取得〕＋viewport 詐称〔JS 時〕＝[`19 §3 哲学3・§7`](19_threat_hardening.md)） | architecture/01 §描画 |
 | CSS 拡張 | セレクタ・プロパティの追加（`position`・flex の一部等） | architecture/01 §CSS |
-| CSS `!important` | origin/詳細度と直交する優先度軸（inline-style 昇格時に逸脱明示・[`GLOSSARY inline-style`](GLOSSARY.md)） | architecture/01 §CSS |
+| CSS `!important` | origin/詳細度と直交する優先度軸（inline-style 昇格時に逸脱明示・[`GLOSSARY inline-style`](../GLOSSARY.md)） | architecture/01 §CSS |
 | テーブル拡張 | ~~`rowspan`~~・~~`border-collapse`~~（いずれも architecture/01 §4 へ実装/昇格済＝closure table-rowspan/table-borders）・`<caption>`/`<colgroup>`/`<col>`・`table-layout:auto`（table-layout 昇格の scope 外） | architecture/01 §レイアウト |
 | CJK 精緻化（字形・韓国語） | 「CJK は一級市民」（[`DEVELOPMENT §1.2`](../DEVELOPMENT.md)）の精緻化＝①地域別字形（簡体/繁体/日本字形の Han 統合差）の lang 対応フォント選択（現 FontProvider は単一 `sans_font()`＝trait 変更）②韓国語ハングルの折り返し（`is_cjk` の range 外）＋分かち書き。中韓レガシー charset は「charset 拡張」行に既出 | architecture/02 §FontProvider・01 §レイアウト |
 | 禁則の分離禁則・追い込み | 追い込み（前行末を繰り下げ＝現状の追い出しの代替）。**注（2026-07-22 調査）**: 「分離禁則」の主眼は既に充足済＝非 CJK・非空白は Latin word バッファに集約されるため（`inline.rs::collect_units:178-195`）、**数字桁区切り "1,000" も連続約物 "……"/"‥‥"（`…`=U+2026・`‥`=U+2025 は is_cjk 範囲外）も既に 1 Word で分割されない**。残りは追い込み（追い出しの代替＝別 justification 戦略・大がかり）と単独 `…` の行頭特殊扱い等の微差のみ＝低価値。着手時は scope を明確化すること（kinsoku 昇格の scope 外） | architecture/01 §レイアウト |
 | charset 拡張 | 宣言なしレガシーの統計自動判定・~~UTF-16~~（BOM 付きは実装/昇格済＝architecture/01 §2・BOM 無しは残）・ISO-2022-JP・中韓レガシー（Big5/GBK/EUC-KR）（charset-decode 昇格の scope 外） | architecture/01 §HTML パース契約 |
 | ページ内リンク拡張 | ~~Android の実アンカースクロール UI~~（実装済＝`hit_anchor`+JNI `hitAnchor`+`EngineThread.scrollTo`・2026-07-22・[`implement/24`](../../implement/24_anchor_android_plan.md)）・cross-page `path#foo` の遷移後スクロール・空 `<a name>`/インライン id の解決・スクロールアニメーション（現状は即時ジャンプ）（in-page-anchor 昇格の scope 外・要 layout の run→要素 index） | architecture/01 §URL 解決・roadmap/02 |
 | フォーム部品オーバーレイ | input/button/select を動画と同型の「プラットフォームオーバーレイ矩形」で借用（HAL trait 化しない＝shell 層責務。パターンは [`03_video.md §2`](03_video.md) が確立） | architecture/01 §描画・02 §1 shell 層 |
+| 内部ページの拡張（旧 roadmap/24 §5） | ①**内部ページの `#` アンカー**（基底パース不能ページでは同一ページアンカーが落ちる＝`make_link` が生 `final_url` を持たないため署名変更が要る）②内部ページの体裁（CSS・ボタン風）③`about:about`（一覧）とヘルプ ④`urlmin` に opaque scheme（`scheme:opaque-part`）を入れる案——`resolve` 契約の再設計が要り cache キー・cookie domain・egress 分類へ波及するので、要るまで採らない | architecture/01 §URL 解決 |
 | タブ | 複数ページの開閉・切り替え（shell 層） | architecture/00 §三層構造 or 新 doc |
 | 検索バー統合 | アドレスバー入力を検索エンジンへフォールバック | architecture/00（shell 層） |
 | doc_skew_check tool | 設計日タグ・⚠️・🔗依存 の機械チェック（kagemusha 移植） | tools/＋DEVELOPMENT §2.5.1 |

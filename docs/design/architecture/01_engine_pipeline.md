@@ -65,14 +65,18 @@ flowchart LR
 - **MVP の描画モデル**: ページ全体（**高さ上限付き**）を一枚の RGBA に描き、shell がスクロール位置に応じて窓へスライス blit する。高さ上限はメモリ保護のための必須ガード（[`DEVELOPMENT §4.1`](../DEVELOPMENT.md)）で、目安 8192px（幅 720 で約 23MB）——定数として一元宣言する。上限で切り詰めた場合は出力の truncated フラグで伝える（§engine API）。ビューポート単位の再描画は backlog。
 - **ピクセル形式は RGBA を正準とする**（将来の半透明合成に備える意図的な選択。[`却下案`](../却下案.md)）。表示先の形式（softbuffer は 0RGB の u32）への変換は shell の blit 時に行う。
 
-## 7. URL 解決 [2026-7-16-url-resolution][2026-7-21-url-hygiene][2026-7-21-in-page-anchor]
+## 7. URL 解決 [2026-7-16-url-resolution][2026-7-21-url-hygiene][2026-7-21-in-page-anchor][2026-12-4-egress-consent-android]
 
 - `urlmin` が最小 URL 型（scheme・host・port・path・query）と**相対→絶対解決**（RFC 3986 のサブセット: 絶対 URL・`//` 開始・`/` 開始・相対パス・`..` 正規化）を提供する。
 - リンククリック時の遷移先計算に必須。解決の基底は**リダイレクト後の最終 URL**（HAL の Net が返す。[`02 §trait 契約`](02_hal_contract.md)）。
 - **入力衛生（URL 層でのインジェクション無害化）**: `urlmin` が parse/resolve 入口で ASCII タブ/改行（U+0009/000A/000D）を除去し（CRLF 注入 CWE-93 を無害化）、http/https の path/query の C0 制御・空白・DEL を percent-encode、host に禁止バイトがあれば拒否する（非 ASCII と既存 `%XX` は温存）。`file://` は消費側が literal path で読むため encode 免除。これで wire への制御文字混入を URL 型の時点で塞ぐ（下流 httpmin の wire ガードは defense-in-depth で残置）。
 - 既存 `url` クレートは std 依存のため不採用（[`却下案`](../却下案.md)）。
 - `file://` は host 空の URL として表現し、相対解決の対象に含める（ローカル HTML のテスト経路）。
-- **辿るのは http / https / file のみ**: `mailto:`・`javascript:` 等の他スキームは無視する。
+- **辿るのは http / https / file のみ**: `mailto:`・`javascript:` 等の他スキームは無視する。この条項は**基底がパースできるページ**（実 Web ページ・`file://`）に適用する。例外は次項。
+- **内部生成ページの `about:` リンクは verbatim に通す**（`engine::make_link` の navigate 枝）: shell が自前生成して `parse_html` へ渡すページ（エラーページ・`about:network`・`about:cookies`・egress 同意・`about:bookmarks`・`about:history`）は基底がパースできない（`Url` 化できない）。このとき **href が `about:` 前置なら絶対化せずそのまま `LinkArea` に載せ**、shell が prefix で傍受して決定として処理する。`about:` に限るのは、無条件に素通しすると空 href・`javascript:`・`mailto:` まで載り、上の scheme 許可リストが崩れるため。実 Web ページは httpmin がパース済み `Url` から `final_url` を組むので必ず再パースでき、この経路を通らない。
+  - なぜ engine で直すか: 決定リンクの綴りを `about://…` にすれば engine 無改変でも通るが、それは「内部ページを `pagemin` 経由で作る限り」しか守られない。engine の契約として固定すれば、`pagemin` を経由しない将来の内部ページにも効き、テストで守れる（`crates/engine/src/lib.rs` の about: 系テスト）。
+  - 再発防止は「描ける」でなく「**押せる**」を固定するテスト（内部ページを render して `Frame.links` の hit を見る・両 shell）。この欠陥は 3 closure の決定リンクが元からクリック不能のまま「実装済み」と称されていた実例（2026-08-29 に実測で発見）。
+  - 残余: 基底がパースできないページでは同一ページアンカー（`#foo`）が落ちる（`make_link` が生の `final_url` を持たないため・[`backlog`](../roadmap/04_backlog.md)）。
 - **同一ページ内アンカー（`#foo`）**: engine が `collect_links` で pure fragment リンクを分類し、`id`/`<a name>` を持つ要素のページ Y を解決して `LinkArea.anchor_y` に載せる（§8）。shell はヒットテストで得た `anchor_y` へ**再フェッチせず絶対スクロール**する。未登録アンカー・bare `#` は無視。別ページの `path#foo` は path へ navigate（fragment ドロップ・cross-page スクロールは [`backlog`](../roadmap/04_backlog.md)）。shell 実装＝host（`shell-host` `ClickAction::Anchor`）／Android（`hal-android` `hit_anchor`→JNI `hitAnchor`→`EngineThread.scrollTo` 絶対スクロール・device 検証済 2026-07-22・[`implement/24`](../../implement/24_anchor_android_plan.md)）。
 
 ## 8. engine API [2026-7-17-render-pipeline][2026-7-21-images][2026-7-21-in-page-anchor][2026-7-21-nav-shell]

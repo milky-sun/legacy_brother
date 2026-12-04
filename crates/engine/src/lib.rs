@@ -664,7 +664,7 @@ fn resolve_href(base: &Option<Url>, href: &str) -> Option<String> {
 /// `resolve_href`（fragment は urlmin が落とす）で絶対化し `anchor_y=None` の navigate リンク。
 ///
 /// **内部生成ページの `about:` リンク**（基底がパース不能なページ）は `resolve_href` では絶対化
-/// できないため verbatim に通す（roadmap/24）。`urlmin::Url::parse` は `://` を要求するので
+/// できないため verbatim に通す（architecture/01 §7）。`urlmin::Url::parse` は `://` を要求するので
 /// `about:egress` は基底としてパースできず、そのまま放置すると shell が自前生成した内部ページの
 /// 決定リンク（`about:egress/allow` 等）が**リンクごと消える**。
 fn make_link(
@@ -681,7 +681,7 @@ fn make_link(
         // base が None（final_url がパース不能＝内部生成ページ）なら丸ごと落とす（`?`）。
         // ⚠️ navigate リンクは `about:` 前置なら通るようになったので**もう対称ではない**
         // ——内部ページで `#anchor` を使う需要が出たら基底の生文字列を渡す形へ拡張する
-        // （roadmap/24 §5 backlog に残余として起票済）。
+        // （roadmap/04_backlog に残余として起票済）。
         let href = base
             .as_ref()
             .map(alloc::string::ToString::to_string)?;
@@ -1293,7 +1293,7 @@ mod tests {
     }
 
     /// 内部生成ページ（基底パース不能）の `about:` リンクは **verbatim** で `Frame.links` に残る。
-    /// shell が prefix で傍受して決定に変えるため（roadmap/24 §2）。これが無いと
+    /// shell が prefix で傍受して決定に変えるため（architecture/01 §7）。これが無いと
     /// `about:egress` の同意 5 択・`about:network` の再送リンク等が**リンクごと消える**。
     #[test]
     fn internal_page_about_links_survive_verbatim() {

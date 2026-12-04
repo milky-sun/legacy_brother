@@ -1,6 +1,6 @@
 //! pagemin — shell が自前生成して描く「内部ページ」の HTML と決定リンクの解釈。
 //!
-//! 設計正典: docs/design/roadmap/24_internal_pages.md。判断の記録: docs/implement/35 §1.2。
+//! 設計正典: docs/design/architecture/00_overview.md §3.1（共有 crate）・01 §7（about: リンク契約）。判断の記録: docs/implement/35 §1.2。
 //!
 //! **なぜ crate として切るか**: 内部ページは **host（shell-host）と Android（hal-android）の
 //! 両 shell が描く**。ページ生成を各 shell に置くと、文言・選択肢・**受け付ける決定の綴り**が
@@ -18,7 +18,7 @@
 //!
 //! ## 決定リンクの契約
 //! 内部ページのリンクは `about:<page>/<decision>` 形で、**shell が prefix で傍受**する
-//! （engine は基底パース不能ページの href を素通しする＝roadmap/24 §2）。
+//! （engine は基底パース不能ページの href を素通しする＝architecture/01 §7）。
 //! **一覧ページと決定リンクの prefix は必ず別綴り**にする（`about:cookies` と `about:cookie/`・
 //! `about:network` と `about:request/`）——同綴りだと一覧ページ自身が傍受に食われる。
 //!

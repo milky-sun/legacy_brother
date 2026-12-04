@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 # shell が自前生成して描く「内部ページ」（エラーページ・egress 同意・診断）の HTML と
-# 決定リンクの解釈。設計: docs/design/roadmap/24_internal_pages.md。
+# 決定リンクの解釈。設計: docs/design/architecture/00_overview.md §3.1。
 # no_std＋alloc。host（shell-host）と Android（hal-android）の**両 shell が同じページを描く**
 # ため、文言・選択肢・受け付ける綴りが drift しない。
 [dependencies]

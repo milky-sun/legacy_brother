@@ -280,7 +280,7 @@ impl EngineWorker {
         }
         // ブックマーク/履歴の決定リンク（closure `android-shell-state`・両 shell 共通）。
         // これが無いと**共有ページの「削除」「すべて消す」が押せるのに効かない**
-        // ——roadmap/24 が塞いだ欠陥（3 closure ぶんの UI が黙って死んでいた）と同じ形。
+        // ——architecture/01 §7 で塞いだ欠陥（3 closure ぶんの UI が黙って死んでいた）と同じ形。
         if let Some(rest) = url.strip_prefix(pagemin::BOOKMARK_PREFIX) {
             return self.handle_bookmark_decision(rest, width, scale);
         }
@@ -1251,7 +1251,7 @@ mod tests {
     }
 
     /// **内部ページのリンクは「描ける」だけでなく「押せる」**——`about:*` を基底に render して
-    /// `Frame.links` に載ることを固定する（roadmap/24）。engine の about: フォールバックが
+    /// `Frame.links` に載ることを固定する（architecture/01 §7）。engine の about: フォールバックが
     /// 壊れると、about:network の再送・about:cookies の per-host 操作・egress の 5 択が
     /// **黙ってクリック不能に戻る**（実際に 3 closure がその状態で「実装済み」と称していた）。
     #[test]

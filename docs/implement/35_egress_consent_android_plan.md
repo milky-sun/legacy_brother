@@ -1,6 +1,6 @@
 # implement/35 — Android の egress 同意（内部ページ機構の修理＋pagemin 共有化）
 
-> 状態: 実3 検証済（実機 KYV43・2026-08-29） · 最終更新: 2026-08-29 · SoT: [`roadmap/21 §5`](../design/roadmap/21_site_policy.md)＋[`roadmap/24`](../design/roadmap/24_internal_pages.md)（本 doc は実装記録） · 最終更新: 2026-08-29 · SoT: [`roadmap/21 §5`](../design/roadmap/21_site_policy.md)（egress gate の確定契約・Android 逸脱の起票）＋[`roadmap/24`](../design/roadmap/24_internal_pages.md)（内部ページ機構＝本 closure で起票）
+> 状態: 実3 検証済（実機 KYV43・2026-08-29） · 最終更新: 2026-08-29 · SoT: [`roadmap/21 §5`](../design/roadmap/21_site_policy.md)＋[`architecture/01 §7`](../design/architecture/01_engine_pipeline.md)（本 doc は実装記録） · 最終更新: 2026-08-29 · SoT: [`roadmap/21 §5`](../design/roadmap/21_site_policy.md)（egress gate の確定契約・Android 逸脱の起票）＋[`architecture/01 §7`](../design/architecture/01_engine_pipeline.md)（内部ページ機構＝本 closure で起票）
 > **これは何か**: closure **`egress-consent-android`** の実装計画。`android-http-state`（[`implement/34`](34_android_http_state_plan.md) §1.4）で Android の egress を **常時非対話 silent strip** に固定した platform 逸脱を解消する。
 > **⚠️ 着手前の実測で、より深い欠陥が見つかった**（§1.0）——`about:` 内部ページのリンクは **engine で解決されず消える**ため、host 側の `about:egress`／`about:network`／`about:cookies` の**決定リンクは元からクリック不能**だった。本 closure はまずそこを直す。
 > 実機＝KYV43 / Android 7.1.2 / API25（serial `179609313184`）。
@@ -17,7 +17,7 @@
 
 ### 1.0 【最優先】内部ページのリンクが消える欠陥を engine 側で直す
 
-**設計論拠・実測表・(A)/(B) の比較・再発防止・残余は [`roadmap/24 §1〜§2`](../design/roadmap/24_internal_pages.md) が SoT**
+**設計論拠・実測表・(A)/(B) の比較・再発防止・残余は [`architecture/01 §7`](../design/architecture/01_engine_pipeline.md)（契約と理由）と本書付録 A（実測）が SoT**
 （ここに二重化しない）。本 closure が実装する結論だけを置く:
 
 - `engine::make_link` の navigate 枝に **「基底がパース不能 かつ href が `about:` 前置なら verbatim に通す」**
@@ -337,7 +337,7 @@ scroll 復元）を行う。Android のダイアログの作法（BACK＝取り�
   既存挙動の変更になるので本 closure では触らない・backlog）。
 - **cancel の再フェッチを避ける最適化**（Document 退避）——architecture/01 §8 の Android 契約
   「Document を保持せず再フェッチ」に沿って**採らない**判断（§1.4）。
-- architecture/01 のリンク契約の昇格（検証後・[`roadmap/24`](../design/roadmap/24_internal_pages.md) の昇格予約）。
+- architecture/01 のリンク契約の昇格（検証後・roadmap/24 の昇格予約・2026-12-04 実施済＝[`architecture/01 §7`](../design/architecture/01_engine_pipeline.md)）。
 
 ## 7. as-built（実装済み・commit）
 
@@ -357,7 +357,7 @@ paint/hal/httpmin/fetchmin/storemin/urlmin）**差分ゼロ**。本 closure 由�
 | # | 検証 | 実測 |
 |---|---|---|
 | 1 | gate 停止＋開示 | logcat `disp=egress-blocked`／画面に宛先・`Cookie: sid=abc123`・`param: utm_source=ad`・curl 相当 |
-| 2 | **5 択がタップできる** | 5 本ともリンクとして描画（engine 修理が効いている＝roadmap/24 §2） |
+| 2 | **5 択がタップできる** | 5 本ともリンクとして描画（engine 修理が効いている＝architecture/01 §7） |
 | 3 | このまま行く | `/land?utm_source=ad&keep=1` に **Cookie 付き**（`egress_strip=0`） |
 | 4 | 外して行く | `/land?keep=1`・**Cookie ヘッダ無し**（`egress_strip=1`） |
 | 5 | やめる | gate 前ページへ（cancel の再取得は `disp=cache-hit` で wire 不発） |
@@ -387,3 +387,39 @@ paint/hal/httpmin/fetchmin/storemin/urlmin）**差分ゼロ**。本 closure 由�
 - **コードレビュー**＝**APPROVE with minor** → 全件回収（`5f60c88`）。最重要は **MA-1＝`AndroidNet` の
   egress 配線が完全に無テスト**（機能を丸ごと殺す 3 ミューテーションが全緑のまま通った）で、
   実 loopback を使った E2E テスト 3 本を追加し 3 件とも落ちることを実測した。
+
+## 付録 A. 旧 roadmap/24 から移設（2026-12-04・architecture 昇格で roadmap/24 を撤去）
+
+設計の契約（なぜ `about:` 限定で verbatim に通すか）は [`architecture/01 §7`](../design/architecture/01_engine_pipeline.md)、共有 crate の方針は [`architecture/00 §3.1`](../design/architecture/00_overview.md) へ昇格した。ここには実測と検証の記録だけを残す。
+
+### A.1 欠陥（実測・2026-08-29）
+
+`urlmin::Url::parse` は `"://"` を必須とする。∴ `about:egress` のような **authority を持たない内部 URL は
+パース不能**で、engine の link 収集は基底 `None` になる。`resolve_href` は基底 `None` のとき
+`Url::parse(href)` しか試さないため、`about:egress/allow` も（`://` が無く）`None` になり、
+`make_link` が `?` で**リンクごと落とす**。
+
+repo 外に engine を path 依存させた使い捨てプローブでの実測:
+
+| `parse_html` の基底 | `<a href="about:egress/allow">` の帰結 |
+|---|---|
+| `about:egress` | **`Frame.links` が 0 本**（リンクが消える） |
+| `http://internal.invalid/egress` | `http://internal.invalid/about:egress/allow`（誤った絶対化） |
+| `about://egress`（authority あり） | パース可能・href は verbatim に残る |
+
+**影響（host・実装済みと称してきた UI 導線）**:
+
+- `about:egress` の同意 5 択（[`roadmap/21 §5`](../design/roadmap/21_site_policy.md)）
+- `about:network` の再送リンク `about:request/*`（[`roadmap/23 §4.4`](../design/roadmap/23_request_spec.md)）
+- `about:cookies` の per-host 可否リンク `about:cookie/*`（[`roadmap/21 §4`](../design/roadmap/21_site_policy.md)）
+
+いずれも**アドレスバー直打ちでしか到達できなかった**（キーボード導線はページを開くだけ）。
+Android は tap しか入力手段が無いため、この穴のままでは同意 UI が原理的に成立しない。
+
+### A.2 検証計画（実施済）
+
+1. engine 単体: 基底パース不能ページの **`about:` href が verbatim**・空/`javascript:` は落ちる・**実 Web ページ（基底あり）の相対リンクは従来どおり絶対化**（非退行）。
+2. pagemin 単体: 各ページの生成（決定リンクの綴り・エスケープ）・`parse_suffix` の全分岐と未知→Cancel。
+3. shell-host: **宣言済みの意図的変更 1 点**（`handle_egress_decision` の引数型を `&str`→`EgressDecision`）を逆正規化した上で**残差ゼロ**（移設の立証・DEVELOPMENT §5.5）。
+4. hal-android: 同意ページを render して**5 本のリンクが hit できる**。
+5. 実機（KYV43）: 同意 5 択をタップして踏み切る（[`implement/35 §4`](35_egress_consent_android_plan.md)）。
