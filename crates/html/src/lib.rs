@@ -15,6 +15,7 @@
 extern crate alloc;
 
 mod entities;
+mod entity_table;
 mod tokenizer;
 mod tree;
 
@@ -294,5 +295,82 @@ mod tests {
             d.text_content(d.root()),
             "\u{2019}\u{2013}\u{20AC}\u{178}|\u{FFFD}|\u{FFFD}|\u{FFFD}|A\u{3042}|&#x;"
         );
+    }
+
+    #[test]
+    fn named_references_html4_set_and_legacy_forms() {
+        let d = parse("<p>&copy;&hellip;&mdash;&raquo;&yen;&rarr;&lang;|&copy 2026|&notit;|&nbsp|&AMP;|&unknown;</p>".as_bytes());
+        assert_eq!(
+            d.text_content(d.root()),
+            "\u{A9}\u{2026}\u{2014}\u{BB}\u{A5}\u{2192}\u{27E8}|\u{A9} 2026|\u{AC}it;|\u{A0}|&|&unknown;"
+        );
+    }
+
+    #[test]
+    fn legacy_reference_in_attribute_is_not_decoded_before_alnum_or_equals() {
+        let d = parse(br#"<a href="?a=1&copy=2&reg;&ampx&copy" title="&copy x">t</a>"#);
+        let a = first_el(&d, "a");
+        if let NodeKind::Element(e) = &d.node(a).kind {
+            // `&copy=` と `&ampx` は参照にしない（URL の query を壊さない）・`;` 付きと末尾は参照
+            assert_eq!(e.attr("href"), Some("?a=1&copy=2\u{AE}&ampx\u{A9}"));
+            assert_eq!(e.attr("title"), Some("\u{A9} x"));
+        }
+    }
+
+    // --- T-23: WHATWG「in body」「in table」の暗黙クローズ ---
+
+    fn shape(d: &Dom, id: NodeId) -> alloc::string::String {
+        let mut out = alloc::string::String::new();
+        for &c in d.children(id) {
+            match &d.node(c).kind {
+                NodeKind::Element(e) => {
+                    out.push_str(&e.name);
+                    out.push('(');
+                    out.push_str(&shape(d, c));
+                    out.push(')');
+                }
+                NodeKind::Text(t) => out.push_str(t),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn p_is_closed_through_inline_ancestors_but_not_through_button() {
+        let d = parse(b"<p><span>a<div>b");
+        assert_eq!(shape(&d, d.root()), "p(span(a))div(b)");
+        let d = parse(b"<p><button><div>b");
+        assert_eq!(shape(&d, d.root()), "p(button(div(b)))", "button scope は越えない");
+        let d = parse(b"<p>a<section>b<figure>c");
+        assert_eq!(shape(&d, d.root()), "p(a)section(bfigure(c))");
+    }
+
+    #[test]
+    fn list_items_close_siblings_but_not_nested_lists() {
+        let d = parse(b"<ul><li>a<div>b<li>c</ul>");
+        assert_eq!(shape(&d, d.root()), "ul(li(adiv(b))li(c))", "div は越えて閉じる");
+        let d = parse(b"<ul><li>a<ul><li>b</ul><li>c</ul>");
+        assert_eq!(shape(&d, d.root()), "ul(li(aul(li(b)))li(c))", "入れ子のリストは壊さない");
+        let d = parse(b"<dl><dt>t<dd>d<dt>u</dl>");
+        assert_eq!(shape(&d, d.root()), "dl(dt(t)dd(d)dt(u))");
+        let d = parse(b"<button>a<button>b");
+        assert_eq!(shape(&d, d.root()), "button(a)button(b)");
+    }
+
+    #[test]
+    fn table_rows_and_cells_close_and_tbody_is_implied() {
+        let d = parse(b"<table><tr><td>a<td>b<tr><td>c</table>");
+        assert_eq!(shape(&d, d.root()), "table(tbody(tr(td(a)td(b))tr(td(c))))");
+        let d = parse(b"<table><td>x</table>");
+        assert_eq!(shape(&d, d.root()), "table(tbody(tr(td(x))))");
+        let d = parse(b"<table><tr><td><table><tr><td>in</table>z<td>y</table>");
+        assert_eq!(
+            shape(&d, d.root()),
+            "table(tbody(tr(td(table(tbody(tr(td(in))))z)td(y))))",
+            "入れ子の表の中の行は外の表を閉じない"
+        );
+        let d = parse(b"<table><thead><tr><th>h<tbody><tr><td>d</table>");
+        assert_eq!(shape(&d, d.root()), "table(thead(tr(th(h)))tbody(tr(td(d))))");
     }
 }

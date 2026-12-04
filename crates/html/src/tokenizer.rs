@@ -6,7 +6,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::entities::decode_entities;
+use crate::entities::{decode_entities, decode_entities_in_attr};
 
 #[derive(Debug, PartialEq)]
 pub enum Token {
@@ -220,7 +220,7 @@ fn parse_start_tag(input: &str, start: usize) -> (Token, usize) {
                         while j < len && bytes[j] != quote {
                             j += 1;
                         }
-                        value = decode_entities(&input[v_start..j]);
+                        value = decode_entities_in_attr(&input[v_start..j]);
                         if j < len {
                             j += 1; // 閉じ引用符
                         }
@@ -232,7 +232,7 @@ fn parse_start_tag(input: &str, start: usize) -> (Token, usize) {
                         {
                             j += 1;
                         }
-                        value = decode_entities(&input[v_start..j]);
+                        value = decode_entities_in_attr(&input[v_start..j]);
                     }
                 }
                 if !attr_name.is_empty() {
