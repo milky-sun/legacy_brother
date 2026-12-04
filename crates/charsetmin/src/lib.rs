@@ -122,21 +122,17 @@ fn find_charset(hay: &[u8]) -> Option<Encoding> {
 /// WHATWG Encoding Standard のラベル別名を吸収する（大小・前後空白無視）。
 fn label_to_encoding(label: &[u8]) -> Option<Encoding> {
     let l = trim_ascii(label);
-    if eq_ignore_case(l, b"utf-8") || eq_ignore_case(l, b"utf8") {
+    // label は WHATWG Encoding の表（encodings.json）全件＋慣行の別名（cp932・eucjp は WHATWG に無いが
+    // 実在のページが書くので受ける——未知 label の fallback は UTF-8 で、SJIS 文書が化けるより良い）。
+    let any = |names: &[&[u8]]| names.iter().any(|n| eq_ignore_case(l, n));
+    if any(&[b"utf-8", b"utf8", b"unicode-1-1-utf-8", b"unicode11utf8", b"unicode20utf8", b"x-unicode20utf8"]) {
         Some(Encoding::Utf8)
-    } else if eq_ignore_case(l, b"shift_jis")
-        || eq_ignore_case(l, b"shift-jis")
-        || eq_ignore_case(l, b"sjis")
-        || eq_ignore_case(l, b"x-sjis")
-        || eq_ignore_case(l, b"windows-31j")
-        || eq_ignore_case(l, b"cp932")
-        || eq_ignore_case(l, b"ms932")
-    {
+    } else if any(&[
+        b"shift_jis", b"shift-jis", b"sjis", b"x-sjis", b"windows-31j", b"ms932", b"csshiftjis",
+        b"ms_kanji", b"cp932",
+    ]) {
         Some(Encoding::ShiftJis)
-    } else if eq_ignore_case(l, b"euc-jp")
-        || eq_ignore_case(l, b"x-euc-jp")
-        || eq_ignore_case(l, b"eucjp")
-    {
+    } else if any(&[b"euc-jp", b"x-euc-jp", b"cseucpkdfmtjapanese", b"eucjp"]) {
         Some(Encoding::EucJp)
     } else {
         None
@@ -259,17 +255,23 @@ fn decode_shift_jis(bytes: &[u8]) -> String {
                 break;
             }
             let t = bytes[i];
-            let valid = (0x40..=0x7E).contains(&t) || (0x80..=0xFC).contains(&t);
-            if !valid {
-                // 不正 trail: FFFD。trail は消費せず次で再処理（WHATWG prepend）
-                out.push('\u{FFFD}');
-                continue;
+            if (0x40..=0x7E).contains(&t) || (0x80..=0xFC).contains(&t) {
+                let lead_off = if b < 0xA0 { 0x81 } else { 0xC1 };
+                let trail_off = if t < 0x7F { 0x40 } else { 0x41 };
+                let ptr = (b as usize - lead_off) * 188 + (t as usize - trail_off);
+                let c = jis_pointer_to_char(ptr, true);
+                if c != '\u{FFFD}' {
+                    i += 1;
+                    out.push(c);
+                    continue;
+                }
             }
-            i += 1;
-            let lead_off = if b < 0xA0 { 0x81 } else { 0xC1 };
-            let trail_off = if t < 0x7F { 0x40 } else { 0x41 };
-            let ptr = (b as usize - lead_off) * 188 + (t as usize - trail_off);
-            out.push(jis_pointer_to_char(ptr, true));
+            // 不正 trail・未定義 pointer: FFFD。trail が ASCII なら消費せず次で再処理
+            // （WHATWG prepend——本文の英字を落とさない）、非 ASCII なら消費する。
+            if t >= 0x80 {
+                i += 1;
+            }
+            out.push('\u{FFFD}');
         } else {
             // 0xA0, 0xFD–0xFF
             out.push('\u{FFFD}');
@@ -292,7 +294,8 @@ fn decode_euc_jp(bytes: &[u8]) -> String {
                 out.push(halfwidth_kana(bytes[i]));
                 i += 1;
             } else {
-                out.push('\u{FFFD}'); // trail は消費しない
+                skip_non_ascii_trail(bytes, &mut i);
+                out.push('\u{FFFD}');
             }
         } else if b == 0x8F {
             // JIS X 0212（補助漢字）はスコープ外（architecture/01 §5）。
@@ -305,19 +308,30 @@ fn decode_euc_jp(bytes: &[u8]) -> String {
             }
         } else if (0xA1..=0xFE).contains(&b) {
             if i < bytes.len() && (0xA1..=0xFE).contains(&bytes[i]) {
-                let t = bytes[i];
-                i += 1;
-                let ptr = (b as usize - 0xA1) * 94 + (t as usize - 0xA1);
-                out.push(jis_pointer_to_char(ptr, false));
-            } else {
-                out.push('\u{FFFD}'); // trail は消費しない
+                let ptr = (b as usize - 0xA1) * 94 + (bytes[i] as usize - 0xA1);
+                let c = jis_pointer_to_char(ptr, false);
+                if c != '\u{FFFD}' {
+                    i += 1;
+                    out.push(c);
+                    continue;
+                }
             }
+            skip_non_ascii_trail(bytes, &mut i);
+            out.push('\u{FFFD}');
         } else {
             // 0x80–0x8D, 0x90–0xA0, 0xFF
             out.push('\u{FFFD}');
         }
     }
     out
+}
+
+/// WHATWG の lead 付きエラー: 次のバイトが非 ASCII なら消費し、ASCII なら残して次で再処理する
+/// （prepend）。EUC-JP の不正 trail で FFFD を 2 つ出さない・ASCII を落とさない（T-18）。
+fn skip_non_ascii_trail(bytes: &[u8], i: &mut usize) {
+    if *i < bytes.len() && bytes[*i] >= 0x80 {
+        *i += 1;
+    }
 }
 
 /// 半角カナのバイト（0xA1–0xDF）→ U+FF61.. のコードポイント
@@ -559,5 +573,40 @@ mod tests {
         v.extend_from_slice(b"</p>");
         let s = decode_document(&v, None);
         assert!(s.contains("日本"), "got: {s}");
+    }
+
+    // --- T-18: WHATWG Encoding（label 表・decoder のエラー処理）---
+
+    #[test]
+    fn whatwg_labels_for_japanese_encodings() {
+        for l in ["csshiftjis", "MS_Kanji", "ms932", "windows-31j", "x-sjis", "Shift-JIS"] {
+            assert_eq!(label_to_encoding(l.as_bytes()), Some(Encoding::ShiftJis), "{l}");
+        }
+        for l in ["cseucpkdfmtjapanese", "x-euc-jp", "EUC-JP"] {
+            assert_eq!(label_to_encoding(l.as_bytes()), Some(Encoding::EucJp), "{l}");
+        }
+        for l in ["unicode-1-1-utf-8", "unicode11utf8", "x-unicode20utf8", " utf-8 "] {
+            assert_eq!(label_to_encoding(l.as_bytes()), Some(Encoding::Utf8), "{l}");
+        }
+        assert_eq!(label_to_encoding(b"iso-2022-jp"), None, "範囲外は None（呼び手が UTF-8 へ）");
+    }
+
+    #[test]
+    fn sjis_unmapped_pair_keeps_ascii_trail() {
+        // 0x82 0x41 は index に無い。trail の 'A' は落とさず再処理（WHATWG prepend）
+        assert_eq!(decode(&[0x82, 0x41, 0x42], Encoding::ShiftJis), "\u{FFFD}AB");
+        // 非 ASCII の不正 trail（0xFD）は消費して FFFD 1 つ
+        assert_eq!(decode(&[0x82, 0xFD, 0x41], Encoding::ShiftJis), "\u{FFFD}A");
+    }
+
+    #[test]
+    fn eucjp_bad_trail_is_one_replacement() {
+        // 非 ASCII の不正 trail は消費して FFFD 1 つ（以前は 2 つ出していた）
+        assert_eq!(decode(&[0xA4, 0x80, 0x41], Encoding::EucJp), "\u{FFFD}A");
+        assert_eq!(decode(&[0x8E, 0x80, 0x41], Encoding::EucJp), "\u{FFFD}A");
+        // ASCII の trail は再処理
+        assert_eq!(decode(&[0xA4, 0x41], Encoding::EucJp), "\u{FFFD}A");
+        // 未定義の 2 バイト（0xA9 0xA1）は両方消費して FFFD 1 つ
+        assert_eq!(decode(&[0xA9, 0xA1, 0x41], Encoding::EucJp), "\u{FFFD}A");
     }
 }
