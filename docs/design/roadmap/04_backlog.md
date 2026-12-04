@@ -6,7 +6,7 @@
 |---|---|---|
 | tokenizer 集約メモリ有界化 | `MAX_TOKENS`/`MAX_ATTRS_PER_TAG` はカウント系病理を塞ぐが、多数タグ×上限内属性の**集約**メモリは `MAX_BODY_BYTES`(32MiB)×増幅率(~12×) に依存し最悪 ~400MB（512MB 端末で綱渡り・[`19 §5.1`](19_threat_hardening.md)）。tokenizer のグローバル allocation/unit budget か Android 向け `MAX_BODY_BYTES` 引き下げで有界化 | architecture/01 §HTML パース契約・02 §Net |
 | 遅延リソース読込 | `<img>`/`<video>` を既定 placeholder/caption→クリックで取得・全自動は許可時のみ（[`19 §3 哲学1・§5.2`](19_threat_hardening.md)・video 第1 closure の一般化・最小取得＝メモリ/帯域防御） | architecture/01 §engine API・§描画 |
-| ~~細粒度ポリシー層~~（[`21`](21_site_policy.md) へ起票済） | cookie/redirect/リソース種別の per-site ユーザーポリシー＋egress 同意（次ホストへ運ぶ cookie/param を提示し go/no-go/データ除去。[`19 §3 哲学2・§5.3`](19_threat_hardening.md)・fuchrome T-08/T-11 を一体化）。**設計＋独立設計レビュー APPROVE 済（2026-07-22・closure `site-policy`）**・実装は §7 の 3 phasing（autofetch-policy／cookie-policy／egress-consent） | architecture/00 shell 層・02 §Net/§HTTP 状態層 |
+| ~~細粒度ポリシー層~~（[`21`](../architecture/02_hal_contract.md) へ起票済） | cookie/redirect/リソース種別の per-site ユーザーポリシー＋egress 同意（次ホストへ運ぶ cookie/param を提示し go/no-go/データ除去。[`19 §3 哲学2・§5.3`](19_threat_hardening.md)・fuchrome T-08/T-11 を一体化）。**設計＋独立設計レビュー APPROVE 済（2026-07-22・closure `site-policy`）**・実装は §7 の 3 phasing（autofetch-policy／cookie-policy／egress-consent） | architecture/00 shell 層・02 §Net/§HTTP 状態層 |
 | ビューポート単位描画 | 全ページ RGBA から脱却し、スクロール時に必要域だけ再描画（2D カリング＋パン UI＋状態/リソース分離〔Status のみ永続・Resource は再取得〕＋viewport 詐称〔JS 時〕＝[`19 §3 哲学3・§7`](19_threat_hardening.md)） | architecture/01 §描画 |
 | CSS 拡張 | セレクタ・プロパティの追加（`position`・flex の一部等） | architecture/01 §CSS |
 | CSS `!important` | origin/詳細度と直交する優先度軸（inline-style 昇格時に逸脱明示・[`GLOSSARY inline-style`](../GLOSSARY.md)） | architecture/01 §CSS |
@@ -24,10 +24,11 @@
 | ~~取得の非同期化~~（[`10`](10_async_fetch.md) へ起票済） | 現状ナビゲーション時に UI スレッドで同期 fetch（timeout 15s）。大きなページで固まる → shell-host の worker スレッド化で消化 | architecture/01 §engine API |
 | HTTP keep-alive | httpmin は Connection: close 固定（roadmap/02）。接続再利用で多資源ページを高速化 | architecture/02 §Net |
 | fetch の全体デッドライン | socket 単位 timeout では slow-drip サーバに切れない（httpmin 経路＝hal-android・一本化後は hal-host も同様——[`06`](../architecture/02_hal_contract.md)） | architecture/02 §Net |
-| PSL 縮約版の同梱 | Public Suffix List 不採用の逸脱（[`06 §意図的逸脱`](../architecture/02_hal_contract.md)）。マルチラベル suffix へのスーパークッキーを塞ぐ | architecture/02 §HTTP 状態層 |
-| SameSite 判定・third-party 制限 | fetch に first-party 文脈が要る（trait 面変更）。**フォーム対応（POST）時に必須化**（[`06 §意図的逸脱`](../architecture/02_hal_contract.md)） | architecture/02 §HTTP 状態層 |
-| 恒久 redirect のキャッシュ | 301/308 の redirect 先記憶（現設計は redirect を経た応答を保存しない——[`06 §キャッシュ`](../architecture/02_hal_contract.md)） | architecture/02 §HTTP 状態層 |
+| PSL 縮約版の同梱 | Public Suffix List 不採用の逸脱（[`architecture/02 §5.5`](../architecture/02_hal_contract.md)）。マルチラベル suffix へのスーパークッキーを塞ぐ | architecture/02 §HTTP 状態層 |
+| SameSite 判定・third-party 制限 | fetch に first-party 文脈が要る（trait 面変更）。**フォーム対応（POST）時に必須化**（[`architecture/02 §5.5`](../architecture/02_hal_contract.md)） | architecture/02 §HTTP 状態層 |
+| 恒久 redirect のキャッシュ | 301/308 の redirect 先記憶（現設計は redirect を経た応答を保存しない——[`architecture/02 §5.6`](../architecture/02_hal_contract.md)） | architecture/02 §HTTP 状態層 |
 | 戻るの境界付き Document キャッシュ（Android） | Android は「戻る＝再フェッチ」が確定契約（メモリ制約・[`02`](02_android_port.md)）。fetchmin でも縮まないキャッシュ不可応答（no-store 等）や再パース/再デコードの CPU がなお重ければ last-N／メモリ上限付きの Document 保持を検討。**POST 対応時の再訪意味論差も要検討**（desktop は POST 結果を再表示・Android は URL を GET 再フェッチ＝別内容） | architecture/02 §Android 実装 |
-| Cookie・キャッシュの消去 UI | shell 層の設定操作（プライバシー・障害時の復旧手段） | architecture/00（shell 層） |
+| Cookie・キャッシュ・ポリシーの消去 UI | shell 層の設定操作（プライバシー・障害時の復旧手段）。egress の「常に〜」を `Prompt` へ戻す UI も無い（host・Android とも） | architecture/00（shell 層） |
 | 標準適合の残り（[`25 §4`](25_conformance.md)） | ①IDNA（日本語ドメイン→punycode・全角英数と `。` の正規化。UTS #46 の表が要り no_std の容量に効くので、表の大きさを見て決める）②IPv6 リテラル（urlmin は host の `[` `]` を拒否）③宣言の無い日本語文書の文字コード推定（UTF-8 として不正なバイト列が出たら Shift_JIS/EUC-JP を試す最小の判定）④table の foster parenting（`<table>` 直下の文字・要素を表の前へ）⑤書式要素の修復（adoption agency・`<b><p>x</b>y</p>`）⑥TLS エラーの理由の表示（期限切れ／host 名不一致を区別＝`NetError` の拡張＝hal 契約の変更）⑦rustls 0.23.48 以上で `ring::default_provider` が非推奨（耐量子の鍵交換無し）＝更新時に provider を選び直す | architecture/01 §2・§7・02 §3 |
+| サイトごとの制御の残り（旧 roadmap/21・23・2026-12-05） | ①追跡 param の denylist の拡張・外部リスト（今は組み込みの固定リスト）②RequestSpec の任意値の編集 UI（`Edit::SetParam`/`SetHeader` は純関数だけある）③Android の共有インテント（`to_curl` を外部アプリへ渡す）④POST・フォームと Referer の実送（`Method` と `Source::Referer` は枠だけ。SameSite 判定と一緒に）⑤same-site の redirect で外した cookie が jar から付け直る件の扱い ⑥iframe の追従（placeholder＋egress 同意の経路）。契約は [`architecture/02 §6`](../architecture/02_hal_contract.md) | architecture/02 §6 |
 | CI | cargo build/test＋no_std 純度チェックの自動化 | user_guide or tools/ |

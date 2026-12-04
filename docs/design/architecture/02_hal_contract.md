@@ -1,6 +1,6 @@
 # HAL 契約 — OS 依存の境界 [2026-7-16-index]
 
-> 状態: 実3 検証済 · 最終更新: 2026-12-05 · SoT: このdoc（ホスト実装と HTTP 状態層〔§5・Android 配線を含む〕まで検証済。Android 実装の残りは roadmap/02 で育成中）
+> 状態: 実3 検証済 · 最終更新: 2026-12-05 · SoT: このdoc（ホスト実装・HTTP 状態層〔§5〕・サイトごとのポリシーと送出の制御〔§6〕まで検証済〔Android 配線を含む〕。Android 実装の残りは roadmap/02 で育成中）
 > **核心**: エンジンと shell が借りる OS 機能を trait に**列挙**し（＝「厳選 syscall」の実体）、実装をプラットフォームごとに差し替える。借り手は trait の向こうを一切知らない。
 > 全体像は [`00_overview.md`](00_overview.md)。呼び手（エンジン側）の契約は [`01 §engine API`](01_engine_pipeline.md)。
 
@@ -17,7 +17,7 @@ OS 依存は 2 種類あり、混ぜない:
 
 | trait | 契約 | 用途 |
 |---|---|---|
-| `Net` | `fetch(url) -> Result<Response>`。Response ＝ 本文バイト列＋**最終 URL**（リダイレクト後）＋Content-Type。Error 型は DNS/接続/TLS/timeout を区別する | ページ・外部 CSS の取得。最終 URL は相対リンク解決の基底に必須 |
+| `Net` | `fetch(url) -> Result<Response>`。Response ＝ 本文バイト列＋**最終 URL**（リダイレクト後）＋Content-Type。Error 型は DNS/接続/TLS/timeout を区別し、egress 同意で止めたことを `EgressBlocked` で伝える（§6.3） | ページ・外部 CSS の取得。最終 URL は相対リンク解決の基底に必須 |
 | `Storage` | key-value の `get(key) -> Option<Bytes>` / `put(key, bytes)` / `remove(key)` | ブックマーク・履歴の永続化（値は shell が書式化）・Cookie とキャッシュの永続（§5。`remove` はキャッシュの eviction 用） |
 | `Clock` | `unix_millis() -> u64` | 履歴のタイムスタンプ |
 | `FontProvider` | `sans_font() -> &[u8]`（TTF/OTF バイト列） | テキスト描画。**CJK グリフを含むことが契約**（[`01 §テキストとフォント`](01_engine_pipeline.md)） |
@@ -224,6 +224,46 @@ freshness・egress 分類はすべて既に no_std 純粋計算（fetchmin）で
 | `HEURISTIC_MAX_SECS` | 86400（24h） | 慣行値（無制限 heuristic の防止） |
 
 
+## 6. サイトごとのポリシーと送出リクエストの制御 [2026-12-5-site-policy][2026-12-5-request-spec]
+
+> 昇格 2026-12-05（旧 roadmap/21・23 の実装済み部分・T-14）。設計時の案の比較と議論の全文は commit `64ef39c` 時点の `docs/design/roadmap/21_site_policy.md`・`23_request_spec.md`。実装記録は [`implement/25`](../../implement/25_autofetch_policy_plan.md)（自動取得）・[`29`](../../implement/29_net_inspector_plan.md)（通信ログ）・[`30`](../../implement/30_egress_consent_plan.md)（egress 同意）・[`31`](../../implement/31_cookie_policy_plan.md)（cookie ポリシー）・[`32`](../../implement/32_request_spec_forward_plan.md)・[`33`](../../implement/33_request_spec_forward_enforce_plan.md)（編集して再送）・[`35`](../../implement/35_egress_consent_android_plan.md)・[`36`](../../implement/36_android_diagnostics_plan.md)（Android）。未実装の残りは [`roadmap/04_backlog`](../roadmap/04_backlog.md) の「サイトごとの制御の残り」行。
+
+[`DEVELOPMENT §1.2②`](../DEVELOPMENT.md)「制御はユーザー・細粒度」の実装。cookie・redirect・送出リクエストの扱いを、サイトごとにユーザーが決められるようにする。
+
+### 6.1 置き場所 — trait を広げずに文脈を持ち込む [2026-12-5-site-policy]
+
+- `hal::Net::fetch(url)` は URL 以外の文脈を持たない。first-party 文脈（top-level か・どのページからか）を trait に入れると engine の改変が波及する（§5.5 が SameSite を保留したのと同じ理由）。∴ **ポリシーの評価は no_std の純ロジック（`fetchmin::policy`）、状態・永続・UI は shell と Net 実装**に置き、engine は変えない。
+- shell が Net 実装を具象型で持ち、**inherent メソッドで内状態を駆動する**（`set_force_revalidate` と同じ型）: `set_cookie_policy`・`set_egress_policy`・`set_egress_once`・`arm_egress_gate`・`take_pending_request`・`fetch_spec`・`request_log`。両 Net 実装はこれらを `fetchmin::NetState` へ委譲するだけ（[`00 §3.1`](00_overview.md)）。
+- **trait 面の変更は `NetError::EgressBlocked` の 1 variant だけ**（Copy・payload なし）。engine はこれを `LoadError::Net` として素通しする。
+
+### 6.2 cookie のサイトごとの可否 [2026-12-5-site-policy]
+
+- `CookiePolicy` は `Allow`（既定・従来どおり）／`Deny`／`SessionOnly`。キーは **request host の完全一致**。
+- enforce 点は `fetchmin::Jar` の送出（`cookie_header`）と受理（`store_from`）の前段。`Deny` は送らず受け取らない。`SessionOnly` は将来の期限を持つ cookie を session cookie に落とす（削除の指示は従う）。
+- 永続は fetchmin の `StateStore`（`COOKIE_POLICY_KEY`）。操作 UI は内部ページ `about:cookies`（両 shell 共通・`pagemin`）。
+
+### 6.3 egress 同意 — cross-site へ追跡データを運ぶ redirect を止める [2026-12-5-site-policy]
+
+- **分類**（`fetchmin::policy::classify`・純関数）: redirect の各 hop を **Auto**（同じサイト内で、cookie を別ホストへ運ばず、追跡 param も無い）／**Strip**（追跡 param を外し cross-site の cookie を抑えて追う）／**Gate**（cross-site で、cookie か追跡 param を運ぶか、egress の連鎖が `EGRESS_CHAIN_MAX`＝5 を超える）に分ける。追跡 param は組み込みの固定リスト（`utm_*`・`gclid`・`fbclid` など）。
+- **PSL は使わない**（§5.5）。同じサイトの判定は host の完全一致か dotted-suffix 一致で近似し、**誤りは必ず Gate 側に倒す**（`co.jp` のような複数ラベルの suffix は「余計に尋ねる」だけで、黙って通すことはない）。
+- **止め方は gate-and-return**: shell が top-level ナビの直前に、`engine.load` に渡すのと **byte 同一の URL** で `arm_egress_gate` する（寿命は 1 ナビ）。その URL から始まる fetch の hop が Gate なら、httpmin の `EgressHook` が hop を止めて、送ろうとしていた `RequestSpec` を Net 実装へ預け、`NetError::EgressBlocked` が返る。shell は `take_pending_request` で回収し、同意ページを出す。
+  - 却下した案: redirect ループから UI へ同期で問い合わせる（engine スレッドが UI の応答を待つ＝Android で ANR・no_std の httpmin が UI を知る）／事前のポリシーだけで対話しない（初回に「データを外して行く」を選べない）。
+  - fetch の順序（本体の前に何かを取る、など）が変わっても fail-open しないよう、arm は「最初の fetch」でなく URL で結ぶ。
+- **同意ページ**は内部生成の HTML と `about:egress/*` リンクの傍受（両 shell 共通・`pagemin`・Java の UI は無い）。選択肢は 5 つ: 今回だけ許可／今回だけ外して行く／常に許可／常に外して行く／やめる。「常に」は `EgressPolicy`（`Prompt` 既定・`AlwaysAllow`・`AlwaysStrip`）を宛先ごとに永続する。決定の後は**中断したナビの記録可否（履歴に積むか）を引き継いで**再ナビする。「やめる」は Android では Java が gate 前のページを再取得する（Document を保持しない＝[`01 §8`](01_engine_pipeline.md)）。
+- **サブリソースは尋ねない**: 画像・CSS の redirect が Gate なら黙って Strip する。件数は `take_stripped` で数えて観測できる。
+
+### 6.4 RequestSpec — 送るリクエストを見せて、編集して、送り直す [2026-12-5-request-spec]
+
+- `httpmin::spec` の no_std のデータ型。1 回の送出を method（今は GET だけ）・URL・query・headers で表し、各項目に**由来**（`Intrinsic`・`Cookie`・`QueryParam`・`Conditional`・`UserEdited`。`Referer` は将来の枠）を付ける。由来があるので、UI は「親ページが焼き込んだ param」「jar 由来の cookie」を分けて見せられる。
+- **wire への直列化は `build_spec` → `to_wire` の 1 か所**。未編集なら生の query をそのまま載せ（分解して組み直すと byte が変わり得る）、編集されたときだけ組み直す。**CR/LF などの wire 注入の検査は `to_wire` で毎回かける**（`UserEdited` は信頼できない入力）。非 ASCII の path・query はここでだけ percent-encode する（[`01 §7`](01_engine_pipeline.md)）。
+- 操作は純関数: `strip`（egress の「外して行く」）・`apply_edit`（今の UI が使うのは `DropParamAt` と cookie の除去）・`to_curl`（外部ツールへ渡す書き出し）。
+- **再送**は Net 実装の `fetch_spec(spec)`。最初の hop は spec を verbatim に送る。redirect で cross-site へ出たときは、ユーザーが外した cookie・param を付け直さない（same-site では jar から付け直る）。
+- **通信ログ**: fetch ごとに `RequestRecord`（spec・status・サイズ・キャッシュの別・redirect の印）を `fetchmin::NetState` に残す（上限件数は Net 実装の構築時に決め、古いものから捨てる）。内部ページ `about:network` が一覧と再送のリンク（そのまま／cookie 無しで／param を外して）を出す。
+
+### 6.5 自動取得のサイトごとの記憶 [2026-12-5-site-policy]
+
+- 画像を「常に取得」するかをサイトごとに記憶し、着地したら shell が `Engine::load_all_images` を呼ぶ。engine と fetchmin は関与しない。記憶は shell の永続状態（`shellmin` のリソースポリシー・blacklist と一緒）。詳細は [`roadmap/22`](../roadmap/22_resource_filter.md)（種別ごとの取得ゲート・blacklist）。
+
 ## 参考文献
 
 - rustls（TLS 実装は Rust・暗号 provider は要選定）: <https://github.com/rustls/rustls>
@@ -234,3 +274,4 @@ freshness・egress 分類はすべて既に no_std 純粋計算（fetchmin）で
 - RFC 9110 §8.8（検証子 ETag/Last-Modified）: <https://www.rfc-editor.org/rfc/rfc9110#section-8.8>
 - Public Suffix List（不採用の対象）: <https://publicsuffix.org/>
 - Netscape cookies.txt 書式（永続化書式の先例）: <https://curl.se/docs/http-cookies.html>
+- devtools の先例（Copy as cURL・Edit and Resend）と uBlock Origin（`docs/reference/uBlock-master`＝ユーザーの参照素材・フィルタとブロックの意匠。§6.4 と [`roadmap/22`](../roadmap/22_resource_filter.md) の参考）
