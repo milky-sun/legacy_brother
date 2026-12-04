@@ -9,7 +9,7 @@
 | [03_video.md](03_video.md) | 実2b | 動画のプラットフォームサーフェス合成（第1 closure＝矩形出力＋プレースホルダ実装・ホスト検証・両レビュー APPROVE 済。VideoSurface は shell 層責務＝trait 化しない。残=再生バックエンド〔次段〕・架昇格） |
 | [04_backlog.md](04_backlog.md) | 台帳 | 未着手テーマの一覧（着手時に個別起票） |
 | [10_async_fetch.md](10_async_fetch.md) | 実2b | 取得の非同期化（shell-host を worker スレッド化。engine/Net 無改変・Android と同型モデル。実装/ホスト検証済・設計2R＋実装1R 独立レビュー APPROVE。残=手動視覚・架昇格） |
-| [22_resource_filter.md](22_resource_filter.md) | 実3＋残 | リソース・フィルタ（per-site の画像モード＋blacklist・manifest 駆動の opt-in 取得・Android の overlay パネル）。P1 `resource-policy`・`loading-panel`・Android の永続とトグルは実装済。**残＝blacklist の作成 UI（T-11）**。実装済の部分の architecture 昇格は T-14 |
+| [22_resource_filter.md](22_resource_filter.md) | 設2（残り） | リソース・フィルタの**残りの設計**＝blacklist の作成 UI と全取得の非対称（T-11）・iframe／CSS／JS への拡張・inspect element。実装済みの部分（per-site の画像モード・blacklist の純ロジック・画像候補の列挙・Android のパネル）は architecture/02 §6.5 へ昇格済（T-14） |
 | [25_conformance.md](25_conformance.md) | 実3 | 標準適合の測り方と現状（WPT・html5lib-tests・WHATWG の表・badssl.com で URL・文字コード・HTML・TLS の一致数を測り、`tools/conformance.sh` に下限を固定。HTTP キャッシュ・Cookie・CSS は T-19・T-20） |
 | [19_threat_hardening.md](19_threat_hardening.md) | MIXED | 脅威耐性（サイト側妨害への設計耐性・fuchrome カタログ対応・spec カバレッジ方針・設計哲学〔最小取得/細粒度ポリシー/状態・リソース分離〕。**§5.1 資源バジェット〔tokenizer トークン数/属性数上限〕＝実2b 実装済・両レビュー APPROVE**／§5.2 遅延読込・§5.3 細粒度ポリシー・§7 JS wiring＝設計。no-JS 免疫は JS 導入で復活する前提の前向き設計） |
 

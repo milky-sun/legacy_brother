@@ -260,9 +260,14 @@ freshness・egress 分類はすべて既に no_std 純粋計算（fetchmin）で
 - **再送**は Net 実装の `fetch_spec(spec)`。最初の hop は spec を verbatim に送る。redirect で cross-site へ出たときは、ユーザーが外した cookie・param を付け直さない（same-site では jar から付け直る）。
 - **通信ログ**: fetch ごとに `RequestRecord`（spec・status・サイズ・キャッシュの別・redirect の印）を `fetchmin::NetState` に残す（上限件数は Net 実装の構築時に決め、古いものから捨てる）。内部ページ `about:network` が一覧と再送のリンク（そのまま／cookie 無しで／param を外して）を出す。
 
-### 6.5 自動取得のサイトごとの記憶 [2026-12-5-site-policy]
+### 6.5 画像の取得のサイトごとのポリシー [2026-12-5-site-policy][2026-12-5-resource-filter]
 
-- 画像を「常に取得」するかをサイトごとに記憶し、着地したら shell が `Engine::load_all_images` を呼ぶ。engine と fetchmin は関与しない。記憶は shell の永続状態（`shellmin` のリソースポリシー・blacklist と一緒）。詳細は [`roadmap/22`](../roadmap/22_resource_filter.md)（種別ごとの取得ゲート・blacklist）。
+> 旧 roadmap/21 §6（自動取得の記憶）と roadmap/22 の実装済み部分（P1 `resource-policy`・P2 のパネル）。blacklist の作成 UI と、iframe・CSS・JS への拡張は未実装で [`roadmap/22`](../roadmap/22_resource_filter.md) に残る。
+
+- **データモデル**（`shellmin::resource`・no_std の純ロジック）: サイト（host）ごとに画像モード `ImageMode`（`Placeholder` 既定／`Always`）と URL の blacklist（`Pattern` = `Exact`／`HostSuffix`／`PathPrefix`）を持つ。同じ host・path 接頭辞の `Exact` が `PROMOTE_THRESHOLD`（3）件たまると wildcard への昇格を提案する（`promotion_suggestions`）。
+- **取得**: engine は画像の候補を取得せずに列挙する（`Engine::image_manifest`＝[`01 §8`](01_engine_pipeline.md)）。`Always` のサイトでは、着地したら shell が blacklist に当たらない候補だけを取得する。ユーザーが明示した「全取得」は blacklist を上書きする（両 shell 同じ。この非対称の見直しは T-11）。
+- **永続**: shell の `hal::Storage`、キー `resource_policy_v1`、行指向のテキスト（`v1` 見出し＋1 行 1 事実）。旧 `autofetch_sites`・`resource_policy`（JSON）は host shell が読み戻してから移す。cookie・egress のポリシー（fetchmin の `StateStore`）とは別の store。
+- **UI**: host はキー操作、Android は ≡ ボタンで開く重ね表示のパネル（画像の候補一覧・「全取得」・「常に画像取得」の切り替え・通信ログ／cookie 設定／ブックマーク／履歴への入口）。「常に画像取得」は決定リンクでなく JNI の操作 2 つ（`imageAlwaysState`・`toggleImageAlways`）で出す（決定リンクだと押した瞬間にページを離れるため）。
 
 ## 参考文献
 

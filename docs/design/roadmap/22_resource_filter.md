@@ -1,6 +1,6 @@
 # リソース・フィルタと Android ポリシー/診断 UI — per-site の種別ごと取得ゲート [2026-7-22-resource-filter]
 
-> 状態: 実3 検証済＋未実装の残（P1 `resource-policy`〔種別既定・blacklist・wildcard 昇格の純ロジック・画像候補 manifest〕と P2 の overlay パネル・per-site「常に画像取得」を host と Android で実装・テスト・実機検証済。**残＝blacklist の作成 UI と「明示の全取得が blacklist を上書きする」非対称の再判断〔T-11〕**、§7 forward 6 件のうち実装済は net-inspector だけ。Repo 接地は T-14） · 最終更新: 2026-12-05 · SoT: このdoc（architecture 昇格は T-14）
+> 状態: 設2（**残りの設計**。実装済みの部分＝P1 `resource-policy`〔データモデル・画像候補の列挙〕と P2 のパネル・「常に画像取得」は 2026-12-05 に [`architecture/02 §6.5`](../architecture/02_hal_contract.md)・[`architecture/01 §8`](../architecture/01_engine_pipeline.md) へ昇格した〔T-14〕。ここに残るのは blacklist の作成 UI と全取得の非対称の再判断〔T-11〕、iframe・CSS・JS への拡張と inspect element〔§7 forward〕） · 最終更新: 2026-12-05 · SoT: このdoc（残りの設計）
 > **核心**: [`architecture/02 §6.1`](../architecture/02_hal_contract.md) の「auto-fetch 軸（リソース種別単位）」を **Placeholder/All の二値から per-site リソース・フィルタへ拡張**する。ページの各サブリソース（画像・CSS・JS・iframe）を **engine が fetch せず manifest として列挙**し、**per-site ポリシー（種別ごと既定＋URL blacklist）と、開いた時にユーザーが候補から選ぶ opt-in ローダー**で取得を制御する。UI は Android の **app_icon → overlay パネル（背後のページは生きたまま）**。ポリシー**評価**は no_std 純ロジック・**状態/UI/blacklist は shell**・**crates/engine は原則無改変**（画像は既に遅延・shell 駆動＝[`architecture/01 §9`](../architecture/01_engine_pipeline.md)）。
 > **便益**: (1) fetch-minimal（[`DEVELOPMENT §1.2①②`](../DEVELOPMENT.md)）の実用形＝text 先行、重リソースはユーザー/ポリシー主導で取得。(2) 広告・トラッカー・不都合 iframe を **per-site 恒久ブロック**（blacklist）＝コンテンツブロッカー相当を no-JS 軽量ブラウザに内蔵（[`roadmap/19 §3`](19_threat_hardening.md) の制御＋透明性）。(3) JS 導入時（[`roadmap/19 §7`](19_threat_hardening.md)）の「読み込みを止めて選ぶ」ステッパーの器を先に確立。
 > **昇格先予約**: 設計確定・実装・検証後に [`architecture/00 §shell 層`](../architecture/00_overview.md)（Android UI・ポリシー plane）＋[`architecture/01 §engine API`](../architecture/01_engine_pipeline.md)（リソース manifest の列挙 API）へ吸収。closure（§7 の粒度で）を [`GLOSSARY`](../GLOSSARY.md) へ。
@@ -60,14 +60,7 @@ per-site ポリシー ＝ **`{ 種別ごと既定 } + { blacklist: Vec<Pattern> 
 
 - **blacklist**（ユーザー確定＝「リソース URL 単位、貯まったら wildcard 昇格提案」）: `Pattern = ExactUrl | Wildcard`。**ExactUrl 起点**で個別ブロック。共通パターン（同一 host・パス接頭辞）が閾値を超えたら **UI が wildcard 昇格を提案**（例 `ads.example.com/*`・`*.doubleclick.net`）。wildcard は **egress/cookie の third-party host 軸（[`architecture/02 §6.3`](../architecture/02_hal_contract.md)）と実体を共有**でき A3 全体で一貫。「今後選択不要」＝一度 blacklist 入りした候補は再訪時に候補リストから自動的に拒否側へ。
 
-- 永続: shell の `hal::Storage`。**as-built（closure `shell-state-core`・2026-08-29）**: キーは
-  `resource_policy_v1`、値は **serde_json をやめて行指向テキスト（`v1` ヘッダ＋1 行 1 事実）**
-  ——共有する側（Android）が no_std だから／壊れ方を repo で 1 つに保つため（詳細＝
-  [`implement/37 §1.2`](../../implement/37_shell_state_android_plan.md)）。旧キー `resource_policy`（JSON）
-  からの移行は host shell の `legacy_state`（読み戻し確認後に旧キー撤去）。cookie/egress ポリシー（[`architecture/02 §6.1`](../architecture/02_hal_contract.md)・fetchmin `StateStore` `policy`）とは別 store（fetchmin 非依存で phasing 独立・後日統合余地）。
-- **既存 `autofetch_sites` からの移行（Minor 回収）**: `autofetch-policy`（実装済）は per-site「常に全取得」を **`hal::Storage` キー `autofetch_sites`（host 集合）**に既に永続している（`shell-host/src/main.rs:223-232`）。P1 `resource-policy` はこれを silent に無視して喪失させず、**`resource_policy` が `autofetch_sites` を包含読みする（初回に one-shot 読み込み→種別=画像の per-site「常に取得」上書きへ写像し `resource_policy` へ書き戻す）**。移行後 `autofetch_sites` は撤去可。この方針を P1 の実装契約とする。
-  **as-built**: 現在は `autofetch_sites`（JSON）→`resource_policy`（JSON）→`resource_policy_v1`（行指向）の
-  鎖を `legacy_state` が 1 回で畳む（包含読み・blacklist 保持）。
+- 永続と旧キーからの移行は実装済み＝[`architecture/02 §6.5`](../architecture/02_hal_contract.md)（キー `resource_policy_v1`・行指向）。
 
 ## 5. 種別ごとの設計と依存（honest scope） [2026-7-22-resource-filter]
 
@@ -86,19 +79,12 @@ per-site ポリシー ＝ **`{ 種別ごと既定 } + { blacklist: Vec<Pattern> 
 
 本 closure は**設計＋独立設計レビュー APPROVE まで**。実装は独立性/リスク順に分割（各フルサイクル）:
 
-1. **`resource-policy`（初手・小〜中）**: §4 のデータモデル（種別既定＋URL blacklist＋wildcard 昇格提案の純ロジック）＋画像候補 manifest の engine 列挙 getter＋**host 配線・ユニットテスト**。engine ほぼ無改変（画像 manifest は既存 nodes 列挙）。`autofetch-policy`（実装済）を「常に全部」から「候補から選ぶ＋blacklist」へ発展。host で決定的検証可。
-2. **`policy-panel`（Android・中）**: §2 の overlay パネル＋topbar `app|URL|menu`＋Loading（画像）タブ。P1 のポリシーを Java UI に露出。JNI に画像 manifest getter＋許可/blacklist 呼び手（engine 無改変・getter パターン）。
-   ⚠️ **as-built（closure `loading-panel`／`android-shell-state`）**: パネルと画像候補一覧は実装済。
-   **per-site「常に画像取得」は決定リンクでなく狭い JNI 操作 2 つ**（`imageAlwaysState`/`toggleImageAlways`）で
-   露出した——画像を見るための設定なのに、決定リンクだと押した瞬間ページから離れてしまうため
-   （[`implement/37 §2.5`](../../implement/37_shell_state_android_plan.md)）。判定・掃除・blacklist 尊重は
-   すべて no_std core（`shellmin`）で、Java は真偽 1 個を受け取るだけ。
-   **残＝blacklist の作成 UI**（`add_blacklist_url`/`promotion_suggestions` の production 呼び手はまだ無い）と、
-   「ユーザー明示の全取得が blacklist を上書きする」非対称の再判断（両 shell 対称・implement/37 §3）。
+1. ~~`resource-policy`~~ **実装済**（host・Android・2026-07〜08）→ [`architecture/02 §6.5`](../architecture/02_hal_contract.md)・[`architecture/01 §8`](../architecture/01_engine_pipeline.md)（`image_manifest`）。
+2. `policy-panel`（Android）: パネルと画像候補一覧・「常に画像取得」は**実装済**（closure `loading-panel`／`android-shell-state`→[`architecture/02 §6.5`](../architecture/02_hal_contract.md)）。**残＝blacklist の作成 UI**（`add_blacklist_url`/`promotion_suggestions` の production 呼び手はまだ無い）と、「ユーザー明示の全取得が blacklist を上書きする」非対称の再判断（両 shell 対称・implement/37 §3）＝[`Task.md` T-11](../../Task.md)。
 3. **forward（各々別 closure・依存明記）**:
    - **iframe placeholder+navigate**（`IframeArea`・engine に iframe 列挙/placeholder 追加＝engine 改変小・新タブは tabs 依存）。
    - **CSS 遅延ゲート**（`collect_sheets` の遅延化・engine 改変中）。
-   - **`net-inspector`**（fetch ログを Net 実装に持たせ shell が getter で読む＝cookie/cache と同じ Net 実装内・[`architecture/02 §5`](../architecture/02_hal_contract.md) 同型・egress と相乗り）。**リクエストの明示・編集・再送・エクスポートは [`architecture/02 §6.4`](../architecture/02_hal_contract.md)（RequestSpec）が SoT**——net-inspector はその UI/ログ面。⚠️ **as-built**: 表示面は「Network タブ」でなく内部ページ `about:network`（§2 の as-built 注記）。host は closure `net-inspector`／`request-spec-forward`、Android は closure `android-diagnostics` で実装済。
+   - ~~`net-inspector`~~ **実装済**（内部ページ `about:network`・host と Android）→ [`architecture/02 §6.4`](../architecture/02_hal_contract.md)。
    - **DOM→要素 getter**（`rect_of_node`・inspect element・§2）。
    - **JS ステッパー**（§6・JS 実行モデル依存・[`roadmap/19 §7`](19_threat_hardening.md)）。
    - **CSS プロパティ・ティア**（別軸・別 roadmap＝「CSS 拡張」）。**§5 の「未対応 CSS を N 件検出」表示は engine 側に未対応プロパティ数の getter が要る（現 CSS パーサは未対応数を追跡しない）＝この getter は CSS ティア roadmap 側で起票**（本 doc のパネルは表示接点のみ・Nit 回収）。

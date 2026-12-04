@@ -36,7 +36,7 @@ flowchart TD
 
 - **エンジン層**: HTML バイト列から RGBA ピクセルバッファ＋リンク領域リストまでの純粋計算。OS・画面・スレッドを知らない。
 - **HAL 層**: エンジンと shell が借りる OS 機能の trait 列挙（＝「厳選 syscall」の実体）。エンジンが借りるのは Net/FontProvider、shell が借りるのは Storage/Clock。契約は [`02_hal_contract.md`](02_hal_contract.md)。
-- **shell 層**: ウィンドウ・入力・ナビ状態（履歴スタック等）・ブックマーク UI。プラットフォームごとに実装（ホスト=Rust std、Android=Java）。 サイトごとのポリシー（cookie・egress・画像の自動取得）の**状態と UI** も shell が持つ。評価は no_std の純ロジック（`fetchmin::policy`・`shellmin`）、enforce は Net 実装の内側で、engine は関与しない（[`02 §6`](02_hal_contract.md)）。
+- **shell 層**: ウィンドウ・入力・ナビ状態（履歴スタック等）・ブックマーク UI。プラットフォームごとに実装（ホスト=Rust std、Android=Java）。 サイトごとのポリシー（cookie・egress・画像の自動取得）の**状態と UI** も shell が持つ。評価は no_std の純ロジック（`fetchmin::policy`・`shellmin`）、enforce は Net 実装の内側で、engine は関与しない（[`02 §6`](02_hal_contract.md)）。Android はページの上に重ねるパネル（≡ ボタン）で画像の候補とサイトごとの設定を出し、通信ログ・cookie 設定・ブックマーク・履歴は内部ページ（`about:*`・`pagemin`）で両 shell 共通に出す。
 
 依存方向は常に「shell → エンジン、shell/エンジン → HAL trait」の一方向（HAL 側から上への逆流なし）。HAL の具体実装は shell が起動時に注入する。
 
