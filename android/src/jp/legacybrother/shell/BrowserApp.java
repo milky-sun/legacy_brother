@@ -107,7 +107,7 @@ public final class BrowserApp extends Application {
         super.onCreate();
         engine = new EngineThread();
         byte[] font = loadSystemFont();
-        // 永続先＝アプリ内部ストレージ（native が <filesDir>/state を掘る・roadmap/06 §8）。
+        // 永続先＝アプリ内部ストレージ（native が <filesDir>/state を掘る・architecture/02 §5.7）。
         byte[] filesDir = getFilesDir().getAbsolutePath().getBytes(StandardCharsets.UTF_8);
         Log.i(TAG, "onCreate: font bytes=" + font.length + " filesDir=" + getFilesDir());
         engine.createSession(font, filesDir);

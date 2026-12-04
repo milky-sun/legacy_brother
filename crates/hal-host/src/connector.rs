@@ -1,7 +1,7 @@
 //! HostConnector — httpmin::Connector のホスト実装。
 //!
 //! DNS＝std::net::ToSocketAddrs・TCP＝TcpStream（connect/read/write 各 15s）・
-//! TLS＝rustls（ring provider＋webpki-roots。Android 経路と同一部品——roadmap/06 §3）。
+//! TLS＝rustls（ring provider＋webpki-roots。Android 経路と同一部品——architecture/02 §5.2）。
 //! TLS ハンドシェイクは connect 時に完了させ、失敗を StreamError::Tls として区別する。
 
 use std::io::{Read, Write};
@@ -12,7 +12,7 @@ use std::time::Duration;
 use httpmin::{Connector, Stream, StreamError};
 
 /// 稼働に効く値は定数で明示宣言（DEVELOPMENT §4）。
-/// syscall 単位のアイドルタイムアウト（全体デッドラインは backlog——roadmap/06 §3）。
+/// syscall 単位のアイドルタイムアウト（全体デッドラインは backlog——architecture/02 §5.2）。
 const TIMEOUT_SECS: u64 = 15;
 
 pub struct HostConnector {

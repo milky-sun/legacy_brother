@@ -1,6 +1,6 @@
 //! fetchmin — HTTP 状態層（Cookie jar・HTTP キャッシュ・合成 fetch）。
 //!
-//! 契約の正準は docs/design/roadmap/06_http_state.md。
+//! 契約の正準は docs/design/architecture/02_hal_contract.md §5。
 //! httpmin が「ワイヤ実務（1 回の GET）」、fetchmin は「fetch を跨ぐ状態と合成」。
 //! OS を知らない: 永続化は [`StateStore`] 注入・時刻は unix 秒引数。
 
@@ -303,7 +303,7 @@ fn log_push(
     }
 }
 
-/// 永続化の注入面（hal 実装が hal::Storage を adapter する——roadmap/06 §4）
+/// 永続化の注入面（hal 実装が hal::Storage を adapter する——architecture/02 §5.3）
 pub trait StateStore {
     fn get(&self, key: &str) -> Option<Vec<u8>>;
     /// 永続する（実装は durable＝fsync 相当まで行う契約——storemin §保証）。
@@ -311,7 +311,7 @@ pub trait StateStore {
     /// **再生成可能なデータ**の put（HTTP キャッシュの本体とインデックス）。
     /// 実装は fsync を省いてよい——1 ナビゲーションでサブリソースぶん呼ばれるため、
     /// ここに fsync を課すと単一 UI/engine スレッドを直列に塞ぐ。失っても再取得できる
-    /// （キャッシュは「速くする」だけで結果を変えない＝roadmap/06 §7）。
+    /// （キャッシュは「速くする」だけで結果を変えない＝architecture/02 §5.6）。
     /// 既定は安全側で [`StateStore::put`] へ委譲。
     fn put_volatile(&mut self, key: &str, value: &[u8]) {
         self.put(key, value);
@@ -319,14 +319,14 @@ pub trait StateStore {
     fn remove(&mut self, key: &str);
 }
 
-/// fetch のモード（ForceRevalidate＝リロード。寿命管理は shell 責務——roadmap/06 §7）
+/// fetch のモード（ForceRevalidate＝リロード。寿命管理は shell 責務——architecture/02 §5.6）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Normal,
     ForceRevalidate,
 }
 
-/// キャッシュ・Cookie 込みの GET（roadmap/06 §7 lookup と検証）。
+/// キャッシュ・Cookie 込みの GET（architecture/02 §5.6 lookup と検証）。
 ///
 /// - fresh → ネットに出ずヒット
 /// - stale/no-cache/ForceRevalidate → 検証子があれば条件付き GET・304 でマージ
@@ -385,7 +385,7 @@ pub fn fetch(
         }
     }
 
-    // 条件付き GET の検証子（ETag 優先——roadmap/06 §7）
+    // 条件付き GET の検証子（ETag 優先——architecture/02 §5.6）
     let mut cond: Vec<(String, String)> = Vec::new();
     if let Some(e) = &entry {
         if let Some(etag) = &e.etag {
@@ -446,7 +446,7 @@ pub fn fetch(
         }
     };
 
-    // 304 → 保存 body を使い、メタを 304 の値で更新（roadmap/06 §7）
+    // 304 → 保存 body を使い、メタを 304 の値で更新（architecture/02 §5.6）
     if res.status == 304 {
         if let (Some((key, _)), Some(mut e)) = (&keyed, entry.take()) {
             e.stored_at = now_unix;
@@ -509,7 +509,7 @@ pub fn fetch(
         return Ok(res);
     }
 
-    // 通常応答: 保存判定（roadmap/06 §7 保存条件）
+    // 通常応答: 保存判定（architecture/02 §5.6 保存条件）
     if let Some((key, norm)) = &keyed {
         let final_norm = cache::normalize_url(&res.final_url);
         if final_norm.as_deref() != Some(norm.as_str()) {
@@ -650,7 +650,7 @@ pub fn fetch_spec(
     Ok(res)
 }
 
-/// 起動時の jar 復元（blob 破損は空 jar——roadmap/06 §5）。
+/// 起動時の jar 復元（blob 破損は空 jar——architecture/02 §5.4）。
 /// cookie 本体に続けて per-host ポリシー（roadmap/21 §4）も別キーから復元する。
 pub fn load_jar(store: &dyn StateStore, now_unix: u64) -> Jar {
     let mut jar = match store.get(COOKIES_KEY) {

@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 # HTTP 状態層（Cookie jar・HTTP キャッシュ・合成 fetch）。
-# 設計: docs/design/roadmap/06_http_state.md。no_std＋alloc・hal 非依存
+# 設計: docs/design/architecture/02_hal_contract.md §5。no_std＋alloc・hal 非依存
 # （Storage 面は StateStore trait 注入・時刻は unix 秒引数——httpmin と同じ流儀）。
 [dependencies]
 httpmin = { path = "../httpmin" }

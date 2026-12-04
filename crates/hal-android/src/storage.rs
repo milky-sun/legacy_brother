@@ -1,6 +1,6 @@
 //! AndroidStorage — `hal::Storage` 実装（libc ファイル I/O・no_std）。
 //!
-//! 設計正典: docs/design/roadmap/06_http_state.md §8（Android への波及＝アプリ内部ストレージの
+//! 設計正典: docs/design/architecture/02_hal_contract.md §5.7（Android への波及＝アプリ内部ストレージの
 //! ファイルを libc open/read/write/unlink で扱う）。判断の記録: docs/implement/34 §1.1・§1.2。
 //!
 //! **キー字種契約・atomic 置換（temp+rename）・起動時 temp GC は [`storemin`] が持つ**。
@@ -428,7 +428,7 @@ impl hal::Storage for AndroidStorage {
     }
 }
 
-/// fetchmin の永続化面は hal::Storage をそのまま adapter する（hal-host と同型・roadmap/06 §4）
+/// fetchmin の永続化面は hal::Storage をそのまま adapter する（hal-host と同型・architecture/02 §5.3）
 impl fetchmin::StateStore for AndroidStorage {
     fn get(&self, key: &str) -> Option<Vec<u8>> {
         hal::Storage::get(self, key)
@@ -436,7 +436,7 @@ impl fetchmin::StateStore for AndroidStorage {
     fn put(&mut self, key: &str, value: &[u8]) {
         hal::Storage::put(self, key, value);
     }
-    /// 再生成可能なデータ（HTTP キャッシュ）は fsync を省く（roadmap/06 §8.1・storemin §保証）
+    /// 再生成可能なデータ（HTTP キャッシュ）は fsync を省く（architecture/02 §5.7.1・storemin §保証）
     fn put_volatile(&mut self, key: &str, value: &[u8]) {
         self.put_inner(key, value, false);
     }

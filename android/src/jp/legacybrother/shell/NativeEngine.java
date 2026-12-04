@@ -24,14 +24,14 @@ final class NativeEngine {
     /**
      * フォント TTF と <b>永続先ディレクトリ</b>（{@code getFilesDir()} の絶対パス・UTF-8）を渡して
      * Session を確保。失敗はハンドル 0。native 側は {@code <filesDir>/state} を掘り、
-     * Cookie・HTTP キャッシュ・per-site ポリシーの永続先にする（roadmap/06 §8）。
+     * Cookie・HTTP キャッシュ・per-site ポリシーの永続先にする（architecture/02 §5.7）。
      */
     static native long create(byte[] fontTtf, byte[] filesDirUtf8);
 
     /** load＋render。戻り＝エラーコード（0=成功）。エラーでも Frame は有効（エラーページ）。 */
     static native int navigate(long h, byte[] urlUtf8, int cssWidth, float scale);
 
-    /** navigate と同じだが <b>HTTP キャッシュを強制検証</b>する（リロード・roadmap/06 §7）。 */
+    /** navigate と同じだが <b>HTTP キャッシュを強制検証</b>する（リロード・architecture/02 §5.6）。 */
     static native int reload(long h, byte[] urlUtf8, int cssWidth, float scale);
 
     /**

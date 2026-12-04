@@ -1,8 +1,8 @@
 # implement/30 — egress-consent（redirect の egress 同意・host 先行）
 
-> 状態: 実2b 実装済・検証要（host 完結・独立設計/コードレビュー APPROVE→回収済・`cargo test --workspace` 406 緑・実機 Android enforce 配線は roadmap/06 §8 後の別 closure） · 最終更新: 2026-07-22 · SoT: 設計正典＝[`roadmap/21 §5`](../design/roadmap/21_site_policy.md)（egress ポリシー・分類・PSL デグレード）＋[`roadmap/23 §4.2/§7.3`](../design/roadmap/23_request_spec.md)（RequestSpec 一本化・`take_pending_request`）。本 doc は実装配線（コードアンカー付き）。
+> 状態: 実2b 実装済・検証要（host 完結・独立設計/コードレビュー APPROVE→回収済・`cargo test --workspace` 406 緑・実機 Android enforce 配線は architecture/02 §5.7 後の別 closure） · 最終更新: 2026-07-22 · SoT: 設計正典＝[`roadmap/21 §5`](../design/roadmap/21_site_policy.md)（egress ポリシー・分類・PSL デグレード）＋[`roadmap/23 §4.2/§7.3`](../design/roadmap/23_request_spec.md)（RequestSpec 一本化・`take_pending_request`）。本 doc は実装配線（コードアンカー付き）。
 > closure: `egress-consent`（`site-policy` phasing ③・`request-spec` phasing ③）。前提 closure＝`request-spec-core`（完遂）・`net-inspector`（完遂＝本 closure の土台）。
-> **本 closure は host 先行**。Android の enforce 配線は [`roadmap/06 §8`](../design/roadmap/06_http_state.md)（hal-android fetchmin 配線）後の別 closure。本 closure で hal-android に触れるのは**共有 enum 消費側の網羅 match への腕追加のみ**（workspace green 維持のため機械的に必須・enforce ではない）。
+> **本 closure は host 先行**。Android の enforce 配線は [`architecture/02 §5.7`](../design/architecture/02_hal_contract.md)（hal-android fetchmin 配線）後の別 closure。本 closure で hal-android に触れるのは**共有 enum 消費側の網羅 match への腕追加のみ**（workspace green 維持のため機械的に必須・enforce ではない）。
 
 ## 0. 目的と honest scope
 
@@ -14,7 +14,7 @@
 - ✅ サブリソースは silent strip（追跡 param 除去・cross-site cookie 抑止）。
 - ✅ per-destination 永続ポリシー `AlwaysAllow`／`AlwaysStrip`（既定 `Prompt`）。
 - ✅ `NetError::EgressBlocked`＋hal-android の網羅 match 腕追加（enforce 配線は別）。
-- ⛔ **範囲外（backlog・honest）**: 永続 `Block`（毎回黙って拒否）＝v1 は per-nav の cancel でカバー・恒久ブロックは後続。SameSite/third-party 精緻判定（roadmap/06 §6 と同じく POST 対応時）。PSL 縮約版同梱（尋ねる回数の UX 改善であって安全性の前提でない・§5）。tracking denylist の外部リスト化。編集付き再送（RequestSpec の per-item edit UI）＝`request-spec` forward。Android の対話 UI（overlay パネルの egress モーダル）。
+- ⛔ **範囲外（backlog・honest）**: 永続 `Block`（毎回黙って拒否）＝v1 は per-nav の cancel でカバー・恒久ブロックは後続。SameSite/third-party 精緻判定（architecture/02 §5.5 と同じく POST 対応時）。PSL 縮約版同梱（尋ねる回数の UX 改善であって安全性の前提でない・§5）。tracking denylist の外部リスト化。編集付き再送（RequestSpec の per-item edit UI）＝`request-spec` forward。Android の対話 UI（overlay パネルの egress モーダル）。
 
 ## 1. 設計上の判断（レビュー観点・要 ratify）
 

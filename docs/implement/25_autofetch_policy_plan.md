@@ -11,7 +11,7 @@ A2 遅延読込（[`roadmap/20`](../design/roadmap/20_lazy_resources.md)）は�
 
 ## 2. site キー
 
-- **host をキーにする**（`urlmin::Url::parse(final_url).host`）。登録ドメイン（eTLD+1）が理想だが PSL 不採用（[`roadmap/06 §6`](../design/roadmap/06_http_state.md)）ゆえ host 近似。**auto-fetch は安全性ではなく利便性の選択**（誤って別 host を巻き込んでも「画像を読む」だけで害が無い）ゆえ host 近似で十分（cookie/egress の登録ドメイン厳密性は closure 2/3 の課題）。
+- **host をキーにする**（`urlmin::Url::parse(final_url).host`）。登録ドメイン（eTLD+1）が理想だが PSL 不採用（[`architecture/02 §5.5`](../design/architecture/02_hal_contract.md)）ゆえ host 近似。**auto-fetch は安全性ではなく利便性の選択**（誤って別 host を巻き込んでも「画像を読む」だけで害が無い）ゆえ host 近似で十分（cookie/egress の登録ドメイン厳密性は closure 2/3 の課題）。
 - `about:`・`file://`（host 空）・parse 不能は対象外（記憶しない）。
 - shell-host に `urlmin` 依存を追加（core no_std crate・workspace 内）。
 

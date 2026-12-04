@@ -35,7 +35,7 @@ request-spec-forward の follow-up は 3 項目（handoff §4.3）:
 - **crates/engine 無改変**（`git diff` 空を検証）。engine は従来どおり `net.fetch(url)`・再送は Net 実装/shell 層。
 - **hal::Net trait 面 無改変**。`HostNet::fetch_spec` は inherent のまま署名不変（egress 配線は実装内に閉じる）。
 - **httpmin 無改変**。`FetchOptions.egress`（egress-consent で導入済）を fetch_spec 経路が使うだけ＝additive の再利用。
-- **hal-android 透過**。hal-android は `httpmin::fetch` 直呼びで fetch_spec も egress も通らない（roadmap/06 §8 配線後に別途）＝差分ゼロ。
+- **hal-android 透過**。hal-android は `httpmin::fetch` 直呼びで fetch_spec も egress も通らない（architecture/02 §5.7 配線後に別途）＝差分ゼロ。
 - 既定挙動不変: fetch_spec は再送専用（ユーザー主導 side-channel）で通常ナビ経路に無い。egress guard の per-destination policy は既存の保存値をそのまま使う。
 
 ## 2. 設計判断（要 ratify＝独立設計レビュー）

@@ -41,7 +41,7 @@ pub trait Net {
 }
 
 /// key-value 永続化（ブックマーク・履歴・Cookie/キャッシュ）。
-/// 呼び手は shell と Net 実装（HTTP 状態層——roadmap/06）。
+/// 呼び手は shell と Net 実装（HTTP 状態層——architecture/02 §5）。
 pub trait Storage {
     fn get(&self, key: &str) -> Option<Vec<u8>>;
     fn put(&mut self, key: &str, value: &[u8]);

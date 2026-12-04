@@ -413,7 +413,7 @@ impl Session {
         self.navigate_inner(&top, css_width, scale, record)
     }
 
-    /// リロード＝**キャッシュの強制検証つき** navigate（roadmap/06 §7 の `ForceRevalidate`）。
+    /// リロード＝**キャッシュの強制検証つき** navigate（architecture/02 §5.6 の `ForceRevalidate`）。
     ///
     /// フラグの寿命を**このメソッド内に閉じる**（Java へ setter を露出しない）——ナビ 1 回は
     /// ページ＋サブリソースの複数 fetch から成るため one-shot では効かず、逆に Java 側で

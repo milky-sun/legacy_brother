@@ -23,10 +23,10 @@
 | URL 入力の IME 対応 | 現状 ASCII のみ（Stage 7 の割り切り）。日本語 URL・検索語入力に必要 | architecture/00（shell 層） |
 | ~~取得の非同期化~~（[`10`](10_async_fetch.md) へ起票済） | 現状ナビゲーション時に UI スレッドで同期 fetch（timeout 15s）。大きなページで固まる → shell-host の worker スレッド化で消化 | architecture/01 §engine API |
 | HTTP keep-alive | httpmin は Connection: close 固定（roadmap/02）。接続再利用で多資源ページを高速化 | architecture/02 §Net |
-| fetch の全体デッドライン | socket 単位 timeout では slow-drip サーバに切れない（httpmin 経路＝hal-android・一本化後は hal-host も同様——[`06`](06_http_state.md)） | architecture/02 §Net |
-| PSL 縮約版の同梱 | Public Suffix List 不採用の逸脱（[`06 §意図的逸脱`](06_http_state.md)）。マルチラベル suffix へのスーパークッキーを塞ぐ | architecture/02 §HTTP 状態層 |
-| SameSite 判定・third-party 制限 | fetch に first-party 文脈が要る（trait 面変更）。**フォーム対応（POST）時に必須化**（[`06 §意図的逸脱`](06_http_state.md)） | architecture/02 §HTTP 状態層 |
-| 恒久 redirect のキャッシュ | 301/308 の redirect 先記憶（現設計は redirect を経た応答を保存しない——[`06 §キャッシュ`](06_http_state.md)） | architecture/02 §HTTP 状態層 |
+| fetch の全体デッドライン | socket 単位 timeout では slow-drip サーバに切れない（httpmin 経路＝hal-android・一本化後は hal-host も同様——[`06`](../architecture/02_hal_contract.md)） | architecture/02 §Net |
+| PSL 縮約版の同梱 | Public Suffix List 不採用の逸脱（[`06 §意図的逸脱`](../architecture/02_hal_contract.md)）。マルチラベル suffix へのスーパークッキーを塞ぐ | architecture/02 §HTTP 状態層 |
+| SameSite 判定・third-party 制限 | fetch に first-party 文脈が要る（trait 面変更）。**フォーム対応（POST）時に必須化**（[`06 §意図的逸脱`](../architecture/02_hal_contract.md)） | architecture/02 §HTTP 状態層 |
+| 恒久 redirect のキャッシュ | 301/308 の redirect 先記憶（現設計は redirect を経た応答を保存しない——[`06 §キャッシュ`](../architecture/02_hal_contract.md)） | architecture/02 §HTTP 状態層 |
 | 戻るの境界付き Document キャッシュ（Android） | Android は「戻る＝再フェッチ」が確定契約（メモリ制約・[`02`](02_android_port.md)）。fetchmin でも縮まないキャッシュ不可応答（no-store 等）や再パース/再デコードの CPU がなお重ければ last-N／メモリ上限付きの Document 保持を検討。**POST 対応時の再訪意味論差も要検討**（desktop は POST 結果を再表示・Android は URL を GET 再フェッチ＝別内容） | architecture/02 §Android 実装 |
 | Cookie・キャッシュの消去 UI | shell 層の設定操作（プライバシー・障害時の復旧手段） | architecture/00（shell 層） |
 | 標準適合の残り（[`25 §4`](25_conformance.md)） | ①IDNA（日本語ドメイン→punycode・全角英数と `。` の正規化。UTS #46 の表が要り no_std の容量に効くので、表の大きさを見て決める）②IPv6 リテラル（urlmin は host の `[` `]` を拒否）③宣言の無い日本語文書の文字コード推定（UTF-8 として不正なバイト列が出たら Shift_JIS/EUC-JP を試す最小の判定）④table の foster parenting（`<table>` 直下の文字・要素を表の前へ）⑤書式要素の修復（adoption agency・`<b><p>x</b>y</p>`）⑥TLS エラーの理由の表示（期限切れ／host 名不一致を区別＝`NetError` の拡張＝hal 契約の変更）⑦rustls 0.23.48 以上で `ring::default_provider` が非推奨（耐量子の鍵交換無し）＝更新時に provider を選び直す | architecture/01 §2・§7・02 §3 |

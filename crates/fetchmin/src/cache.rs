@@ -1,6 +1,6 @@
 //! HTTP キャッシュ — RFC 9111 サブセット（私的 UA キャッシュ）。
 //!
-//! 契約の正準は docs/design/roadmap/06_http_state.md §7。
+//! 契約の正準は docs/design/architecture/02_hal_contract.md §5.6。
 //! エントリ書式・freshness 計算・index/eviction 判定の純粋計算のみ
 //! （StateStore への読み書きは lib.rs の合成 fetch が行う）。
 
@@ -13,7 +13,7 @@ use urlmin::Url;
 use crate::cookie::parse_cookie_date;
 use storemin::{escape_field, unescape_field};
 
-// ---- 稼働に効く値（roadmap/06 §9） ----
+// ---- 稼働に効く値（architecture/02 §5.8） ----
 
 /// 1 エントリの body 上限（超過は保存しないだけ）
 pub const MAX_CACHE_ENTRY_BYTES: usize = 4 * 1024 * 1024;
@@ -24,7 +24,7 @@ pub const HEURISTIC_FRACTION: u64 = 10;
 /// heuristic freshness の上限（24h・慣行値）
 pub const HEURISTIC_MAX_SECS: u64 = 86400;
 
-/// 保存キー（roadmap/06 §7。`/` を使わないのは hal-host Storage のキー字種制限）
+/// 保存キー（architecture/02 §5.6。`/` を使わないのは hal-host Storage のキー字種制限）
 pub const CACHE_INDEX_KEY: &str = "cache_index";
 
 /// Cache-Control の解釈結果（使う指示のみ・未知は無視）
@@ -94,7 +94,7 @@ impl CacheEntry {
         self.etag.is_some() || self.last_modified.is_some()
     }
 
-    /// blob へ（テキストヘッダ部＋空行＋body——roadmap/06 §7）
+    /// blob へ（テキストヘッダ部＋空行＋body——architecture/02 §5.6）
     pub fn encode(&self) -> Vec<u8> {
         let opt = |v: &Option<String>| match v {
             Some(s) => escape_field(s),
@@ -161,7 +161,7 @@ impl CacheEntry {
     }
 }
 
-/// freshness lifetime の計算（RFC 9111 §4.2 サブセット。優先順は roadmap/06 §7）。
+/// freshness lifetime の計算（RFC 9111 §4.2 サブセット。優先順は architecture/02 §5.6）。
 /// now＝保存時刻（Date 欠落時の代用）。
 pub fn freshness_lifetime(
     cc: &CacheControl,

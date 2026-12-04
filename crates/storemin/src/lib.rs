@@ -1,6 +1,6 @@
 //! storemin — key-value 永続化の共有機構（キー字種契約・atomic 置換・temp GC）。
 //!
-//! 契約の正準は docs/design/roadmap/06_http_state.md §8、
+//! 契約の正準は docs/design/architecture/02_hal_contract.md §5.7、
 //! 判断の記録は docs/implement/34_android_http_state_plan.md §1.2。
 //!
 //! **なぜ crate として切るか**: `hal::Storage` の実装は OS ごとに 2 つ（hal-host=`std::fs`・

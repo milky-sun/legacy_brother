@@ -39,7 +39,7 @@ jni-sys = { version = "0.4", default-features = false }
 # libc socket/DNS/setsockopt/time 直叩き（no_std・default-features 無効）。
 libc = { version = "0.2", default-features = false }
 # TLS は rustls no_std（unbuffered）＋ring＋webpki-roots（net-probe-api19 で実機実測済み部品・
-# hal-host と同一経路——roadmap/06 §3）。tls12 は 4.x 実サイト到達のため hal-host とパリティ。
+# hal-host と同一経路——architecture/02 §5.2）。tls12 は 4.x 実サイト到達のため hal-host とパリティ。
 rustls = { version = "0.23", default-features = false, features = ["ring", "tls12"] }
 webpki-roots = "0.26"
 

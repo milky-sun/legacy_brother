@@ -1,6 +1,6 @@
 //! Cookie jar — RFC 6265 サブセット（受理・送出・上限・永続化）。
 //!
-//! 契約の正準は docs/design/roadmap/06_http_state.md §5〜6。
+//! 契約の正準は docs/design/architecture/02_hal_contract.md §5.4〜5.5。
 //! 意図的逸脱（PSL 不採用・SameSite は保存のみ）も同 §6 が正準。
 
 use alloc::collections::BTreeMap;
@@ -13,7 +13,7 @@ use urlmin::Url;
 
 use crate::policy::{is_ip, CookiePolicy};
 
-// ---- 稼働に効く値（roadmap/06 §9） ----
+// ---- 稼働に効く値（architecture/02 §5.8） ----
 
 /// 1 Cookie の name+value 上限（RFC 6265 §6.1 の下限要求）
 pub const MAX_COOKIE_BYTES: usize = 4096;
@@ -22,7 +22,7 @@ pub const MAX_COOKIES_PER_DOMAIN: usize = 50;
 /// jar 全体の上限（最悪 2.4MiB＝レガシー機 heap 配慮・RFC 推奨 3000 から縮小）
 pub const MAX_COOKIES_TOTAL: usize = 600;
 
-/// SameSite 属性（保存のみ・判定には使わない——roadmap/06 §6）
+/// SameSite 属性（保存のみ・判定には使わない——architecture/02 §5.5）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SameSite {
     Unset,
@@ -82,7 +82,7 @@ pub struct CookieView {
     pub session: bool,
 }
 
-/// Cookie jar。時刻は set_now で注入（no_std で時計を持たない——roadmap/06 §4）。
+/// Cookie jar。時刻は set_now で注入（no_std で時計を持たない——architecture/02 §5.3）。
 pub struct Jar {
     cookies: Vec<Cookie>,
     now_unix: u64,
@@ -315,7 +315,7 @@ impl Jar {
         Some(out)
     }
 
-    /// 上限の強制: 失効 purge → domain 内 LRU → 全体 LRU（roadmap/06 §5）
+    /// 上限の強制: 失効 purge → domain 内 LRU → 全体 LRU（architecture/02 §5.4）
     fn enforce_limits(&mut self) {
         let now = self.now_unix;
         let before = self.cookies.len();
@@ -363,7 +363,7 @@ impl Jar {
         }
     }
 
-    /// 永続 Cookie のみを v1 TSV へ（session cookie は書かない——roadmap/06 §5）
+    /// 永続 Cookie のみを v1 TSV へ（session cookie は書かない——architecture/02 §5.4）
     pub fn serialize(&self) -> Vec<u8> {
         let mut out = String::from("v1\n");
         for c in &self.cookies {
@@ -371,7 +371,7 @@ impl Jar {
             if expiry <= self.now_unix {
                 continue;
             }
-            // name・value は最後の 2 フィールド（TSV 11 列——roadmap/06 §5）
+            // name・value は最後の 2 フィールド（TSV 11 列——architecture/02 §5.4）
             out.push_str(&format!(
                 "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 escape_field(&c.domain),
@@ -527,7 +527,7 @@ fn parse_set_cookie(s: &str, url: &Url, now: u64) -> Option<Cookie> {
         }
     }
 
-    // Domain 属性の受理判定（roadmap/06 §5）
+    // Domain 属性の受理判定（architecture/02 §5.4）
     let (domain, host_only) = match domain {
         Some(d) => {
             if !domain_match(&url.host, &d) {

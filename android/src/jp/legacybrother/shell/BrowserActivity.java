@@ -175,7 +175,7 @@ public final class BrowserActivity extends Activity
     }
 
     /**
-     * リロード＝現在ページを HTTP キャッシュの強制検証つきで再取得（roadmap/06 §7）。
+     * リロード＝現在ページを HTTP キャッシュの強制検証つきで再取得（architecture/02 §5.6）。
      * 履歴には積まない（同じページ）。現在 URL 未確定ならアドレスバーの値を使う。
      */
     private void reloadCurrent() {

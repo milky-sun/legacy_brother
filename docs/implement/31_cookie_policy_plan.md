@@ -18,7 +18,7 @@
 
 - **engine 無改変**（cookie は既に Net 実装内・engine は関与しない＝鉄律実証を継続）。
 - **hal::Net trait 無改変**（inherent メソッド追加のみ＝`set_force_revalidate`/`arm_egress_gate` 前例）。
-- **honest scope（本 closure 外）**: third-party cookie 制限（first-party 文脈が要る＝roadmap/06 §6 保留）・SameSite 判定・登録ドメイン厳密化（PSL）・Deny 時の既存 cookie 自動 purge・消去 UI・Android enforce（roadmap/06 §8 の hal-android fetchmin 配線が前提＝現状 bare httpmin で jar 非経由）。
+- **honest scope（本 closure 外）**: third-party cookie 制限（first-party 文脈が要る＝architecture/02 §5.5 保留）・SameSite 判定・登録ドメイン厳密化（PSL）・Deny 時の既存 cookie 自動 purge・消去 UI・Android enforce（architecture/02 §5.7 の hal-android fetchmin 配線が前提＝現状 bare httpmin で jar 非経由）。
 
 ## 1. 設計判断（要 ratify＝独立設計レビューへ）
 

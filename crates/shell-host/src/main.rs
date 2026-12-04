@@ -161,7 +161,7 @@ impl EngineWorker {
         engine.ensure_font(&font).map_err(|e| e.to_string())?;
         let storage = open().map_err(|e| format!("ストレージ初期化失敗: {e}"))?;
         // Net の状態層（Cookie/キャッシュ）用に同じプロファイルの Storage を注入
-        // （キーは分離: bookmarks/history と cookies/cache_*——roadmap/06 §8）
+        // （キーは分離: bookmarks/history と cookies/cache_*——architecture/02 §5.7）
         let net_state = open().map_err(|e| format!("ストレージ初期化失敗: {e}"))?;
         let mut w = EngineWorker {
             engine,
@@ -482,7 +482,7 @@ impl EngineWorker {
         // のと等価なので、in-place 置換せず navigate 扱いで積む（現エントリ保全）。
         let from_overlay = self.overlay.is_some();
         // リロード＝fresh でもキャッシュ検証を強制（寿命はこのナビゲーション
-        // 単位・解除は shell 責務——roadmap/06 §7）
+        // 単位・解除は shell 責務——architecture/02 §5.6）
         self.net.set_force_revalidate(true);
         let ev = match self.load_or_internal(&url) {
             Ok(mut doc) => {

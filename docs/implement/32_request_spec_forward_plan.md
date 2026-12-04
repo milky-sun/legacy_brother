@@ -19,7 +19,7 @@
 
 - **任意値の Set 編集**（`Edit::SetHeader`/`SetParam` の自由入力）: engine の `about:` 機構は**リンク遷移のみ**でテキスト入力欄が無い。値は「どこかから」来る必要があり、host の link-only UI では表現不能。→ text 入力を持つ **Android overlay パネル**（forward の Android 増分）へ。host は **drop/strip 編集**（除去はリンクで表現可能・かつ privacy の主目的）に限定する。
 - **エクスポート実行（共有インテント/クリップボード）**: `to_curl(spec)` は既に `about:network` に**表示**済み。共有インテント（`ACTION_SEND`）は Android・クリップボードは engine から叩けない。→ Android forward 増分。表示は据え置き。
-- **POST/body**: `Method` は `Get` のみ・`RequestSpec` に body フィールド無し・`to_wire` は空行終端（`spec.rs:225`）・`hal::Net::fetch(&self, url:&str)` は GET 固定。POST は `Method::Post{body}`＋`to_wire` body 直列化（Content-Length）＋fetch 経路の method/body 引数＋**hal::Net trait 変更（＝engine 波及）** が必須。フォーム未実装ゆえ production 呼び手も無い。→ roadmap/06 §6（フォーム）と一体で別 closure。
+- **POST/body**: `Method` は `Get` のみ・`RequestSpec` に body フィールド無し・`to_wire` は空行終端（`spec.rs:225`）・`hal::Net::fetch(&self, url:&str)` は GET 固定。POST は `Method::Post{body}`＋`to_wire` body 直列化（Content-Length）＋fetch 経路の method/body 引数＋**hal::Net trait 変更（＝engine 波及）** が必須。フォーム未実装ゆえ production 呼び手も無い。→ architecture/02 §5.5（フォーム）と一体で別 closure。
 - **Referer 実送**: `Source::Referer`（`spec.rs:50-51`）は enum に前向き枠として在るが未使用。host 再送で親 URL を Referer に載せる導線は niche ゆえ本 closure では出さない（データモデル上は `Edit::SetHeader{"Referer",..}` で載る＝拡張余地は確保済み）。
 - **再送結果のレンダリング**: 再送の**帰結は `about:network` のログ行**（disposition・status・body_len・送出 spec）で観測する。応答 body を通常ナビゲーションのように描画するのは範囲外（それは `engine.load` 経由の通常ナビと同じ話）。privacy 検証（cookie/param が実際に外れたか）はログの spec で足りる。
 
@@ -222,7 +222,7 @@ if let Some(rest) = url.strip_prefix("about:request/") {
 - **byte 一致**: `to_wire` 無改変・initial_spec は hop 0 の spec を差し替えるだけ・None で完全不変。既存 httpmin テスト緑が機械的証拠。
 - **借用**: HostNet の 3 RefCell（state/jar/log）は別セル＝同時 borrow_mut 安全（`fetch` 前例）。
 - **再送の cache 迂回**: `fetch_spec` は cache を読まない/書かない＝通常ナビの cache と分離（honest scope・§0）。再送後の通常ナビは従来どおり cache を見る。
-- **honest scope**: 任意値 Set 編集・共有インテント・POST・Referer 実送・再送結果の描画は範囲外（§0・理由明記）。host は drop/strip 編集＋再送に限定。Android overlay パネルは roadmap/06 §8 配線後。
+- **honest scope**: 任意値 Set 編集・共有インテント・POST・Referer 実送・再送結果の描画は範囲外（§0・理由明記）。host は drop/strip 編集＋再送に限定。Android overlay パネルは architecture/02 §5.7 配線後。
 - **follow-up 候補（設計レビュー由来）**: (1) `fetch_spec` に egress guard を通し cross-site redirect の cookie/param を strip/gate する強い保証（Major-1 の開示でなく enforce・設計簡潔性とのトレードオフ）。(2) `Edit::DropParamAt(index)`（重複キーの位置指定削除・Minor-2）。(3) redirect 後続 hop の spec もログに残す（net-inspector v1 制約の解消）。
 - **Android 透過**: hal-android は `httpmin::fetch`（initial_spec=None）・fetchmin 非依存ゆえ本 closure に一切触れない（コンパイルのみ確認）。
 

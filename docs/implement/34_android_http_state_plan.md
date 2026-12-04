@@ -1,8 +1,8 @@
 # implement/34 — Android の HTTP 状態層配線（storemin＋AndroidStorage＋fetchmin 経由化）
 
-> 状態: 実3 検証済（実機 KYV43/API25・2026-08-29） · 最終更新: 2026-08-29 · SoT: [`roadmap/06`](../design/roadmap/06_http_state.md)（本 doc は実装記録）
-> **これは何か**: closure **`android-http-state`** の実装計画と as-built。[`roadmap/06 §8`](../design/roadmap/06_http_state.md)（HAL への波及）に残っていた **hal-android 配線**を実装し、Android 実機で Cookie・HTTP キャッシュ・egress enforce・net ログを host と同一ロジックで通す。
-> SoT: [`roadmap/06`](../design/roadmap/06_http_state.md)（HTTP 状態層・§8 が本 closure の契約）・[`roadmap/02`](../design/roadmap/02_android_port.md)（Android 側の HAL 実装形・JNI 境界・スレッド契約・ライフサイクル）・[`roadmap/21 §5`](../design/roadmap/21_site_policy.md)（egress gate/strip）・[`DEVELOPMENT §4.1-4`](../design/DEVELOPMENT.md)（非 atomic 永続化のバグ族）。
+> 状態: 実3 検証済（実機 KYV43/API25・2026-08-29） · 最終更新: 2026-08-29 · SoT: [`architecture/02 §5`](../design/architecture/02_hal_contract.md)（本 doc は実装記録）
+> **これは何か**: closure **`android-http-state`** の実装計画と as-built。[`architecture/02 §5.7`](../design/architecture/02_hal_contract.md)（HAL への波及）に残っていた **hal-android 配線**を実装し、Android 実機で Cookie・HTTP キャッシュ・egress enforce・net ログを host と同一ロジックで通す。
+> SoT: [`architecture/02 §5`](../design/architecture/02_hal_contract.md)（HTTP 状態層・§8 が本 closure の契約）・[`roadmap/02`](../design/roadmap/02_android_port.md)（Android 側の HAL 実装形・JNI 境界・スレッド契約・ライフサイクル）・[`roadmap/21 §5`](../design/roadmap/21_site_policy.md)（egress gate/strip）・[`DEVELOPMENT §4.1-4`](../design/DEVELOPMENT.md)（非 atomic 永続化のバグ族）。
 > commit＝`b211ea0`（storemin 切り出し＋hal-host 移設）・`c738fac`（Android 配線本体）。
 > 実機＝**KYV43 / Android 7.1.2 / API25 / arm64-v8a（armeabi-v7a 互換）・serial `179609313184`**（2026-08-29 接続確認）。
 
@@ -215,7 +215,7 @@ filesDir 直下は Java が将来別用途で使う。キー字種（`.` 不可�
 | read のバッファ幅 | `fstat` サイズを 4 KiB〜64 KiB にクランプ | 小 blob（cookies/index）に毎回 64 KiB を確保しない・大 blob では syscall 回数を抑える（コードレビュー n-2） |
 | プローブの書き込み名 | `temp_name("probe", tag)` | 書き込み可否の実検出（§1.7）。**temp 書式**ゆえ残骸は起動時 GC が回収する（n-3） |
 
-※ Cookie/cache の上限値は fetchmin の既存定数（[`roadmap/06 §9`](../design/roadmap/06_http_state.md)）をそのまま継承。
+※ Cookie/cache の上限値は fetchmin の既存定数（[`architecture/02 §5.8`](../design/architecture/02_hal_contract.md)）をそのまま継承。
 
 ## 5. 検証（実施済み）
 
@@ -301,7 +301,7 @@ GC は同一 libc コード＋同一述語のホストテスト（`init_sweeps_o
 | m-8 実 temp dir を使うテストは dir 名一意化が必要 | 各テストが tag 付き一意 dir を使い、開く前に `remove_dir_all`（§3.2） |
 | m-9 §1.4 の整合主張の citing が弱く、更新すべき roadmap/02 の行を見落とし | roadmap/02 の該当行を引き、「Android はライブ再取得」記述を更新（§1.6） |
 | m-10 cache を入れて reload を次 closure に置くのは危険の先送り | **リロード（⟳）を同 closure に入れた**（§1.6） |
-| m-11 SoT doc の更新ステップが計画に無い | roadmap/06・roadmap/02・roadmap/21・roadmap/03・GLOSSARY を更新（§9） |
+| m-11 SoT doc の更新ステップが計画に無い | architecture/02 §5・roadmap/02・roadmap/21・roadmap/03・GLOSSARY を更新（§9） |
 | n-1〜n-6 | 引用の正確化・`write_new`→`write_file` 改名・`hal::Storage` reader 不在の declare・`interactive=false` の理由付け訂正・バッファ根拠の訂正・時計依存の明記（§1.2・§3.2・§4・§6-4） |
 
 ### 8.2 コードレビュー（実装 2 commit＋回収 commit `960dda5`）＝**APPROVE with minor → 全件回収**
@@ -336,7 +336,7 @@ JNI シグネチャ一致は**いずれも実コードで裏取り済み**と報
 
 ## 9. 更新した設計 doc（SoT 追従）
 
-- [`roadmap/06`](../design/roadmap/06_http_state.md): 状態行（残＝hal-android 配線 → 実機検証済へ）・§8 に as-built・
+- [`architecture/02 §5`](../design/architecture/02_hal_contract.md): 状態行（残＝hal-android 配線 → 実機検証済へ）・§8 に as-built・
   昇格予約に `storemin` の登録先を追記。
 - [`roadmap/02`](../design/roadmap/02_android_port.md): 状態行（残＝fetchmin 配線を消化）・「Android はライブ再取得」の
   キャッシュ後の実態・API19 実機検証の不可確定。

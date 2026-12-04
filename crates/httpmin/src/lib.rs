@@ -60,7 +60,7 @@ pub trait Connector {
         -> Result<Box<dyn Stream>, StreamError>;
 }
 
-/// Cookie jar の注入面（実装は fetchmin 側——docs/design/roadmap/06_http_state.md §4）。
+/// Cookie jar の注入面（実装は fetchmin 側——docs/design/architecture/02_hal_contract.md §5.3）。
 /// redirect の hop ごとに送出（cookie_header）・回収（store）の両方が呼ばれる。
 /// 現在時刻は持ち回らない: 呼び手が fetch_with の前に jar へ now を注入しておく契約。
 pub trait CookieJar {
@@ -273,7 +273,7 @@ pub fn fetch_with(
         let body_wire = read_body(stream.as_mut(), &head, leftover)?;
 
         // Set-Cookie の回収は redirect 判定の前（ログイン後 302 の取りこぼし防止）。
-        // fold しない特例ヘッダのため 1 本ずつ渡す（roadmap/06 §4）
+        // fold しない特例ヘッダのため 1 本ずつ渡す（architecture/02 §5.3）
         if let Some(jar) = opts.jar.as_mut() {
             for (n, v) in &head.headers {
                 if n.eq_ignore_ascii_case("set-cookie") {

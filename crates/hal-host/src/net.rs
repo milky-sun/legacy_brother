@@ -1,7 +1,7 @@
 //! Net 実装 — httpmin（redirect/gzip/上限は httpmin 契約）＋ file://。
 //!
 //! 経路は Android（hal-android 予定）と同一: httpmin＋rustls＋webpki-roots
-//! （一本化——docs/design/roadmap/06_http_state.md §3）。
+//! （一本化——docs/design/architecture/02_hal_contract.md §5.2）。
 //! 4xx/5xx もボディを返す（契約: コンテンツとして描画）。timeout・上限の
 //! 実効値は connector.rs と httpmin の定数が正準。
 
@@ -26,10 +26,10 @@ use httpmin::spec::RequestSpec;
 /// ——統一しようとしないこと（implement/36 §1.1）。
 pub const MAX_REQUEST_LOG: usize = 256;
 
-/// Net 実装。HTTP 状態層（Cookie jar・キャッシュ・egress・fetch ログ）を内包する（roadmap/06 §2）。
+/// Net 実装。HTTP 状態層（Cookie jar・キャッシュ・egress・fetch ログ）を内包する（architecture/02 §5.1）。
 /// 状態の解釈と適用は `fetchmin::NetState`（`AndroidNet` と共有・T-04）。ここに残るのは
 /// OS 依存（rustls の connector・時刻・file:// の読み出し・ログの上限値）だけ。
-/// shell-host は単一イベントループで並行アクセスは構造的に無い（roadmap/06 §8）。
+/// shell-host は単一イベントループで並行アクセスは構造的に無い（architecture/02 §5.7）。
 pub struct HostNet {
     tls_config: Arc<rustls::ClientConfig>,
     net: NetState<HostStorage>,
@@ -37,7 +37,7 @@ pub struct HostNet {
 
 impl HostNet {
     /// state＝Cookie/キャッシュの永続化先（プロファイルディレクトリ。
-    /// shell 起動時に注入——roadmap/06 §8）
+    /// shell 起動時に注入——architecture/02 §5.7）
     pub fn new(state: HostStorage) -> Self {
         HostNet {
             tls_config: build_tls_config(),

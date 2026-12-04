@@ -112,7 +112,7 @@ final class EngineThread {
 
     /**
      * フォント TTF と永続先ディレクトリを渡して Session を確保（engine thread 上で一度だけ）。
-     * filesDir 配下に Cookie/キャッシュ/ポリシーの state が置かれる（roadmap/06 §8）。
+     * filesDir 配下に Cookie/キャッシュ/ポリシーの state が置かれる（architecture/02 §5.7）。
      */
     void createSession(final byte[] fontTtf, final byte[] filesDirUtf8) {
         engineHandler.post(() -> {
@@ -160,7 +160,7 @@ final class EngineThread {
         postNavigate(url, cssWidth, scale, NAV_RESTORE);
     }
 
-    /** リロード（HTTP キャッシュを強制検証して再取得・roadmap/06 §7）。 */
+    /** リロード（HTTP キャッシュを強制検証して再取得・architecture/02 §5.6）。 */
     void reload(final String url, final int cssWidth, final float scale) {
         postNavigate(url, cssWidth, scale, NAV_RELOAD);
     }

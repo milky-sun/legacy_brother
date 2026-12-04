@@ -4,7 +4,7 @@
 //! → `httpmin::fetch` → `hal::Response`。redirect/gzip/framing/上限は httpmin 契約
 //! （roadmap/02 §httpmin・§エラー写像）。`FetchError`→`NetError` は機械写像。
 //!
-//! **HTTP 状態層（closure `android-http-state`・roadmap/06 §8）**: fetch は `fetchmin::fetch`
+//! **HTTP 状態層（closure `android-http-state`・architecture/02 §5.7）**: fetch は `fetchmin::fetch`
 //! を通り、Cookie jar・HTTP キャッシュ・egress guard を host（hal-host）と**同一ロジック**で
 //! 通す（永続先は [`crate::AndroidStorage`]）。`file://` は非対応で httpmin が `UnsupportedScheme`。
 //!
@@ -65,7 +65,7 @@ pub const MAX_REQUEST_LOG: usize = 64;
 // ============================================================================
 
 /// `hal::Net` 実装。TLS 設定（webpki-roots ＋ ring）を 1 度だけ構築して保持し、
-/// **HTTP 状態層（Cookie jar・キャッシュ・egress policy）を内包する**（roadmap/06 §2＝
+/// **HTTP 状態層（Cookie jar・キャッシュ・egress policy）を内包する**（architecture/02 §5.1＝
 /// 状態はエンジン外・Net 実装の内側）。
 ///
 /// `Net::fetch(&self)` の trait 面を保つため内部可変性（`RefCell`）を使う——native は
@@ -94,7 +94,7 @@ impl AndroidNet {
 ///
 /// `hal::Net` trait は無改変のまま（エンジンが見る面は変えない）、Android shell が要る
 /// 追加操作だけを hal-android 内部の trait で足す——host が `HostNet` の inherent メソッド
-/// （`set_force_revalidate`）で同じことをしているのと同じ分界（roadmap/06 §7）。
+/// （`set_force_revalidate`）で同じことをしているのと同じ分界（architecture/02 §5.6）。
 /// `set_force_revalidate` の既定は no-op ゆえ、リロードを持たない Net（テストの mock）は
 /// `as_net` だけ書けば実装できる。
 ///

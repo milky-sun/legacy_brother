@@ -25,7 +25,7 @@
 
 `AndroidNet` に `log: RefCell<Vec<RequestRecord>>` を持たせ、`fetch_with_state` が `log_records`（logcat）に
 **加えて** push する。読みは inherent `request_log()`（`hal::Net` trait は無改変＝engine が見る面を変えない）。
-`HostNet` と同型で、**cookie/キャッシュ/egress policy と同じ「状態は Net 実装の内側」契約**（roadmap/06 §2）に乗る。
+`HostNet` と同型で、**cookie/キャッシュ/egress policy と同じ「状態は Net 実装の内側」契約**（architecture/02 §5.1）に乗る。
 
 **logcat 出力は残す**（消さない）。ログ保持は「アプリ内で読む」ための機構で、**アプリが落ちた後に読む**手段は
 logcat しか無い。両者は観測窓が違う。

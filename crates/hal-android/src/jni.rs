@@ -250,7 +250,7 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_navigateRestore(
 }
 
 /// `int reload(long h, byte[] urlUtf8, int cssWidth, float scale)` — **キャッシュを強制検証**して
-/// load＋render（roadmap/06 §7 の ForceRevalidate）。navigate と同じ戻り値表。
+/// load＋render（architecture/02 §5.6 の ForceRevalidate）。navigate と同じ戻り値表。
 ///
 /// フラグの寿命は native 側の 1 コールに閉じる（Java へ setter を出さない＝戻し忘れで
 /// 以後ずっと no-cache になる漏れを構造的に排除——implement/34 §1.4）。

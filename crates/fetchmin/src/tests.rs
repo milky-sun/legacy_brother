@@ -1,4 +1,4 @@
-//! fetchmin 単体テスト（roadmap/06 §10-1 の列挙を網羅）。
+//! fetchmin 単体テスト（implement/14 付録 A-1 の列挙を網羅）。
 
 use super::*;
 use crate::cache::*;

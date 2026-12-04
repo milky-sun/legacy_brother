@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# TLS は rustls＋webpki-roots（Android 経路と同一部品・一本化=roadmap/06 §3）。
+# TLS は rustls＋webpki-roots（Android 経路と同一部品・一本化=architecture/02 §5.2）。
 # rustls は vetted（TLS 実装は Rust・provider=ring は C/asm を含むが実測済み部品——
 # roadmap/02）。メジャーバージョン pin（DEVELOPMENT §4）。
 [dependencies]

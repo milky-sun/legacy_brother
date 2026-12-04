@@ -528,7 +528,7 @@ fn stream_error_maps_mechanically() {
     );
 }
 
-// ---- fetch_with（CookieJar hook・first_hop_headers）——roadmap/06 §4 ----
+// ---- fetch_with（CookieJar hook・first_hop_headers）——architecture/02 §5.3 ----
 
 /// host ごとの送出値を返し、store 呼び出しを記録する jar
 struct MockJar {

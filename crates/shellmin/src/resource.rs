@@ -6,7 +6,7 @@
 //! fetchmin の状態層にも属さない**（resource policy の store は cookie/egress の
 //! fetchmin `StateStore` とは別）。
 //!
-//! site キーは host 近似（[`crate::site_key`]。PSL 不採用——roadmap/06 §6・roadmap/21 §2）。
+//! site キーは host 近似（[`crate::site_key`]。PSL 不採用——architecture/02 §5.5・roadmap/21 §2）。
 //! auto-fetch は安全性でなく利便性の選択ゆえ host 近似で足りる。
 //!
 //! 出自: `crates/shell-host/src/resource_policy.rs`（closure `resource-policy`）から

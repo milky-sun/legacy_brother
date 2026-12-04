@@ -123,7 +123,7 @@ httpmin 統合を決定的にテスト。
 ### スコープ外（意図的・後続）
 
 - **Cookie/キャッシュ（fetchmin）は使わず httpmin::fetch を直接**呼ぶ（roadmap/02:174-177 通り）。
-  fetchmin 配線は Storage HAL スロット（AndroidStorage）未実装のため後続——roadmap/06 の
+  fetchmin 配線は Storage HAL スロット（AndroidStorage）未実装のため後続——architecture/02 §5 の
   「hal-android 配線」残。hal-host は `fetchmin::fetch` 経由だが Android は増分2 では素の httpmin。
 - `file://` は非対応（httpmin が `UnsupportedScheme`。about: 系は Net を通らない）。
 
@@ -355,7 +355,7 @@ APK ビルド手順**はいずれも CONFIRMED 健全。Major 1・Minor 6 を全
 
 roadmap/02 の設計が許容した二択（「Android にも Document キャッシュを入れる」or「backlog 起票で明文化」）の
 うち**後者を選択**。根拠: ①メモリ制約 ②再フェッチのコストは fetchmin（HTTP キャッシュ層）の hal-android
-配線（roadmap/06 残）で**キャッシュヒット化**して縮む＝Document を RAM に抱えずに back を軽くする正筋。
+配線（architecture/02 §5 残）で**キャッシュヒット化**して縮む＝Document を RAM に抱えずに back を軽くする正筋。
 境界付き Document キャッシュ（last-N／メモリ上限付き）は HTTP キャッシュ後もなお遅い場合の backlog。
 
 ### 反映
@@ -389,4 +389,4 @@ crate 骨格＋ログ機構（1）→ AndroidNet(hal::Net)（2）→ JNI 境界 
 Java シェル層＋署名済み APK ビルド（4）→ 戻るキャッシュ契約差の畳み込み（5）。**インストール可能な APK
 （1.3MB・完全なエンジン＋net 同梱）が armv7/API19 で組み上がるまで到達**。各増分は独立レビュー→回収済み。
 core 9 crate・hal trait は無改変（唯一の計装＝no_std log facade）＝**移植性の鉄律を実証**。
-残＝**実機スモーク**（人間・実機）＋ fetchmin の hal-android 配線（roadmap/06 残）＋ architecture 昇格 ratify。
+残＝**実機スモーク**（人間・実機）＋ fetchmin の hal-android 配線（architecture/02 §5 残）＋ architecture 昇格 ratify。

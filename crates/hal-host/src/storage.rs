@@ -191,7 +191,7 @@ impl Storage for HostStorage {
     }
 }
 
-/// fetchmin の永続化面は hal::Storage をそのまま adapter する（roadmap/06 §4）
+/// fetchmin の永続化面は hal::Storage をそのまま adapter する（architecture/02 §5.3）
 impl fetchmin::StateStore for HostStorage {
     fn get(&self, key: &str) -> Option<Vec<u8>> {
         Storage::get(self, key)
@@ -199,7 +199,7 @@ impl fetchmin::StateStore for HostStorage {
     fn put(&mut self, key: &str, value: &[u8]) {
         Storage::put(self, key, value);
     }
-    /// 再生成可能なデータ（HTTP キャッシュ）は fsync を省く（roadmap/06 §8.1・storemin §保証）
+    /// 再生成可能なデータ（HTTP キャッシュ）は fsync を省く（architecture/02 §5.7.1・storemin §保証）
     fn put_volatile(&mut self, key: &str, value: &[u8]) {
         self.put_inner(key, value, false);
     }
