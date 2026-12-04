@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use storemin::{escape_field, unescape_field};
 use urlmin::Url;
 
-use crate::policy::CookiePolicy;
+use crate::policy::{is_ip, CookiePolicy};
 
 // ---- 稼働に効く値（roadmap/06 §9） ----
 
@@ -608,15 +608,6 @@ fn path_match(req_path: &str, cookie_path: &str) -> bool {
     req_path.starts_with(cookie_path)
         && (cookie_path.ends_with('/')
             || req_path.as_bytes().get(cookie_path.len()) == Some(&b'/'))
-}
-
-/// IPv4 dotted-quad か（IPv6 ブラケットは urlmin 非対応——roadmap/02 注記）
-fn is_ip(host: &str) -> bool {
-    let parts: Vec<&str> = host.split('.').collect();
-    parts.len() == 4
-        && parts
-            .iter()
-            .all(|p| !p.is_empty() && p.len() <= 3 && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 // ---- cookie-date の parse（RFC 6265 §5.1.1 のトークン走査。IMF-fixdate／

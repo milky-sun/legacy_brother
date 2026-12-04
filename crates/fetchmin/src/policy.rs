@@ -168,8 +168,10 @@ fn dotted_suffix(host: &str, base: &str) -> bool {
         && host.as_bytes()[host.len() - base.len() - 1] == b'.'
 }
 
-/// IPv4 dotted-quad か（`cookie.rs::is_ip` と同基準・IPv6 は urlmin 非対応）。
-fn is_ip(host: &str) -> bool {
+/// IPv4 dotted-quad か（IPv6 ブラケットは urlmin 非対応——roadmap/02 注記）。
+/// **cookie の domain 判定（`cookie.rs`）と same-site 判定の唯一の定義**——2 つが別基準に
+/// ずれると「cookie は IP 扱い・egress は名前扱い」の食い違いが生じるため 1 つに保つ。
+pub(crate) fn is_ip(host: &str) -> bool {
     let parts: Vec<&str> = host.split('.').collect();
     parts.len() == 4
         && parts
@@ -221,6 +223,19 @@ fn is_tracking(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `is_ip` は cookie の domain 判定と same-site 判定が共有する唯一の基準（T-02）。
+    #[test]
+    fn is_ip_accepts_only_dotted_quad_of_short_digit_labels() {
+        assert!(is_ip("127.0.0.1"));
+        assert!(is_ip("10.88.115.107"));
+        assert!(!is_ip("example.com"));
+        assert!(!is_ip("1.2.3")); // 3 ラベル
+        assert!(!is_ip("1.2.3.4.5")); // 5 ラベル
+        assert!(!is_ip("1..3.4")); // 空ラベル
+        assert!(!is_ip("1234.1.1.1")); // 4 桁
+        assert!(!is_ip("1.2.3.a"));
+    }
 
     fn url(s: &str) -> Url {
         Url::parse(s).unwrap()

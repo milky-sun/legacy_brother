@@ -25,11 +25,13 @@
 
 ### T-02 fetchmin 内の同一関数（`is_ip`・`policy_for`）を 1 つにする
 
-- status: `open`
+- status: `done`
 - blockedBy: `—`
 - order: 1
 - 本文: `crates/fetchmin/src/cookie.rs:is_ip` と `crates/fetchmin/src/policy.rs:is_ip` が同一本体。`Jar::policy_for` と `EgressGuard::policy_for` も同一本体。同じ crate の中なので、片方へ寄せて他方は呼ぶだけにする。判定が片側だけ変わる改修を防ぐ。
 - 受入: ①`is_ip` の定義が fetchmin 内に 1 つ（`grep -n "fn is_ip" crates/fetchmin`）②`policy_for` の本体が 1 つ ③`tools/check.sh` 全通過・テスト件数が減らない
+- 結果 2026-12-04: `is_ip` は `crates/fetchmin/src/policy.rs:is_ip`（`pub(crate)`）の 1 定義にし、`cookie.rs` は import して使う。直接の単体テストが無かったので `is_ip_accepts_only_dotted_quad_of_short_digit_labels` を足した（変異 `== 4`→`>= 4` で赤になるのを確認して戻した）。**`policy_for` は寄せない**: 本体の字面は同じだが、`Jar` は `CookiePolicy`、`EgressGuard` は `EgressPolicy` を別の map から引く別の関数で、共有すると 1 行のために generic を足すことになる（code-as-doc の same-name-body が字面だけで「同一」と出した偽陽性）。受入②は「本体 1 つ」でなく「意味が別なので 2 つのまま」で閉じる。
+- 実測 2026-12-04: `tools/check.sh` 全通過・テスト 578 → 579
 - SoT: コード
 
 ### T-03 shell-host 永続テストの既知フレーク（env ベース TestProfile の競合）を直す
