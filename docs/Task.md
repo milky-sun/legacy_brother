@@ -123,6 +123,7 @@
 - blockedBy: `device` `T-05`
 - order: 8
 - 本文: 2026-08-29 handoff §5-1 の未実施分 ①A→B→BACK→⟳ で履歴が 2 行のまま ②BACK 由来のナビが gate されて「今回だけ許可」を押しても履歴が増えない ③「常に画像取得」トグル ON で blacklist 済み URL がサーバに来ない。加えて T-04/T-05 で触った経路（cookie/履歴/ブックマークの決定・再送・画像タップ）の回帰。再現手順と検証サーバは `implement/37 §8.3`。端末は KYV43、ネットワーク ADB で `10.88.115.107` に接続する（2026-12-04 user）。判別力は「修正だけ revert した APK で落ちる」まで確認する（DEVELOPMENT §4.1 系の教訓）。
+- 準備 2026-12-04: `android/build_apk.sh` は SDK から `platforms/android-34` が消えていて javac が 288 エラーで落ちた（API 面が引けない）。既定を `android-35` に直してビルド成功（`android/legacy_brother.apk`・1.5MB・commit `1f21e20` の時点のコード）。adb は `~/Library/Android/sdk/platform-tools/adb`（PATH に無い）。
 - 受入: ①3 項目と回帰項目ごとに、サーバ側ログで合否 ②①〜③のうち少なくとも 1 項目で revert APK が落ちることを確認
 - SoT: implement/37 §8・handoff
 

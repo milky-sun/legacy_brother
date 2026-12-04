@@ -15,7 +15,9 @@ REPO="$(cd "$HERE/.." && pwd)"
 : "${JBR_HOME:=/Applications/Android Studio.app/Contents/jbr/Contents/Home}"
 # build-tools 34.0.0 の d8 は匿名クラスで NPE を出す既知バグがあるため 35.0.0 を使う。
 : "${BUILD_TOOLS:=$ANDROID_SDK/build-tools/35.0.0}"
-: "${ANDROID_JAR:=$ANDROID_SDK/platforms/android-34/android.jar}"
+# android.jar は API 面のコンパイル用（minSdk/targetSdk=19 は下で別に固定）。android-34 は
+# 2026-12-04 時点の SDK から消えていた（在るのは 23/33/35/37）ので 35 を既定にする。
+: "${ANDROID_JAR:=$ANDROID_SDK/platforms/android-35/android.jar}"
 : "${MIN_SDK:=19}"
 : "${TARGET_SDK:=19}"
 

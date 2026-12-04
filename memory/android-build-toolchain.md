@@ -18,7 +18,7 @@ metadata:
   `/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin/`（javac/java/keytool・OpenJDK 21）。
   minSdk19 向けは `javac --release 8` でコンパイルする。
 - **SDK build-tools**（`~/Library/Android/sdk/build-tools/34.0.0/` 等）: `aapt2`/`aapt`/`d8`/`apksigner`/
-  `zipalign` 在庫。**platforms** に `android.jar`（android-34 等・compileSdk 用）。
+  `zipalign` 在庫。**platforms** に `android.jar`（compileSdk 用。2026-12-04 時点で在るのは 23/33/35/37・**34 は消えた**ので `build_apk.sh` の既定を 35 にした）。
 - **Gradle は未インストール**（`which gradle`=無）。APK は **hand-roll**（javac→d8→aapt2 link→zip に .so/dex 同梱
   →zipalign→apksigner・debug keystore は keytool 生成）で組む。`adb` も PATH 外（`platform-tools/adb` は在る）。
 
