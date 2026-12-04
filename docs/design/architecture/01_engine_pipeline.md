@@ -20,9 +20,10 @@ flowchart LR
 
 各段は前段の出力のみを入力とする（後戻りしない）。**入力バイト列は charset を検出して UTF-8 へ正規化してからトークナイズする**（Shift_JIS(CP932)/EUC-JP/UTF-8。検出＝BOM→HTTP `Content-Type`→`<meta>` prescan〔先頭 1024B〕→UTF-8 fallback。詳細は §2）。不正・非対応・切れたマルチバイト列は U+FFFD に置換して継続する（panic しない）。
 
-## 2. HTML パース契約 [2026-7-16-render-pipeline][2026-7-21-charset-decode]
+## 2. HTML パース契約 [2026-7-16-render-pipeline][2026-7-21-charset-decode][2026-12-4-charset-conformance]
 
 - **charset 検出とデコード**: `html::parse_document(bytes, content_type)` が入口で `charsetmin`（no_std core crate）により charset を検出し UTF-8 へ正規化する（検出順＝BOM→HTTP ヘッダ→`<meta>` prescan→UTF-8 fallback）。デコード本体は自作の WHATWG index-jis0208 共有表（~22KB・Shift_JIS(CP932)/EUC-JP を 1 表で賄う。encoding_rs は日本語限定 feature が無く数百 KB になるため不採用——移植性の鉄律）。**内部生成ページ（about:/エラー）は UTF-8 既知のため検出を通さない**。tokenizer 以降は `&str`（UTF-8）を受ける契約のまま無改変（「文字は内部 UTF-8」の不変条件）。**BOM 付き UTF-16（LE/BE・`FF FE`/`FE FF`・サロゲート対応）も対応**（裸 `utf-16` ラベルは真の UTF-16 文書の `<meta>` が prescan に当たらない性質上 UTF-8 実体に付くため UTF-8 fallback＝WHATWG 準拠）。ISO-2022-JP・中韓レガシー・宣言なしの統計自動判定・BOM 無し UTF-16・UTF-32 は非対応（[`backlog`](../roadmap/04_backlog.md)）。
+  - **WHATWG Encoding への適合（2026-12-04 実測）**: label は Encoding Standard の表（`encodings.json`）の UTF-8・Shift_JIS・EUC-JP 全件を受ける（加えて慣行の `cp932`・`eucjp`）。Shift_JIS・EUC-JP の decoder は**エラー処理まで WHATWG のアルゴリズムどおり**（lead 付きエラーで次のバイトが ASCII なら再処理・非 ASCII なら消費）で、全 1・2 バイト列と lead＋任意＋`A` の 3 バイト列（JIS X 0212 を除く 196,576 通り）で仕様どおりに書いた参照 decoder と一致する（[`Task.md` T-18](../../Task.md)）。
 - 対応するのは **HTML サブセット**: 要素・テキスト・属性・コメント。void 要素（`<br>`・`<img>` 等）と暗黙の終了タグ（`<p>`・`<li>` の連続等）の最小限の扱いを含む。
 - **文字参照をデコードする**: 名前付きの最小セット（`&amp;` `&lt;` `&gt;` `&quot;` `&apos;` `&nbsp;`）と数値参照（`&#…;`・`&#x…;`）。テキストにも属性値にも適用する（`href` 内の `&amp;` を残すとリンク遷移が壊れる）。
 - `<script>` は中身を読み飛ばして**実行しない**（JS エンジンはスコープ外）。`<style>` の中身は CSS 入力として回収する。

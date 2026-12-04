@@ -217,7 +217,7 @@
 - 残る不一致 315 件の内訳: file: の細部（Windows ドライブ文字など）99・host の Unicode/percent（IDNA・禁止文字）78・IPv6 リテラル 33・path/query の percent-encode 集合 26・scheme の後の `/` の数の寛容（`http:example.com`）22・userinfo を捨てる（意図）22・`\` を `/` 扱い 12・その他 19・空の参照/空の query 4。採否は T-22 へ
 
 
-### T-22 URL の WHATWG 寄せの採否を決める（T-17 の残り）
+### T-22 URL と文字コードの WHATWG 寄せの採否を決める（T-17・T-18 の残り）
 
 - status: `open`
 - blockedBy: `user`
@@ -229,17 +229,27 @@
   4. **空の参照（`href=""`）を基底に解決する**: 今は契約で「クリック無視」。ブラウザは同じページを再読込する。**おすすめ: 今の契約のまま**（誤タップで再取得しない方が軽量ブラウザに合う）
   5. **IPv6 リテラル**: roadmap/02 の既知の非対応。backlog のまま
   6. **scheme の後の `/` の数の寛容**（`http:example.com`）・**host の禁止文字の拒否**（`%`・`[` など）: 実サイトでまれ。後者は拒否しても安全側なので、1 と一緒に入れてよい
-- 受入: 1〜6 の各々に採否が書かれ、採るものは起票されている
-- SoT: architecture/01 §7・roadmap/04_backlog
+  7. **charset 宣言の無い文書の fallback**（T-18）: 今は UTF-8 固定。日本語環境のブラウザは Shift_JIS 系に倒すか自動判定する。**おすすめ: UTF-8 として不正なバイト列が出たら Shift_JIS/EUC-JP を試す最小の判定を backlog に起票**
+  8. **ISO-2022-JP・windows-1252** は宣言済みの範囲外のまま（label で来ても UTF-8 として読む）。**おすすめ: backlog のまま**
+- 受入: 1〜8 の各々に採否が書かれ、採るものは起票されている
+- SoT: architecture/01 §2・§7・roadmap/04_backlog
 
 ### T-18 charsetmin を WHATWG Encoding と WPT で測る
 
-- status: `open`
+- status: `done`
 - blockedBy: `—`
 - order: 12
 - 本文: 検出の入口（HTTP の charset・`<meta>`）は **label 文字列**で来る。WHATWG Encoding の label 表（`sjis`・`x-sjis`・`windows-31j`・`ms932`・`csshiftjis`・`x-euc-jp` など）をどこまで受けるか、未知の label で UTF-8 fallback に倒れるかを測る。decoder は WPT `encoding/legacy-mb-japanese/` の期待値（不正バイト列の U+FFFD 置換の位置と個数を含む）と突き合わせる。
 - 受入: ①Shift_JIS・EUC-JP の label 全件の受否表 ②decoder の一致率（分母＝範囲内のケース）③不一致の分類と起票
 - SoT: architecture/01 §2・本台帳
+- 測り方: WPT `encoding/legacy-mb-japanese/` は index から期待値を作る形式なので、同じことを直接した。WHATWG の `index-jis0208.txt`（2024-09-18 版）と Encoding Standard の decoder アルゴリズムを Python で書き写した参照 decoder で、全 1 バイト（256）・全 2 バイト（65,536）・lead 域＋任意＋`A`（32,768）の列の期待値を作り、`charsetmin::decode` と突き合わせた。EUC-JP の `0x8F`（JIS X 0212）始まりの 544 件は宣言済みの範囲外として除いた。
+- 結果 2026-12-04:
+  - **文字の割り当ての差は 0**（正しいバイト列はすべて一致）
+  - 差はエラー処理だけだった: Shift_JIS は未定義の 2 バイトの trail が ASCII のとき**その英字を消していた**（1,820 件）。EUC-JP は非 ASCII の不正 trail で FFFD を 2 つ出していた（6,522 件）→ WHATWG どおりに直した
+  - label: WHATWG の表のうち `csshiftjis`・`ms_kanji`・`cseucpkdfmtjapanese`・UTF-8 の別名 4 つが無く、UTF-8 fallback に落ちていた → 足した（`architecture/01 §2`・closure `charset-conformance`）
+- 実測 2026-12-04: Shift_JIS 98,560/98,560・EUC-JP 98,016/98,016 一致（修正前 96,740・91,494）。単体テスト 3 件追加。`tools/check.sh` 全通過
+- 残（採否は T-22 の 7・8）: ①**宣言の無い文書の fallback**。WHATWG はロケール依存で、日本語環境のブラウザは Shift_JIS 系に倒す（実際は自動判定）。こちらは UTF-8 固定なので、charset 宣言の無い古い日本語ページが化ける。おすすめ: UTF-8 として不正なバイト列が出たら Shift_JIS/EUC-JP を試す最小の判定を backlog に起票 ②**ISO-2022-JP・windows-1252（西欧）**は宣言済みの範囲外のまま。label で来ても UTF-8 として読むので化ける
+
 
 ### T-16 html を html5lib-tests で測る
 
