@@ -156,7 +156,7 @@
 
 - status: `open`
 - blockedBy: `—`
-- order: 17
+- order: 18
 - 本文: `add_blacklist_url`／`promotion_suggestions` に production の呼び手が無い。あわせて「ユーザー明示の全取得が blacklist を上書きする」非対称を再判断する（両 shell 対称）。
 - 受入: 着手時に書く
 - SoT: roadmap/22
@@ -165,7 +165,7 @@
 
 - status: `open`
 - blockedBy: `—`
-- order: 20
+- order: 21
 - 本文: ビューポート描画は大物で設計から。POST・Referer は `hal::Net` trait の変更で engine に波及する。どちらも roadmap に起票してから着手する。
 - 受入: 着手時に書く
 - SoT: roadmap（新規）
@@ -253,12 +253,35 @@
 
 ### T-16 html を html5lib-tests で測る
 
-- status: `open`
+- status: `done`
 - blockedBy: `—`
 - order: 13
 - 本文: html は「WHATWG の完全なエラー回復は求めない」と宣言している。tokenizer テスト（状態遷移・文字参照・属性）と tree-construction テスト（暗黙の終了・入れ子の修復）を通し、**範囲内の一致率**と、範囲外で panic・無限ループ・巨大メモリを起こさないこと（roadmap/19 の資源予算）を測る。範囲外の切り方（`<script>` の扱い・foreign content・template など）を先に書く。
 - 受入: ①tokenizer・tree-construction それぞれの一致率 ②panic・時間超過 0 ③現役サイトで効く不一致（例: 暗黙の `</p>`・テーブルの foster parenting）の起票
 - SoT: architecture/01 §2・本台帳
+- 範囲の切り方（測る前に固定）: `<script>`（中身を捨てる契約）・foreign content（svg/math）・template・frameset・RCDATA/RAWTEXT 要素（textarea/title/xmp/plaintext/iframe/noembed/noframes/noscript）・CDATA を含むケース、tokenizer の Data state 以外の初期状態・`doubleEscaped`、tree の `#document-fragment`・`#script-on` は範囲外。tree は html/head/body を外して子を持ち上げ、DOCTYPE と空白だけの Text を落として比較（このパーサは html/head/body を補わない契約）。tokenizer は private なので、計測側がソースを `#[path]` で取り込んだ（repo は無改変）。
+- 結果 2026-12-04: 実サイトの表示に効き安く直せる 4 点を直した（`architecture/01 §2`・closure `html-conformance`）
+  - `<?xml version="1.0"?>` で始まる XHTML 文書で、宣言が**本文に文字として出ていた** → 捨てる
+  - タグ名を英数字で切っていた → カスタム要素 `<my-app>` が要素 `my`＋属性 `-app` に割れていた
+  - `<pre>` 直後の改行を捨てず、コードの先頭に空行が出ていた
+  - 数値参照 `&#146;`（’）・`&#150;`（–）など 0x80–0x9F を制御文字にしていた（Word 由来の古いページで化ける）。0・範囲外・桁あふれも WHATWG どおり U+FFFD に
+- 実測 2026-12-04（html5lib-tests `c5495c5`・WPT `27bce59`）: tokenizer 範囲内 6,696 件で 一致 4,193 → 4,301。tree 範囲内 992 件で 一致 455 → 500。ケース単位で悪化 0・改善 145。panic 0・200ms 超 0。単体テスト 4 件追加。`tools/check.sh` 全通過
+- 残る不一致: tokenizer は名前付き参照 2,232（`namedEntities.test` の表全件）・その他 147・タグ名の細部 16。tree は html の外のコメント位置など 145・table（foster parenting・暗黙 tbody）124・書式要素の修復（adoption agency）66・ブロックと `<p>` の暗黙クローズ 51・名前付き参照 30・head 内要素 24・select 21・リスト 12・その他 19。採否は T-23 へ
+
+
+### T-23 HTML パーサの WHATWG 寄せの採否を決める（T-16 の残り）
+
+- status: `open`
+- blockedBy: `user`
+- order: 16
+- 本文: T-16 で直さなかった差。architecture/01 §2 は「WHATWG の完全なエラー回復は求めない」と宣言しているので、寄せるかは表示への効き目と容量で決める。おすすめを付ける。
+  1. **名前付き文字参照**: 今は 6 個だけ。`&copy;`・`&hellip;`・`&mdash;`・`&raquo;`・`&yen;`・`&rarr;` などが**文字のまま表示される**。WHATWG の表は 2,231 個で、名前と code point の表にすると数十 KB。**おすすめ: 実サイトでよく出る 100〜250 個に絞って入れる**（全件は容量の割に効かない）。`;` 無しの旧形式（`&nbsp`・`&copy`）もこのとき一緒に
+  2. **table の foster parenting と暗黙の `<tbody>`**（124 件）: `<table>` 直下の文字や要素が表の前に出ない。レイアウトの table 実装の前提に関わる。**おすすめ: 暗黙の tbody だけ先に入れ、foster parenting は実サイトで崩れを見てから**
+  3. **書式要素の入れ子の修復（adoption agency）**（66 件）: `<b><p>x</b>y</p>` のような誤った入れ子で太字の範囲がずれる。アルゴリズムが大きい。**おすすめ: backlog**
+  4. **`<p>` の暗黙クローズの対象を WHATWG の全リストへ**（51 件の一部）・`<button>`・`<li>` の入れ子: 表の追加だけで済むものが多い。**おすすめ: 入れる**（安い）
+  5. **html の外のコメント位置・head 内要素の移動**（169 件）: 描画に出ない。**おすすめ: 対応しない**
+- 受入: 1〜5 の各々に採否が書かれ、採るものは起票されている
+- SoT: architecture/01 §2・roadmap/04_backlog
 
 ### T-21 TLS の負例を badssl.com で確かめる（host・実機）
 
@@ -273,7 +296,7 @@
 
 - status: `open`
 - blockedBy: `user`
-- order: 16
+- order: 17
 - 本文: T-16〜T-18・T-21 の結果をまとめ、領域ごとの「参照 spec・宣言したサブセット・一致率・既知の不一致」を 1 枚の表にした roadmap doc を起票する。テスト集を repo に vendor するか（ライセンスは MIT/BSD-3 で可・サイズとリポジトリの肥大が論点）、`tools/` のスクリプトが版を固定して取りに行くか、`tools/check.sh` に入れるか（入れるなら一致率の下限を gate にする）を決める。**どれにするかは user が決める**。
 - 受入: roadmap doc があり、表が T-16〜T-18・T-21 の実測と一致する。取り込み方の決定が DEVELOPMENT か roadmap に書かれる
 - SoT: roadmap（新規）・DEVELOPMENT
@@ -282,7 +305,7 @@
 
 - status: `open`
 - blockedBy: `—`
-- order: 18
+- order: 19
 - 本文: どちらもテスト用サーバを立てて UA 側の振る舞いを観測する形式。fetchmin は host で単体の connector を差し替えられるので、テストサーバの応答を再生する harness を作れば実機なしで測れる。RFC 9111・6265 のうち実装した範囲で一致率を出す。
 - 受入: 範囲内の一致率と不一致の分類・起票
 - SoT: roadmap/06・本台帳
@@ -291,7 +314,7 @@
 
 - status: `open`
 - blockedBy: `—`
-- order: 19
+- order: 20
 - 本文: 描画の適合は reftest（期待画像との比較）で測る。shell-host で Frame を画像に書き出す経路を作るところから。マージン相殺の非対応など**意図的な簡略**が多いので、通らないケースを「宣言済みの簡略」と「バグ」に分けるのが主目的。Acid2 は全体像の目安として 1 枚撮る。
 - 受入: reftest の harness・CSS 2.1 の範囲内の一致率・バグに分類したものの起票
 - SoT: architecture/01 §3〜§4・本台帳
