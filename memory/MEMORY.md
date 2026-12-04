@@ -15,6 +15,8 @@
 
 ## 現在の入口
 
+- **タスクの状態とおすすめ順の正本は `docs/Task.md`**（2026-12-04 新設）。handoff の「次のおすすめ順」は Task.md の `order` 欄へ移した。
+
 - **セッション再開はまず handoff**: `docs/sessions/2026-08-29_handoff_shell_state.md`（**現在の入口・夜間=無人/自律実行想定**）＝本セッションで **2 closure 完遂**（`shell-state-core`＋`android-shell-state`・**578 緑**・セッション開始時 521・実機 8 項目検証済）。
   - **⚠️最優先の次の一手＝実機で回収分の再確認**（セッション終盤に端末が USB 切断され未実施）: ①A→B→BACK→**⟳** で履歴が 2 行のまま ②BACK 由来の gate 決定で履歴が増えない ③トグル ON で blacklist 済み URL がサーバに来ない。
   - **`shell-state-core`（前段・host 完結）**: ブックマーク・履歴・per-site リソースポリシーを **新 no_std crate `shellmin`** へ昇格（`resource_policy.rs` 370 行を Java へ再実装しない根本対策）。直列化は **serde_json→行指向 `v1`**、escape は `storemin::escape_field` へ一本化。移行は host 限定（[[serialization-format-migration]]）。ページは `pagemin` へ移設し**旧実装との byte 同一を同居 commit で実測**（[[refactor-test-set-diff]]）。

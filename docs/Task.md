@@ -1,0 +1,138 @@
+# タスク台帳
+
+> **タスクの状態と依存の正本（SoT）。** harness の todo はセッションごとに消えるので、セッションを跨ぐ正はここに置く。
+> 掃いた（done / dropped）タスクは [`Task-Archive.md`](Task-Archive.md) へ移す。テーマの一覧（未起票の構想）は [`design/roadmap/04_backlog.md`](design/roadmap/04_backlog.md)、設計の中身は roadmap / architecture、手順は implement が持つ。本台帳は「何を・どの順で・何が済めば終わりか」だけを持つ。
+> 規約の正典は [`design/DEVELOPMENT.md`](design/DEVELOPMENT.md)（§2.1 routing・§5.5 commit）。
+
+## 書式
+
+- **1 タスク 1 節**（表にしない — `|` の escape で列がずれる事故を避ける）。見出しは `### T-nn 題名`。**ID は再利用しない**。
+- 欄:
+  - `status`: `open` / `doing` / `done` / `dropped`
+  - `blockedBy`: `T-nn` / `user`（裁定待ち）/ `device`（実機待ち）/ `obs`（実測待ち）/ `—`。**語彙だけを空白区切りで書き、理由は本文へ**
+  - `order`: 着手の順（小さいほど先）。おすすめ順の正本はこの欄
+  - `dropped` のときは `alternative`（やろうとしていたこと）/ `reason` / `revisit` の 3 欄を足す
+  - 本文 / **受入**（何を観測したら done か・母集団と期待値）/ `SoT`（結果を書く先）
+- `doing` は**今動いている**タスクだけ。止まったら `open` に戻し、理由を本文に書く。
+- done / dropped は**次のセッションの頭で** `Task-Archive.md` へ逐語で移し、`archived:` 欄に移した日を書く。移す前に受入の未消化分を承継先のタスクへ移す。
+- 数値（テスト件数など）は日付つきの `実測` 行にだけ書く。
+
+---
+
+## コードの直せるところ（2026-12-04 の見直しで起票）
+
+出所: 2026-12-04 の見直し。code-as-doc（read-only・repo の写しに適用）の same-name-body 在庫で、同名かつ本体が同一（類似度 1.0）または近い（0.8 以上）宣言の組を 46 組観測し、実コードで裏取りしたもの。
+
+### T-02 fetchmin 内の同一関数（`is_ip`・`policy_for`）を 1 つにする
+
+- status: `open`
+- blockedBy: `—`
+- order: 1
+- 本文: `crates/fetchmin/src/cookie.rs:is_ip` と `crates/fetchmin/src/policy.rs:is_ip` が同一本体。`Jar::policy_for` と `EgressGuard::policy_for` も同一本体。同じ crate の中なので、片方へ寄せて他方は呼ぶだけにする。判定が片側だけ変わる改修を防ぐ。
+- 受入: ①`is_ip` の定義が fetchmin 内に 1 つ（`grep -n "fn is_ip" crates/fetchmin`）②`policy_for` の本体が 1 つ ③`tools/check.sh` 全通過・テスト件数が減らない
+- SoT: コード
+
+### T-03 shell-host 永続テストの既知フレーク（env ベース TestProfile の競合）を直す
+
+- status: `open`
+- blockedBy: `—`
+- order: 2
+- 本文: 並列実行で稀に shell-host の永続テストが落ちる（`--test-threads=1` では常に緑）。原因は env 変数でプロファイルを切り替える `TestProfile` がプロセス共有の環境を書き換えること（2026-08-29 handoff §6）。テストごとに独立したプロファイルを渡す形にし、gate を決定的にする。以降のタスクで何度もテストを回すので先に直す。
+- 受入: ①`TestProfile` がプロセス環境（`std::env::set_var`）を書かない ②`cargo test -p shell-host` を 20 回連続で並列実行して全緑 ③テスト件数が減らない
+- SoT: コード・DEVELOPMENT §4.1（バグ族として残す価値があれば）
+
+### T-04 `HostNet` と `AndroidNet` の同一アクセサを共有化する
+
+- status: `open`
+- blockedBy: `—`
+- order: 3
+- 本文: `cookie_policy_list`・`cookie_views`・`set_cookie_policy`・`set_egress_policy`・`set_egress_once`・`set_force_revalidate`・`take_pending_request`・`request_log` が `crates/hal-host/src/net.rs` と `crates/hal-android/src/net.rs` で本体同一。fetchmin の状態を包むだけの層なので、共有の no_std crate（fetchmin 側）へ寄せ、両 Net は委譲だけにする。共有 crate に寄せる範囲は「綴りだけでなく解釈と適用まで」「資源予算は寄せない」（DEVELOPMENT §4.1 系の教訓）に従う。
+- 受入: ①上記アクセサの本体が 1 か所 ②`tools/check.sh` 全通過（no_std 純度を含む）③`cargo build -p hal-android --target armv7-linux-androideabi` が通る ④テスト件数が減らない
+- SoT: コード・implement（必要なら）
+
+### T-05 両 shell に重複した制御（決定ハンドラ・`hit_image`・ブックマーク/履歴の load/save）を寄せる
+
+- status: `open`
+- blockedBy: `—`
+- order: 4
+- 本文: `crates/shell-host/src/main.rs` の `EngineWorker`/`App` と `crates/hal-android/src/session.rs` の `Session` で、`hit_image`(0.979)・`load_bookmarks`(0.964)・`handle_resend`(0.952)・`save_bookmarks`(0.944)・`handle_cookie_decision`(0.933)・`record_history`(0.923)・`handle_history_decision`(0.921) が近い本体（括弧内は類似度）。綴りの解釈は既に `pagemin` にあるが、解釈結果を状態へ適用する部分が両側に残っている。適用（純ロジック部分）を `shellmin` / `pagemin` へ寄せ、shell 固有（戻り値の型・再ナビ・永続 I/O）は各 shell に残す。何を寄せないかは着手時に本文へ追記する。移設は逐語コピー＋同居 commit で挙動保存を立証する（DEVELOPMENT §5.5）。
+- 受入: ①寄せた関数ごとに本体が 1 か所 ②移設前後でテスト関数名の集合を diff し、消えたテストの移設先が全てある ③`tools/check.sh` 全通過 ④Android ビルドが通る ⑤実機で回帰なし（T-09 に含める）
+- SoT: コード・`design/roadmap/24_internal_pages.md` または implement
+
+### T-06 `starts_with_ignore_case` の重複（charsetmin・engine）を確認して寄せる
+
+- status: `open`
+- blockedBy: `—`
+- order: 5
+- 本文: `crates/charsetmin/src/lib.rs` と `crates/engine/src/lib.rs` に類似度 0.81 の同名関数。意味が同じなら依存方向（engine → charsetmin が既にあるか）を確かめて 1 つにする。意味が違うなら名を分けて理由を本文に残す。
+- 受入: ①どちらかの結論が本文にある ②寄せた場合は定義 1 つ・`tools/check.sh` 全通過
+- SoT: コード
+
+### T-07 clippy の既存 doc-debt を片付ける
+
+- status: `open`
+- blockedBy: `—`
+- order: 6
+- 本文: 2026-12-04 の `cargo clippy --workspace --all-targets` で約 20 件（`chunks_exact` の定数幅・複雑な型・`repeat().take()`・`video_rect_px` 未使用〔host では android cfg の呼び手が見えない〕など）。挙動を変えない機械的な直しだけ行い、判断が要るものは本文に残す。
+- 受入: ①`cargo clippy --workspace --all-targets` の warning 0（残すものは理由つきで本文に列挙）②`tools/check.sh` 全通過
+- SoT: コード
+
+### T-08 入口の文書を実装に追いつかせる（architecture 昇格）
+
+- status: `open`
+- blockedBy: `—`
+- order: 7
+- 本文: README の crate 構成表と `architecture/00` に `storemin`・`pagemin`・`shellmin` が無い。`roadmap/README.md` の表に 22・23・24 が無く、06（残＝hal-android 配線）と 21（設2）の状態が古い。roadmap/24 は実3 検証済で昇格予約（architecture/01 のリンク契約・00 の crate 一覧・本 doc 撤去）が書かれている。DEVELOPMENT §2.5.1 の昇格チェックリストに従って片付ける。architecture は人間監修の層なので、変更点は完了報告で列挙する（デモ段階の特例 §5.1）。T-04/T-05 で crate の責務が変わるので、それらの後に行う。
+- 受入: ①README・architecture/00 の crate 一覧が `Cargo.toml` の members と一致 ②roadmap/README の表が roadmap/ の実ファイルと一致し状態が各 doc の状態行と一致 ③roadmap/24 の昇格予約 4 点が済む
+- SoT: README・architecture/00・01・roadmap/README・GLOSSARY
+
+## 実機（KYV43）
+
+### T-09 実機で回収分と T-04/T-05 の回帰を確認する
+
+- status: `open`
+- blockedBy: `device` `T-05`
+- order: 8
+- 本文: 2026-08-29 handoff §5-1 の未実施分 ①A→B→BACK→⟳ で履歴が 2 行のまま ②BACK 由来のナビが gate されて「今回だけ許可」を押しても履歴が増えない ③「常に画像取得」トグル ON で blacklist 済み URL がサーバに来ない。加えて T-04/T-05 で触った経路（cookie/履歴/ブックマークの決定・再送・画像タップ）の回帰。再現手順と検証サーバは `implement/37 §8.3`。端末は KYV43、ネットワーク ADB で `10.88.115.107` に接続する（2026-12-04 user）。判別力は「修正だけ revert した APK で落ちる」まで確認する（DEVELOPMENT §4.1 系の教訓）。
+- 受入: ①3 項目と回帰項目ごとに、サーバ側ログで合否 ②①〜③のうち少なくとも 1 項目で revert APK が落ちることを確認
+- SoT: implement/37 §8・handoff
+
+## 機能（handoff 2026-08-29 §5 の残）
+
+### T-10 host follow-up
+
+- status: `open`
+- blockedBy: `—`
+- order: 9
+- 本文: 後続 hop の spec のログ化／same-site 再付与の enforce／内部ページの `#` アンカー／内部ページを履歴（戻るスタック）に積まないかの検討。着手時に個別タスクへ分ける。
+- 受入: 着手時に分けたタスクごとに書く
+- SoT: roadmap/23・roadmap/24
+
+### T-11 blacklist の作成 UI（P2 policy-panel の残）
+
+- status: `open`
+- blockedBy: `—`
+- order: 10
+- 本文: `add_blacklist_url`／`promotion_suggestions` に production の呼び手が無い。あわせて「ユーザー明示の全取得が blacklist を上書きする」非対称を再判断する（両 shell 対称）。
+- 受入: 着手時に書く
+- SoT: roadmap/22
+
+### T-12 ビューポート描画／POST・Referer
+
+- status: `open`
+- blockedBy: `—`
+- order: 11
+- 本文: ビューポート描画は大物で設計から。POST・Referer は `hal::Net` trait の変更で engine に波及する。どちらも roadmap に起票してから着手する。
+- 受入: 着手時に書く
+- SoT: roadmap（新規）
+
+## 判断待ち
+
+### T-13 ライセンスの扱いを決める
+
+- status: `open`
+- blockedBy: `user`
+- order: 12
+- 本文: README は「MIT」だが LICENSE ファイルが無い。`docs/reference/uBlock-master`（1049 ファイル・GPLv3）が commit されている。公開・配布するなら LICENSE を置き、uBlock の扱い（取り除いて参照リンクにする／残して扱いを明記する）を決める。DEVELOPMENT §2.1 では `design/reference/` が外部素材の置き場で、`docs/reference/` は routing に無い。
+- 受入: user の裁定が本文にあり、それに沿って LICENSE と配置が直っている
+- SoT: README・DEVELOPMENT §2.1
