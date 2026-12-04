@@ -299,8 +299,8 @@
 
 ### T-21 TLS の負例を badssl.com で確かめる（host・実機）
 
-- status: `open`
-- blockedBy: `device`
+- status: `done`（2026-12-05）
+- blockedBy: `—`
 - order: 14
 - 本文: 期限切れ・host 名不一致・自己署名・未知のルート・失効・弱い鍵/古いプロトコルの各ホストへ繋ぎ、**全部拒否する**ことを確かめる（rustls の既定に任せている前提の確認）。拒否したときに shell がどう表示するかも見る。実機は T-09 の後に同じ手順で行う。
 - 受入: host で負例ホスト全件が接続拒否・正例（`badssl.com` 本体など）が接続成功。実機は T-09 後に同じ表を埋める
@@ -311,7 +311,11 @@
   - 正例 11 件中 9 件に接続。`sha384`・`sha512` は curl でも検証に失敗する＝badssl.com 側の証明書の不備で、こちらの問題ではない
   - 初回はタイムアウトが多発したが badssl.com 側の遅延（同じ時間帯に curl もタイムアウト）。タイムアウトだけ 2 回まで再試行して取り直した
   - 表示: host は「通信エラー: Tls」、Android はエラーコード -3。**拒否の理由（期限切れか host 名不一致か）が利用者に分からない**
-- 実機は T-09 の後に同じ表を埋める（`device`）。受入の host 側は済み
+- 結果 2026-12-05（実機・KYV43 の legacy_brother で各 URL を `am start` で開き、logcat の `AndroidNet::fetch` の結果を拾う。ネットは gnirehtet で Mac から共有＝経路は host と同じ）:
+  - **負例 25 件中 24 件を拒否**（`fetch error=Tls`）。接続したのは host と同じく `revoked` の 1 件だけ
+  - 正例 11 件中 9 件に接続。`sha384`・`sha512` は host・curl と同じく失敗（badssl.com 側の不備）
+  - 表示: 拒否は navigate のエラーコード -3（Tls）。理由は host と同じく分からない（backlog「標準適合の残り」）
+  - 巡回の途中で `no-common-name` が「接続」と出たが、logcat の消去が間に合わず直前の `revoked` の行を拾った読み違いだった。URL で絞って単独で取り直すと拒否（証明書は 2020-06-22 に期限切れ・curl も期限切れで拒否）。巡回スクリプトは scratchpad の使い捨てで repo には置いていない
 - 見つけたこと（起票は T-15 の表と一緒に判断）: ①失効確認（OCSP/CRL）をするか。軽量ブラウザとして通信が増える・Chrome も OCSP を常用しない。**おすすめ: しない**（理由を architecture/02 に書く）②TLS エラーの理由を表示するか（rustls のエラー種別を `NetError` に載せる必要がある＝hal 契約の変更）③rustls を 0.23.48 以上に上げると `rustls::crypto::ring::default_provider` が非推奨（耐量子の鍵交換が無い）になる。上げるときに provider の選び方を見直す
 - 裁定 2026-12-04（おすすめどおり）: ①失効確認はしない（理由を architecture/02 §3 に書いた）。②TLS エラーの理由の表示・③rustls 更新時の provider は backlog の「標準適合の残り」行。計測器は `tools/conformance/src/bin/tls.rs`（`bash tools/conformance.sh --tls`）
 
