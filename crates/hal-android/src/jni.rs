@@ -280,7 +280,7 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_reload(
 }
 
 /// `int loadImage(long h, int node, int cssWidth, float scale)` — 未取得画像プレースホルダの
-/// クリック取得（roadmap/20）。当該 node を取得して再フェッチせず再 render（スクロールは Java 保持）。
+/// クリック取得（architecture/01 §9）。当該 node を取得して再フェッチせず再 render（スクロールは Java 保持）。
 /// 戻り＝エラーコード（0=成功・成否によらず再 render）。無効ハンドル/負 node/Document 未保持は
 /// CODE_INTERNAL。arena 範囲外の（正の）node は engine 側 no-op で CODE_OK（placeholder 継続）。
 #[no_mangle]
@@ -422,7 +422,7 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_hitLink(
     }
 }
 
-/// `int hitImage(long h, int pageX, int pageY)` — 未取得画像プレースホルダのヒットテスト（roadmap/20）。
+/// `int hitImage(long h, int pageX, int pageY)` — 未取得画像プレースホルダのヒットテスト（architecture/01 §9）。
 /// ヒットした `<img>` の DOM arena index。無し/無効ハンドルは -1。リンク判定の後に呼ぶ契約
 /// （`<a><img>` は遷移優先——順序は link→video→image）。読み取りのみ＝session_ref。
 #[no_mangle]

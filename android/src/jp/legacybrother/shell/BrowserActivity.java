@@ -474,7 +474,7 @@ public final class BrowserActivity extends Activity
         if (videoOverlays.togglePlaybackAt(pageX, pageY)) {
             return;
         }
-        // 未取得画像プレースホルダのタップ＝当該画像だけ取得（roadmap/20）。
+        // 未取得画像プレースホルダのタップ＝当該画像だけ取得（architecture/01 §9）。
         if (imageNode >= 0) {
             engine.loadImage(imageNode, cssWidth, scale);
         }
@@ -503,7 +503,7 @@ public final class BrowserActivity extends Activity
         if (destroyed) {
             return; // 破棄後に届いた post は無視（onVideos/onScroll と対称）
         }
-        // 画像取得の reflow に伴う動画矩形の非破壊更新（再生/音声/pause 状態を保つ・roadmap/20）。
+        // 画像取得の reflow に伴う動画矩形の非破壊更新（再生/音声/pause 状態を保つ・architecture/01 §9）。
         videoOverlays.updateRects(videos, lastScrollY);
     }
 

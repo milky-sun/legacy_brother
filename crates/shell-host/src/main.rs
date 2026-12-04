@@ -77,7 +77,7 @@ enum Request {
     /// 再フェッチせず再レイアウト（リサイズ・スケール変更）
     Rerender { width: u32, scale: f32 },
     /// 未取得画像プレースホルダのクリック → 当該ノードだけ取得して再 render
-    /// （遅延リソース読込——roadmap/20）。node は engine の arena index。
+    /// （遅延リソース読込——architecture/01 §9）。node は engine の arena index。
     LoadImage { node: usize, width: u32, scale: f32 },
     /// 「今回だけ」全画像取得（現表示 Document・永続しない——roadmap/21 §6）
     LoadAllImages { width: u32, scale: f32 },
@@ -550,7 +550,7 @@ impl EngineWorker {
         self.make_rendered(width, scale, false)
     }
 
-    /// 未取得画像プレースホルダのクリック取得（roadmap/20）。現表示 Document の
+    /// 未取得画像プレースホルダのクリック取得（architecture/01 §9）。現表示 Document の
     /// 当該ノードを load_image し、成否によらず現スクロールのまま再 render で
     /// 反映（成功なら画像・失敗なら placeholder のまま）。reset_scroll=false。
     fn load_image(&mut self, node: usize, width: u32, scale: f32) -> Option<UserEvent> {
@@ -834,7 +834,7 @@ impl App {
         None
     }
 
-    /// 未取得画像プレースホルダのヒットテスト → 対象ノード（roadmap/20）。
+    /// 未取得画像プレースホルダのヒットテスト → 対象ノード（architecture/01 §9）。
     /// リンク判定の後に呼ぶ（`<a><img></a>` は遷移が優先）。
     fn hit_image(&self, page_x: f32, page_y: f32) -> Option<usize> {
         self.page_frame.as_ref()?.image_at(page_x, page_y)
@@ -1190,7 +1190,7 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                         self.request_redraw();
                     } else if let Some(node) = self.hit_image(x, page_y) {
-                        // 未取得画像プレースホルダ: 当該ノードだけ取得依頼（roadmap/20）
+                        // 未取得画像プレースホルダ: 当該ノードだけ取得依頼（architecture/01 §9）
                         self.dispatch(Request::LoadImage {
                             node,
                             width: self.css_width(),

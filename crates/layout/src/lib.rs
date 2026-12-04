@@ -78,7 +78,7 @@ pub struct ImageBox {
     /// dom arena index（img 要素）
     pub node: usize,
     /// Document 画像ストアの index。`None`＝未取得プレースホルダ
-    /// （遅延リソース読込——roadmap/20。paint が枠＋caption を焼き、
+    /// （遅延リソース読込——architecture/01 §9。paint が枠＋caption を焼き、
     /// engine が hit 領域 image_area を張る。ユーザークリックで取得）
     pub store: Option<usize>,
     pub rect: Rect,
@@ -134,7 +134,7 @@ pub struct LayoutTree {
 pub const DEFAULT_VIDEO_W: f32 = 300.0;
 pub const DEFAULT_VIDEO_H: f32 = 150.0;
 
-/// `<img>` プレースホルダの既定寸法（CSS px。roadmap/20）。intrinsic 未知
+/// `<img>` プレースホルダの既定寸法（CSS px。architecture/01 §9）。intrinsic 未知
 /// （未取得）で width/height 属性も無いときの寸法予約。取得後は intrinsic に
 /// 置き換わり得る（属性寸法があればレイアウトは跳ねない——属性優先）。
 pub const DEFAULT_IMG_W: f32 = 120.0;
@@ -153,7 +153,7 @@ const MAX_TABLE_SPAN: usize = 1000;
 /// 既定罫線に寄せた単色 1 本（outset 立体は簡略）。
 const TABLE_BORDER_GRAY: Color = Color::rgb(0x80, 0x80, 0x80);
 
-/// 取得を試みたが失敗した画像ノード（arena index）の集合（roadmap/20）。
+/// 取得を試みたが失敗した画像ノード（arena index）の集合（architecture/01 §9）。
 /// これらは placeholder でなく alt フォールバックにする（旧 eager 契約の保存）。
 pub type FailedImages = alloc::collections::BTreeSet<usize>;
 
@@ -168,7 +168,7 @@ pub(crate) struct Ctx<'a> {
 
 /// styled DOM → 幾何付き layout tree。
 /// images は「arena index → 画像参照」の表（取得済み・空でよい）。
-/// failed は「取得を試みて失敗した img ノード」の集合（roadmap/20——alt へ
+/// failed は「取得を試みて失敗した img ノード」の集合（architecture/01 §9——alt へ
 /// 落とす。未取得＝どちらにも無いノードは placeholder 化する）。
 pub fn layout(
     dom: &Dom,
@@ -1436,7 +1436,7 @@ mod tests {
 
     #[test]
     fn img_alt_flows_only_without_fetchable_src() {
-        // 遅延読込（roadmap/20）: fetch 可能 src ありは placeholder 箱＝alt は流さない
+        // 遅延読込（architecture/01 §9）: fetch 可能 src ありは placeholder 箱＝alt は流さない
         let (_, t) = lay(
             "<body><p>a<img src=x alt=\"代替\">b</p></body>",
             FLAT,
@@ -1594,7 +1594,7 @@ mod tests {
     #[test]
     fn unloaded_img_becomes_placeholder_box() {
         // ImageMap に ref を張らない＝未取得。src ありなら枠を予約（store=None・
-        // 寸法は属性優先）。roadmap/20。
+        // 寸法は属性優先）。architecture/01 §9。
         let dom = html::parse(
             b"<body><p><img src=\"/a.png\" width=\"60\" height=\"40\" alt=\"x\"></p></body>",
         );

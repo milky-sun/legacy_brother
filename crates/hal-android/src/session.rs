@@ -536,7 +536,7 @@ impl Session {
             .map(floor_i32)
     }
 
-    /// 未取得画像プレースホルダのヒットテスト（roadmap/20）。ページ座標（スクロール加算は
+    /// 未取得画像プレースホルダのヒットテスト（architecture/01 §9）。ページ座標（スクロール加算は
     /// Java 側）でヒットした `<img>` の DOM arena index を返す。リンク判定の後に呼ぶ契約
     /// （`<a><img>` は遷移が優先——shell-host `hit_image` と同型）。取得済み img は engine が
     /// `image_areas` に載せないため、hit 対象は未取得プレースホルダのみ。
@@ -544,7 +544,7 @@ impl Session {
         self.frame.as_ref()?.image_at(page_x, page_y)
     }
 
-    /// 未取得画像プレースホルダのクリック取得（roadmap/20）。当該ノードを `load_image` し、
+    /// 未取得画像プレースホルダのクリック取得（architecture/01 §9）。当該ノードを `load_image` し、
     /// 成否によらず再 render で反映する（成功＝画像・失敗/上限＝placeholder or alt のまま）。
     /// スクロールは Java 側が保持（`rerender` と同型・戻り＝エラーコード）。Document 未保持は
     /// 内部状態エラー。負/範囲外 node は engine 側が末尾 None→false で無害に扱う。
@@ -1309,7 +1309,7 @@ mod tests {
         assert!(err.is_err());
     }
 
-    // engine の遅延契約 fixture（roadmap/20）: 2×2 PNG。同一バイトで imagedec が decode 可能。
+    // engine の遅延契約 fixture（architecture/01 §9）: 2×2 PNG。同一バイトで imagedec が decode 可能。
     const PNG_2X2: &[u8] = include_bytes!("../../imagedec/testdata/rgba_2x2.png");
 
     /// URL で body/content-type を出し分ける mock net（`MockNet` は単一固定応答ゆえ、

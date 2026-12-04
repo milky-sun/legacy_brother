@@ -37,7 +37,7 @@ logcat しか無い。両者は観測窓が違う。
   「壊れ方が OS に依らないなら共有 crate へ」は**正しさの述語**（キー字種・temp 名書式・GC 述語）が対象。
   ∴ 共有 crate に 1 つの定数を置いて両者を縛らない。両側の `pub const` に**互いへの逆参照コメント**を入れて
   「統一しよう」を防ぐ。
-- 64 で足りる根拠＝Android は **tap-to-load**（roadmap/20）で画像を自動取得しない。1 ナビが生む record は数件。
+- 64 で足りる根拠＝Android は **tap-to-load**（architecture/01 §9）で画像を自動取得しない。1 ナビが生む record は数件。
 - 再送 index への影響は無い: `pagemin::network_page` は記録順 index をリンクに焼くが、①内部ページ表示中は
   fetch が起きない ②再送のたびにページを再描画する、ので index は毎回引き直される。
 - ⚠️ これは同時に「`about:network` で遡れる深さ」の上限＝両 shell で違う（§4）。

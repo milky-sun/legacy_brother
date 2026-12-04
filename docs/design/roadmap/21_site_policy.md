@@ -1,10 +1,10 @@
 # 細粒度ポリシー層 — per-site の cookie/egress/自動取得をユーザー制御 [2026-7-22-site-policy]
 
 > 状態: 実3 検証済（§7 の 3 phasing〔autofetch-policy・cookie-policy・egress-consent〕を host と Android で実装・テスト済、Android は実機 KYV43 で検証済〔T-09・2026-12-05〕。§7 の範囲外 5 件〔PSL・SameSite 判定・消去 UI・恒久 redirect の egress キャッシュ・追跡 param の denylist 拡張〕は未実装のまま。Repo 接地は T-14） · 最終更新: 2026-12-05 · SoT: このdoc（architecture 昇格は T-14）
-> **核心**: [`DEVELOPMENT §1.2②`](../DEVELOPMENT.md)「制御はユーザー・細粒度」の実装。**shell 層に per-site ポリシー plane（Status として永続）**を置き、既存のチョークポイント——fetchmin の cookie jar hook・httpmin の redirect hop・engine の `load_all_images`——でエンフォースする。ポリシー**評価**は no_std 純ロジック（fetchmin 内）、ポリシー**状態・永続・UI・同意ダイアログ**は shell、**crates/engine は無改変**。egress 同意（次ホストへ運ぶ cookie/param を提示し go/no-go/データ除去）は **fetch 内で対話ブロックせず「gate して shell へ差し戻し→ユーザー選択→再取得」の非対話ラウンドトリップ**（[`roadmap/20`](20_lazy_resources.md) の lazy 取得と同型）で行う。
-> **便益**: (1) T-08（location 強制遷移 / meta refresh＝自動 egress）と T-11 の cookie 追跡分（[`roadmap/19 §1`](19_threat_hardening.md)・JS 非依存で今も live な (C)）を、自作ブラウザのチョークポイント所有で根本から塞ぐ（[`roadmap/19 §3`](19_threat_hardening.md)）。(2) A2 の「全取得トグル」を per-site 永続化し再訪時のクリック手間を消す（[`roadmap/20 §4`](20_lazy_resources.md)）。(3) JS 導入時（[`roadmap/19 §7`](19_threat_hardening.md)）の効果ゲート②「egress はポリシー同意」の enforce 点を前倒しで確立する。
+> **核心**: [`DEVELOPMENT §1.2②`](../DEVELOPMENT.md)「制御はユーザー・細粒度」の実装。**shell 層に per-site ポリシー plane（Status として永続）**を置き、既存のチョークポイント——fetchmin の cookie jar hook・httpmin の redirect hop・engine の `load_all_images`——でエンフォースする。ポリシー**評価**は no_std 純ロジック（fetchmin 内）、ポリシー**状態・永続・UI・同意ダイアログ**は shell、**crates/engine は無改変**。egress 同意（次ホストへ運ぶ cookie/param を提示し go/no-go/データ除去）は **fetch 内で対話ブロックせず「gate して shell へ差し戻し→ユーザー選択→再取得」の非対話ラウンドトリップ**（[`architecture/01 §9`](../architecture/01_engine_pipeline.md) の lazy 取得と同型）で行う。
+> **便益**: (1) T-08（location 強制遷移 / meta refresh＝自動 egress）と T-11 の cookie 追跡分（[`roadmap/19 §1`](19_threat_hardening.md)・JS 非依存で今も live な (C)）を、自作ブラウザのチョークポイント所有で根本から塞ぐ（[`roadmap/19 §3`](19_threat_hardening.md)）。(2) A2 の「全取得トグル」を per-site 永続化し再訪時のクリック手間を消す（[`architecture/01 §9`](../architecture/01_engine_pipeline.md)）。(3) JS 導入時（[`roadmap/19 §7`](19_threat_hardening.md)）の効果ゲート②「egress はポリシー同意」の enforce 点を前倒しで確立する。
 > **昇格先予約**: 設計確定・実装・検証後に [`architecture/00 §shell 層`](../architecture/00_overview.md)（ポリシー plane の責務）＋[`architecture/02 §Net/§HTTP 状態層`](../architecture/02_hal_contract.md)（enforce 点の契約・NetError 追加）へ吸収。closure（実装時に §7 の粒度で）を [`GLOSSARY`](../GLOSSARY.md) へ。
-> 前提 doc: [`DEVELOPMENT §1.2`](../DEVELOPMENT.md)（設計原則＝法律・②細粒度制御）・[`roadmap/19`](19_threat_hardening.md)（§1 T-08/T-11・§3 哲学軸2・§5.3 ポリシー層スケッチ・§7 JS wiring）・[`architecture/02 §5`](../architecture/02_hal_contract.md)（HTTP 状態層＝cookie/redirect の実在場所・**§6 の意図的逸脱が本 doc の直接の前提**）・[`roadmap/20`](20_lazy_resources.md)（全取得トグル・lazy 取得の差し戻しパターン）。
+> 前提 doc: [`DEVELOPMENT §1.2`](../DEVELOPMENT.md)（設計原則＝法律・②細粒度制御）・[`roadmap/19`](19_threat_hardening.md)（§1 T-08/T-11・§3 哲学軸2・§5.3 ポリシー層スケッチ・§7 JS wiring）・[`architecture/02 §5`](../architecture/02_hal_contract.md)（HTTP 状態層＝cookie/redirect の実在場所・**§6 の意図的逸脱が本 doc の直接の前提**）・[`architecture/01 §9`](../architecture/01_engine_pipeline.md)（全取得トグル・lazy 取得の差し戻しパターン）。
 
 ## 1. 課題と現状 [2026-7-22-site-policy]
 
@@ -12,7 +12,7 @@
 
 - **cookie**: `fetchmin`（[`architecture/02 §5.4`](../architecture/02_hal_contract.md)）が RFC 6265 サブセットで受理・送出する。hal-host は配線済み（`crates/hal-host/src/net.rs:24` の `jar: RefCell<fetchmin::Jar>`）、**hal-android は未配線**（`crates/hal-android/src/net.rs:7-8`＝bare `httpmin::fetch`・cookie/cache は通らない）。**どの cookie を誰に送るかをユーザーが site 単位で選ぶ手段が無い**。third-party（サブリソース応答の `Set-Cookie`）も現状受理する（[`architecture/02 §5.5`](../architecture/02_hal_contract.md)）。
 - **redirect（egress）**: `httpmin::fetch_with` の hop ループ（`crates/httpmin/src/lib.rs`・`MAX_REDIRECTS=10`）で**完全自動追従**する。cross-site へ cookie を運ぶ／追跡パラメータ付き／`meta refresh` 相当の自動遷移でも、ユーザーは介在できない（T-08＝自動 egress）。**redirect の hop は httpmin の内側で完結し、engine/shell からは不可視**——最終 URL（`hal::Response::final_url`）しか見えない。∴ egress 同意は engine/shell 境界では掛けられず、fetch の通り道（fetchmin/httpmin/Net 実装）でしか掛けられない。
-- **自動取得**: A2（[`roadmap/20`](20_lazy_resources.md)）は engine API `Engine::load_all_images`（engine `lib.rs:326`）を用意済みだが、**全取得トグルの UI は未実装**——インタラクティブ shell-host（`crates/shell-host/src/main.rs`）の `Request` enum（`:67`）に `load_all_images` 呼び出しは無く（実装済みは per-image tap-to-load＝`LoadImage`・`:77`）、`load_all_images` の非 test 呼び出しは CLI 開発ツール `examples/render_fixture.rs:41` のみ。roadmap/20 自身が「全取得トグルの Android UI（A3 併せ）」を未了 follow-up と明記（`roadmap/20:77`）。∴ 本層は「揮発トグルの拡張」ではなく **トグル UI を host/Android とも新規作成し per-site 永続を載せる**（engine API は既存で正しい）。**per-site の記憶は A3 送り**と 3 箇所で明記（`roadmap/20 §3,§4,§6`）。
+- **自動取得**: A2（[`architecture/01 §9`](../architecture/01_engine_pipeline.md)）は engine API `Engine::load_all_images`（engine `lib.rs:326`）を用意済みだが、**全取得トグルの UI は未実装**——インタラクティブ shell-host（`crates/shell-host/src/main.rs`）の `Request` enum（`:67`）に `load_all_images` 呼び出しは無く（実装済みは per-image tap-to-load＝`LoadImage`・`:77`）、`load_all_images` の非 test 呼び出しは CLI 開発ツール `examples/render_fixture.rs:41` のみ。旧 roadmap/20 自身が「全取得トグルの Android UI（A3 併せ）」を未了 follow-up と明記（`旧 roadmap/20:77`）。∴ 本層は「揮発トグルの拡張」ではなく **トグル UI を host/Android とも新規作成し per-site 永続を載せる**（engine API は既存で正しい）。**per-site の記憶は A3 送り**と 3 箇所で明記（`architecture/01 §9,§4,§6`）。
 
 **鉄律の制約**（[`DEVELOPMENT §1.1/§1.2`](../DEVELOPMENT.md)）:
 
@@ -28,7 +28,7 @@ cookie 可否と自動取得は既存フックへの gate 追加で素直に済�
 |---|---|---|
 | A. 同期コールバック | httpmin の redirect ループから shell の UI へ同期 callback し、ユーザー応答まで hop をブロック | **却下**。worker スレッド（[`roadmap/10`](10_async_fetch.md)）／Android engine thread が Java UI 応答を**同期待ち**＝ANR/デッドロックリスク。no_std の httpmin が UI trait を持つ倒錯（鉄律違反）。 |
 | B. 事前ポリシーのみ（対話なし） | shell が per-site ポリシーを事前設定・hop は非対話で auto/deny/strip | **部分採用**（サブリソース・§5）。だが top-level で「go/no-go/データ除去」の第三選択肢を初回に提示できず、backlog の要求（提示して選ばせる）を満たさない。 |
-| C. gate-and-return ラウンドトリップ | 事前ポリシーで良性 hop は自動追従。gate 該当 hop で httpmin が**停止**し、fetchmin が egress context を Net 実装に記録して `NetError::EgressBlocked` を返す。shell が getter で context を回収→ダイアログ→決定を per-site ポリシー＋one-shot 許可に反映して**再ナビ**。 | **採用**。fetch は非対話・同期のまま。engine 無改変（NetError 追加 variant を opaque 伝播）。trait 面は additive のみ。Android も full round-trip ゆえ ANR 回避。lazy 取得の「危険をやらず差し戻し→ユーザー操作で再取得」（[`roadmap/20 §4`](20_lazy_resources.md)）と同型。 |
+| C. gate-and-return ラウンドトリップ | 事前ポリシーで良性 hop は自動追従。gate 該当 hop で httpmin が**停止**し、fetchmin が egress context を Net 実装に記録して `NetError::EgressBlocked` を返す。shell が getter で context を回収→ダイアログ→決定を per-site ポリシー＋one-shot 許可に反映して**再ナビ**。 | **採用**。fetch は非対話・同期のまま。engine 無改変（NetError 追加 variant を opaque 伝播）。trait 面は additive のみ。Android も full round-trip ゆえ ANR 回避。lazy 取得の「危険をやらず差し戻し→ユーザー操作で再取得」（[`architecture/01 §9`](../architecture/01_engine_pipeline.md)）と同型。 |
 
 **案 C を採用**。既存の `HostNet::set_force_revalidate`（`crates/hal-host/src/net.rs:43`＝shell が Net 実装内状態を setter で駆動・trait 面不変）が前例。ポリシー駆動・context 回収は Net 実装の inherent メソッドで行い、**hal::Net trait への変更は `NetError::EgressBlocked`（Copy・payload なし・シグナルのみ）の 1 variant 追加だけ**。engine は NetError を opaque に `LoadError::Net` へ wrap する（`crates/engine/src/lib.rs:154`）ため、variant 追加で engine ロジックは無改変（recompile のみ）。context の rich data は Net 実装内 `RefCell<Option<EgressGate>>` に置き、shell（`HostNet` を具象で保持＝`crates/shell-host/src/main.rs:134`）が inherent getter `take_pending_egress()` で回収する。
 
@@ -161,7 +161,7 @@ A2 の「全取得トグル」を per-site 永続化する。**engine 無改変�
 
 - [`roadmap/19_threat_hardening.md`](19_threat_hardening.md) §1（T-08/T-11）・§3（哲学軸2 細粒度ポリシー）・§5.3（ポリシー層スケッチ）・§7（JS wiring の効果ゲート②）
 - [`architecture/02 §5_http_state.md`](../architecture/02_hal_contract.md) §4（fetchmin/httpmin の hook）・§5（cookie）・§6（意図的逸脱＝本 doc の前提）・§8（HAL 波及・内部可変性）
-- [`roadmap/20_lazy_resources.md`](20_lazy_resources.md) §3/§4/§6（全取得トグルの per-site 記憶は A3・差し戻し取得パターン）
+- [`architecture/01 §9`](../architecture/01_engine_pipeline.md) §3/§4/§6（全取得トグルの per-site 記憶は A3・差し戻し取得パターン）
 - [`DEVELOPMENT.md §1.2`](../DEVELOPMENT.md)（設計原則②細粒度制御・③状態/リソース分離）
 - RFC 6265（cookie の Domain/Path/Secure・[`architecture/02 §5`](../architecture/02_hal_contract.md) 参照）・RFC 6265bis（SameSite の原典・保留の対象）
 - Public Suffix List（不採用・縮約版は backlog）: <https://publicsuffix.org/>

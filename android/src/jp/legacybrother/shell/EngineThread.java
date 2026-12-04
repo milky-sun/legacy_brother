@@ -37,7 +37,7 @@ final class EngineThread {
         /**
          * hitLink＋hitAnchor＋hitImage の結果。href＝ヒットしたリンク（無しは null）。anchorY＝同一
          * ページアンカーの目標スクロール Y（無しは -1・>=0=絶対スクロール先・roadmap/13）。imageNode＝
-         * 未取得画像プレースホルダのヒットノード index（無しは -1・roadmap/20）。pageX/pageY＝各ヒット
+         * 未取得画像プレースホルダのヒットノード index（無しは -1・architecture/01 §9）。pageX/pageY＝各ヒット
          * テストが使ったページ座標（物理 px・view 座標＋権威 scrollY）。href==null のとき pageX/pageY で
          * 裸動画の play/pause 判定に使う（roadmap/03 §9.2）。UI は link→anchor→video→image の順で 1 タップ
          * を解決する。座標を 1 往復でエコーバックし共有フィールド退避を避ける（連続タップ取り違え/scrollY
@@ -50,7 +50,7 @@ final class EngineThread {
          */
         void onVideos(List<VideoInfo> videos);
         /**
-         * 画像取得（loadImage）後の reflow に伴う動画オーバーレイ矩形の**非破壊**更新（roadmap/20）。
+         * 画像取得（loadImage）後の reflow に伴う動画オーバーレイ矩形の**非破壊**更新（architecture/01 §9）。
          * 構造同一（本数/順序/src 一致）なら既存オーバーレイの矩形だけ差し替え再配置し、tap-play/pause
          * （§9）・unmute（§10）の再生状態を保つ（onVideos の rebuild と違い clear しない）。
          */
@@ -271,7 +271,7 @@ final class EngineThread {
     }
 
     /**
-     * 未取得画像プレースホルダのクリック取得（roadmap/20）。当該 node を取得して再フェッチせず
+     * 未取得画像プレースホルダのクリック取得（architecture/01 §9）。当該 node を取得して再フェッチせず
      * 再 render し、**scrollY をリセットせず**現位置のまま再 blit する（rerender と同順だが scrollY 保持）。
      * 画像取得でページが reflow し動画矩形が動くため、動画オーバーレイは**非破壊**の
      * {@link #notifyVideoRects}（onVideoRects）で追従する（onVideos の rebuild は呼ばない＝
@@ -491,7 +491,7 @@ final class EngineThread {
     }
 
     /**
-     * 画像取得後の非破壊な動画オーバーレイ矩形更新（roadmap/20・onVideos の rebuild と対比）。
+     * 画像取得後の非破壊な動画オーバーレイ矩形更新（architecture/01 §9・onVideos の rebuild と対比）。
      * 同じ pull を通すが post 先が onVideoRects＝構造同一なら矩形だけ差し替えて再生状態を保つ。
      */
     private void notifyVideoRects() {

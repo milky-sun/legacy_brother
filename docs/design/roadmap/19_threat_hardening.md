@@ -94,7 +94,7 @@ fuchrome は「サイトが拡張/DevTools/ユーザーを妨害する」手法�
 
 ### 5.2 遅延リソース読込（backlog 起票・§3 哲学 1 の実装）
 
-`<img>`/`<video>` を既定で placeholder/caption に留め、クリックで取得、全自動は許可時のみ（§3 軸 1）。既存の **video 第1 closure（矩形＋プレースホルダ・[`roadmap/03`](03_video.md)）の一般化**であり、`engine.load` の eager 取得（現状 img/CSS を直列取得・[`01 §8`](../architecture/01_engine_pipeline.md)）を「構造は即・重リソースは遅延」へ再編する。メモリ/帯域の中核＝**未閲覧画像の前払い取得を避ける**（画像の集約 RGBA は既に `MAX_DECODED_IMAGE_BYTES=64MiB` で有界だが、現状は load 時に未閲覧分まで最大 64MiB を前払いデコードする——遅延化でこれを回避。穴ではなく前払いの無駄の解消）。**設計＝[`roadmap/20`](20_lazy_resources.md)**（起票済）・昇格先＝architecture/01 §engine API・§描画。
+`<img>`/`<video>` を既定で placeholder/caption に留め、クリックで取得、全自動は許可時のみ（§3 軸 1）。既存の **video 第1 closure（矩形＋プレースホルダ・[`roadmap/03`](03_video.md)）の一般化**であり、`engine.load` の eager 取得（現状 img/CSS を直列取得・[`01 §8`](../architecture/01_engine_pipeline.md)）を「構造は即・重リソースは遅延」へ再編する。メモリ/帯域の中核＝**未閲覧画像の前払い取得を避ける**（画像の集約 RGBA は既に `MAX_DECODED_IMAGE_BYTES=64MiB` で有界だが、現状は load 時に未閲覧分まで最大 64MiB を前払いデコードする——遅延化でこれを回避。穴ではなく前払いの無駄の解消）。**設計＝[`architecture/01 §9`](../architecture/01_engine_pipeline.md)**（起票済）・昇格先＝architecture/01 §engine API・§描画。
 
 ### 5.3 細粒度ポリシー層（backlog 起票・§3 哲学 2 の実装）
 

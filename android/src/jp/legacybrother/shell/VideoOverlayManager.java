@@ -82,7 +82,7 @@ final class VideoOverlayManager {
     /** 1 動画分の状態（View＋MediaPlayer＋Surface）。 */
     private static final class Overlay {
         // 矩形（座標のみ）を運ぶ。画像取得の reflow で位置がずれた際、updateRects が差し替える
-        // （player/surface/prepared/userPaused/… の状態は Overlay に紐づき保持される・roadmap/20）。
+        // （player/surface/prepared/userPaused/… の状態は Overlay に紐づき保持される・architecture/01 §9）。
         VideoInfo info;
         final TextureView view;
         MediaPlayer player; // SurfaceTexture 準備後に生成
@@ -269,7 +269,7 @@ final class VideoOverlayManager {
     }
 
     /**
-     * 画像取得（roadmap/20 loadImage）後の reflow で動画矩形がずれ得るケースの**非破壊**追従。
+     * 画像取得（architecture/01 §9 loadImage）後の reflow で動画矩形がずれ得るケースの**非破壊**追従。
      * 構造同一（本数・順序・src 一致＝画像取得は {@code <video>} DOM を変えないため通常成立）なら
      * 各 {@link Overlay#info} を差し替え（座標のみ更新）、pageW/pageH 変化時は LayoutParams も更新し、
      * {@link #reposition} で再配置する。**{@code clear()} を呼ばない**＝再生/音声/pause/優先度・

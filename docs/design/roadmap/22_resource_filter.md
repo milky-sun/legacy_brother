@@ -1,10 +1,10 @@
 # リソース・フィルタと Android ポリシー/診断 UI — per-site の種別ごと取得ゲート [2026-7-22-resource-filter]
 
 > 状態: 実3 検証済＋未実装の残（P1 `resource-policy`〔種別既定・blacklist・wildcard 昇格の純ロジック・画像候補 manifest〕と P2 の overlay パネル・per-site「常に画像取得」を host と Android で実装・テスト・実機検証済。**残＝blacklist の作成 UI と「明示の全取得が blacklist を上書きする」非対称の再判断〔T-11〕**、§7 forward 6 件のうち実装済は net-inspector だけ。Repo 接地は T-14） · 最終更新: 2026-12-05 · SoT: このdoc（architecture 昇格は T-14）
-> **核心**: [`roadmap/21 §3`](21_site_policy.md) の「auto-fetch 軸（リソース種別単位）」を **Placeholder/All の二値から per-site リソース・フィルタへ拡張**する。ページの各サブリソース（画像・CSS・JS・iframe）を **engine が fetch せず manifest として列挙**し、**per-site ポリシー（種別ごと既定＋URL blacklist）と、開いた時にユーザーが候補から選ぶ opt-in ローダー**で取得を制御する。UI は Android の **app_icon → overlay パネル（背後のページは生きたまま）**。ポリシー**評価**は no_std 純ロジック・**状態/UI/blacklist は shell**・**crates/engine は原則無改変**（画像は既に遅延・shell 駆動＝[`roadmap/20`](20_lazy_resources.md)）。
+> **核心**: [`roadmap/21 §3`](21_site_policy.md) の「auto-fetch 軸（リソース種別単位）」を **Placeholder/All の二値から per-site リソース・フィルタへ拡張**する。ページの各サブリソース（画像・CSS・JS・iframe）を **engine が fetch せず manifest として列挙**し、**per-site ポリシー（種別ごと既定＋URL blacklist）と、開いた時にユーザーが候補から選ぶ opt-in ローダー**で取得を制御する。UI は Android の **app_icon → overlay パネル（背後のページは生きたまま）**。ポリシー**評価**は no_std 純ロジック・**状態/UI/blacklist は shell**・**crates/engine は原則無改変**（画像は既に遅延・shell 駆動＝[`architecture/01 §9`](../architecture/01_engine_pipeline.md)）。
 > **便益**: (1) fetch-minimal（[`DEVELOPMENT §1.2①②`](../DEVELOPMENT.md)）の実用形＝text 先行、重リソースはユーザー/ポリシー主導で取得。(2) 広告・トラッカー・不都合 iframe を **per-site 恒久ブロック**（blacklist）＝コンテンツブロッカー相当を no-JS 軽量ブラウザに内蔵（[`roadmap/19 §3`](19_threat_hardening.md) の制御＋透明性）。(3) JS 導入時（[`roadmap/19 §7`](19_threat_hardening.md)）の「読み込みを止めて選ぶ」ステッパーの器を先に確立。
 > **昇格先予約**: 設計確定・実装・検証後に [`architecture/00 §shell 層`](../architecture/00_overview.md)（Android UI・ポリシー plane）＋[`architecture/01 §engine API`](../architecture/01_engine_pipeline.md)（リソース manifest の列挙 API）へ吸収。closure（§7 の粒度で）を [`GLOSSARY`](../GLOSSARY.md) へ。
-> 前提 doc: [`roadmap/21`](21_site_policy.md)（A3 ポリシー層＝本 doc は auto-fetch 軸の具体化・cookie/egress は 21 が SoT）・[`roadmap/20`](20_lazy_resources.md)（lazy 取得・placeholder パターン）・[`roadmap/19`](19_threat_hardening.md)（脅威・JS/CSS ゲスト・no-JS 免疫）・[`DEVELOPMENT §1.2`](../DEVELOPMENT.md)（fetch-minimal・細粒度制御・状態/リソース分離）。
+> 前提 doc: [`roadmap/21`](21_site_policy.md)（A3 ポリシー層＝本 doc は auto-fetch 軸の具体化・cookie/egress は 21 が SoT）・[`architecture/01 §9`](../architecture/01_engine_pipeline.md)（lazy 取得・placeholder パターン）・[`roadmap/19`](19_threat_hardening.md)（脅威・JS/CSS ゲスト・no-JS 免疫）・[`DEVELOPMENT §1.2`](../DEVELOPMENT.md)（fetch-minimal・細粒度制御・状態/リソース分離）。
 
 ## 1. 課題と現状（種別ごと・実コード裏取り済） [2026-7-22-resource-filter]
 
@@ -35,7 +35,7 @@
 
 ## 3. リソース・フィルタのモデル — manifest 駆動 opt-in [2026-7-22-resource-filter]
 
-lazy パターン（[`roadmap/20`](20_lazy_resources.md)）の全種別への一般化:
+lazy パターン（[`architecture/01 §9`](../architecture/01_engine_pipeline.md)）の全種別への一般化:
 
 1. **pre-fetch manifest**: engine がパース済み DOM から **`{種別, 絶対URL, node}` の候補を fetch せず列挙**。画像は既に実現（image nodes）→ `<link rel=stylesheet>`・`<script src>`・`<iframe src>` の列挙へ拡張。**manifest 源は DOM ノードに限る（Minor 回収）**——CSS が参照するサブリソース（`background-image: url()`・`@import`・web-font）は DOM ノードでなく CSS パース後に定まるため対象外。現状これらは**一度も fetch されない**（net.fetch は `:154`/`:444`/`:507` の 3 箇所のみ）ので manifest 漏れは実害ゼロ。CSS 対応を background-image 等へ広げる際に manifest 源へ追加検討（§5 CSS 項）。
 2. **per-resource ゲート**: per-site ポリシー（§4）を**純ロジックで評価**し、許可された候補だけを既存の取得経路（`load_image` の一般化）で fetch。既定拒否の候補は placeholder のまま（画像/iframe）or 不適用（JS＝そもそも未実行）。
@@ -126,7 +126,7 @@ per-site ポリシー ＝ **`{ 種別ごと既定 } + { blacklist: Vec<Pattern> 
 ## 参考文献
 
 - [`roadmap/21_site_policy.md`](21_site_policy.md)（A3 ポリシー層・auto-fetch 軸の SoT）
-- [`roadmap/20_lazy_resources.md`](20_lazy_resources.md)（lazy 取得・placeholder・`load_image`/`load_all_images`）
+- [`architecture/01 §9`](../architecture/01_engine_pipeline.md)（lazy 取得・placeholder・`load_image`/`load_all_images`）
 - [`roadmap/19_threat_hardening.md`](19_threat_hardening.md)（脅威・JS/CSS ゲスト・no-JS 免疫・§7 JS wiring）
 - [`DEVELOPMENT.md §1.2`](../DEVELOPMENT.md)（fetch-minimal・細粒度制御・状態/リソース分離）
 - 実装参照: `android/src/jp/legacybrother/shell/BrowserActivity.java`（UI 構造）・`crates/engine/src/lib.rs`（`load_one`/`collect_sheets`/`load_all_images`）

@@ -33,7 +33,7 @@ const VIDEO_PLACEHOLDER_BG: Color = Color::rgb(0x22, 0x22, 0x22);
 /// ——roadmap/03 §4）。
 const VIDEO_MARKER_FG: Color = Color::rgb(0xEE, 0xEE, 0xEE);
 
-/// `<img>` 未取得プレースホルダの下地（薄灰。roadmap/20）。
+/// `<img>` 未取得プレースホルダの下地（薄灰。architecture/01 §9）。
 const IMG_PLACEHOLDER_BG: Color = Color::rgb(0xEE, 0xEE, 0xEE);
 /// プレースホルダの枠線（灰・1px 四辺）。
 const IMG_PLACEHOLDER_BORDER: Color = Color::rgb(0xAA, 0xAA, 0xAA);
@@ -66,7 +66,7 @@ fn push_frame(items: &mut Vec<DisplayItem>, r: Rect, t: f32, color: Color) {
 
 /// `<img>` 未取得プレースホルダを描く（下地＋枠＋中央 caption「画像」）。
 /// フォント計測を持たない build 段階ゆえ caption は全角 2 文字前提の近似
-/// センタリング（cosmetic・ずれは実害なし）。roadmap/20。
+/// センタリング（cosmetic・ずれは実害なし）。architecture/01 §9。
 fn push_image_placeholder(items: &mut Vec<DisplayItem>, r: Rect) {
     if r.w <= 0.0 || r.h <= 0.0 {
         return;
@@ -160,7 +160,7 @@ pub fn build_display_list(tree: &LayoutTree) -> DisplayList {
         }
     }
     // 描画順: 背景・ボーダー→画像→テキスト（画像上のキャプションを潰さない）。
-    // store=None は未取得プレースホルダ（枠＋caption・roadmap/20）。
+    // store=None は未取得プレースホルダ（枠＋caption・architecture/01 §9）。
     for img in &tree.images {
         match img.store {
             Some(store) => items.push(DisplayItem::Image {

@@ -5,7 +5,7 @@
 
 ## 1. 目的
 
-A2 遅延読込（[`roadmap/20`](../design/roadmap/20_lazy_resources.md)）は既定 placeholder＋クリック取得。**「この site は常に全画像を読む」というユーザー選択を per-site で永続化**し、当該 site への navigate 時に自動で全画像を取得する。加えて「今回だけ全取得」の一発操作も提供する。DEVELOPMENT §1.2②「制御はユーザー・細粒度（何を自動取得するか）」の per-site 記憶版。
+A2 遅延読込（[`architecture/01 §9`](../design/architecture/01_engine_pipeline.md)）は既定 placeholder＋クリック取得。**「この site は常に全画像を読む」というユーザー選択を per-site で永続化**し、当該 site への navigate 時に自動で全画像を取得する。加えて「今回だけ全取得」の一発操作も提供する。DEVELOPMENT §1.2②「制御はユーザー・細粒度（何を自動取得するか）」の per-site 記憶版。
 
 現状（[`roadmap/21 §1`](../design/roadmap/21_site_policy.md) で確認）: 全取得トグル UI は未実装。`load_all_images` の非 test 呼び出しは `examples/render_fixture.rs:41`（CLI）のみ・インタラクティブ shell は per-image `LoadImage` だけ。∴ **トグル UI は新規作成**。
 
@@ -45,4 +45,4 @@ A2 遅延読込（[`roadmap/20`](../design/roadmap/20_lazy_resources.md)）は�
 
 - **Android UI**（roadmap/21 §6・A2 follow-up と同順）: JNI `loadAllImages` getter/呼び手＋per-site 記憶（Java or `hal::Storage`）。engine 無改変で getter パターン。
 - closure 2/3（`cookie-policy`/`egress-consent`）は別 closure（roadmap/21 §7）。
-- placeholder caption の alt 表示等（roadmap/20 §8）は lazy-resources follow-up で別件。
+- placeholder caption の alt 表示等（architecture/01 §9）は lazy-resources follow-up で別件。

@@ -29,7 +29,7 @@ enum UnitKind {
     Break,
     /// 置換インライン画像（表示寸法は属性・intrinsic から決定済み。
     /// コンテナ幅クランプは行詰め時——architecture/01 §レイアウト）。
-    /// store=None＝未取得プレースホルダ（roadmap/20）。
+    /// store=None＝未取得プレースホルダ（architecture/01 §9）。
     Image { store: Option<usize>, w: f32, h: f32 },
     /// 置換インライン動画（プラットフォームオーバーレイ矩形——roadmap/03）。
     /// poster ＝静止画ストア index（無ければ None）。表示寸法は属性・既定
@@ -61,12 +61,12 @@ fn img_display_size(el: &Element, r: ImageRef) -> (f32, f32) {
     }
 }
 
-/// `<img>` プレースホルダ（未取得）の寸法予約（CSS px。roadmap/20）。
+/// `<img>` プレースホルダ（未取得）の寸法予約（CSS px。architecture/01 §9）。
 /// width/height 属性（正の整数のみ）> 片方なら既定アスペクト（4:3）補完 >
 /// 無ければ既定 120×90。**CSS width は適用しない**——取得後の `img_display_size`
 /// が属性/intrinsic のみを見る（CSS width 非対応）ため、placeholder だけ CSS
 /// width を効かせるとロード時にレイアウトが跳ねる。
-/// reflow の有無（roadmap/20 §8）: **両属性指定時のみロード前後で不動**。片側属性
+/// reflow の有無（architecture/01 §9）: **両属性指定時のみロード前後で不動**。片側属性
 /// は placeholder が既定 4:3 で高さを補完するのに対し取得後は intrinsic 比で高さ
 /// を出すため、intrinsic が 4:3 でなければ高さが変わり reflow し得る（低頻度・軽微）。
 fn img_placeholder_size(el: &Element) -> (f32, f32) {
@@ -83,7 +83,7 @@ fn img_placeholder_size(el: &Element) -> (f32, f32) {
 /// でない src を持つとき true（それらは fetch 不能ゆえ従来どおり alt へ）。
 /// **engine の `img_raw_source`（fetch 可否）と同一判定を共有する契約**——
 /// 乖離すると「placeholder なのに click で取得不能」等の不整合が起きるため、
-/// 一方を変えたら他方も追随させること（roadmap/20 §8）。
+/// 一方を変えたら他方も追随させること（architecture/01 §9）。
 fn is_lazy_img_src(el: &Element) -> bool {
     match el.attr("src") {
         Some(s) => {
@@ -229,7 +229,7 @@ fn collect_units(ctx: &Ctx, group: &[NodeId]) -> Vec<Unit> {
                             && !ctx.failed.contains(&id.index())
                         {
                             // 未取得（未試行）＝プレースホルダ（枠を予約・クリック
-                            // で取得——roadmap/20）。寸法は属性/既定で予約。
+                            // で取得——architecture/01 §9）。寸法は属性/既定で予約。
                             // 取得を試みて失敗したノードはここへ来ず alt へ落ちる。
                             let (w, h) = img_placeholder_size(el);
                             finish_word!();

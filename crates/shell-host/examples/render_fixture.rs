@@ -2,7 +2,7 @@
 //!
 //! 使い方: cargo run -p shell-host --example render_fixture -- \
 //!   <URL> <出力.png> [幅] [scale] [load]
-//!   load="all" のとき全画像を遅延取得してから描画（roadmap/20 の取得後を視認）。
+//!   load="all" のとき全画像を遅延取得してから描画（architecture/01 §9 の取得後を視認）。
 //!   省略時は未取得＝placeholder のまま描画。
 
 use hal::Net;

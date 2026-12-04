@@ -55,7 +55,7 @@ const SOCK_TIMEOUT_SECS: i64 = 15;
 ///
 /// **host（`hal_host::MAX_REQUEST_LOG` = 256）と意図的に別値**——これは「壊れ方」ではなく
 /// **OS 依存の資源予算**（レガシー端末 RAM 512MB 級・DEVELOPMENT §1.2「取得も保持も最小限」）
-/// なので共有 crate で両者を縛らない。Android は tap-to-load（roadmap/20）で画像を自動取得
+/// なので共有 crate で両者を縛らない。Android は tap-to-load（architecture/01 §9）で画像を自動取得
 /// しないため 1 ナビが生む record は数件で、64 なら直近数ページ分が残る。
 /// ⚠️ これは同時に「`about:network` で遡れる深さ」の上限でもある（implement/36 §1.1）。
 pub const MAX_REQUEST_LOG: usize = 64;

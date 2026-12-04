@@ -24,15 +24,15 @@ use hal::{FontProvider, Net, NetError};
 use layout::Rect;
 use urlmin::Url;
 
-/// 1 ページの画像取得試行の上限（**ユニーク URL 数**。roadmap/20 で遅延読込へ
+/// 1 ページの画像取得試行の上限（**ユニーク URL 数**。architecture/01 §9 で遅延読込へ
 /// 移行後も URL 単位で会計＝同一 URL 複数ノードは 1 試行に dedup。失敗 URL も
 /// 計上する＝大量の失敗 URL による帯域濫用を抑える。architecture/01 §取得とガード）
 pub const MAX_IMAGE_FETCHES: usize = 32;
 /// 1 ページのデコード済み RGBA 総量上限（バイト。超過画像は破棄・その試行は
-/// Failed 記録）。クリック取得の累積に対して有界性を保つ（roadmap/20）。
+/// Failed 記録）。クリック取得の累積に対して有界性を保つ（architecture/01 §9）。
 pub const MAX_DECODED_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 
-/// 画像ノードの取得試行結果（roadmap/20）。map に無い＝未試行プレースホルダ。
+/// 画像ノードの取得試行結果（architecture/01 §9）。map に無い＝未試行プレースホルダ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImgLoadState {
     /// 取得・デコード成功（image_refs に ref あり）
@@ -58,17 +58,17 @@ pub struct Document {
     pub dom: Dom,
     /// 文書順（link/style の出現順）の author シート
     pub sheets: Vec<css::Stylesheet>,
-    /// 画像ストア本体（rasterize が借りる）。**遅延読込**（roadmap/20）: load
+    /// 画像ストア本体（rasterize が借りる）。**遅延読込**（architecture/01 §9）: load
     /// 時は空。load_image/load_all_images でクリック取得のたびに push で伸びる
     pub images: Vec<imagedec::RgbaImage>,
     /// dom arena index → 画像参照（layout への受け渡し表）。取得済みノードのみ
     pub image_refs: layout::ImageMap,
-    /// 画像ノード（arena index）→ 取得試行の結果（roadmap/20）。無い＝未試行
+    /// 画像ノード（arena index）→ 取得試行の結果（architecture/01 §9）。無い＝未試行
     /// （プレースホルダ）。render の alt フォールバック判定（Failed→alt）に使う
     pub img_load: alloc::collections::BTreeMap<usize, ImgLoadState>,
     /// 絶対 URL → ストア index（`None`＝取得/デコード失敗を記録し再試行を抑止）。
     /// URL 単位 dedup（同一 URL 複数ノードで再 fetch しない・§1.2① 帯域最小）と
-    /// ユニーク URL 試行上限（len() ≦ MAX_IMAGE_FETCHES）の会計（roadmap/20 M2）
+    /// ユニーク URL 試行上限（len() ≦ MAX_IMAGE_FETCHES）の会計（architecture/01 §9 M2）
     pub loaded_by_url: alloc::collections::BTreeMap<String, Option<usize>>,
     /// デコード済み RGBA の累積バイト（MAX_DECODED_IMAGE_BYTES の会計・dedup 後）
     pub decoded_bytes: usize,
@@ -88,7 +88,7 @@ pub struct Frame {
     pub videos: Vec<VideoArea>,
     /// 未取得画像プレースホルダの hit 領域（ページ座標・物理 px）。shell が
     /// スクロールを加味してヒットテストし、クリックで load_image を呼ぶ
-    /// （遅延リソース読込——roadmap/20）。
+    /// （遅延リソース読込——architecture/01 §9）。
     pub image_areas: Vec<ImageArea>,
     /// 高さ上限で切り詰めたか
     pub truncated: bool,
@@ -106,7 +106,7 @@ impl Frame {
     }
 }
 
-/// 未取得画像プレースホルダの hit 領域（roadmap/20）。
+/// 未取得画像プレースホルダの hit 領域（architecture/01 §9）。
 #[derive(Debug, Clone)]
 pub struct ImageArea {
     pub rect: Rect,
@@ -240,7 +240,7 @@ impl Engine {
         };
         let title = extract_title(&dom, final_url);
         let sheets = collect_sheets(&dom, final_url, net);
-        // 画像は **load 時に取得しない**（遅延読込——roadmap/20）。render が
+        // 画像は **load 時に取得しない**（遅延読込——architecture/01 §9）。render が
         // 未取得ノードを placeholder 化し、ユーザークリックで load_image が
         // 個別取得する。net は CSS 取得にのみ使う（画像には渡さない）。
         Document {
@@ -276,7 +276,7 @@ impl Engine {
             .chain(doc.sheets.iter().map(clone_sheet))
             .collect();
         let styles = style::compute(&doc.dom, &all);
-        // 取得失敗ノードは placeholder でなく alt へ（roadmap/20・旧契約の保存）
+        // 取得失敗ノードは placeholder でなく alt へ（architecture/01 §9・旧契約の保存）
         let failed: layout::FailedImages = doc
             .img_load
             .iter()
@@ -306,7 +306,7 @@ impl Engine {
         let anchors = collect_anchors(doc, &tree);
         let mut links = collect_links(doc, &tree, &anchors);
         let mut videos = collect_videos(doc, &tree);
-        // 未取得画像（store=None のプレースホルダ）の hit 領域を収集（roadmap/20）
+        // 未取得画像（store=None のプレースホルダ）の hit 領域を収集（architecture/01 §9）
         let mut image_areas: Vec<ImageArea> = tree
             .images
             .iter()
@@ -343,7 +343,7 @@ impl Engine {
     }
 
     /// 単一の未取得画像ノード（`<img src>` または `<video poster>`）を取得・
-    /// デコードして Document 画像ストアへ載せる（roadmap/20）。成功で true。
+    /// デコードして Document 画像ストアへ載せる（architecture/01 §9）。成功で true。
     /// 試行済み（Loaded/Failed）は再試行せず結果を返す。試行上限・デコード
     /// 総量の会計を尊重する。font 不要ゆえ ensure_font 前でも呼べる。
     pub fn load_image(
@@ -530,7 +530,7 @@ fn starts_with_ignore_case(s: &str, prefix: &str) -> bool {
         && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
 }
 
-/// 遅延取得の本体（roadmap/20）。node_index の `<img src>`/`<video poster>` を
+/// 遅延取得の本体（architecture/01 §9）。node_index の `<img src>`/`<video poster>` を
 /// 取得・デコードして Document ストアへ載せ、会計を更新する。成功で true。
 ///
 /// - **URL 単位 dedup**（M2）: 同一絶対 URL は 1 回だけ fetch/decode。既取得
@@ -598,7 +598,7 @@ fn load_one(doc: &mut Document, node_index: usize, net: &dyn Net) -> bool {
 }
 
 /// node_index の fetch 可能な生 src（`<img src>` / `<video poster>`）を返す
-/// （絶対化前・roadmap/20）。data:/javascript:・空・src 無し・非 img/video は
+/// （絶対化前・architecture/01 §9）。data:/javascript:・空・src 無し・非 img/video は
 /// None（fetch 対象外——data: の同一ホスト偽 fetch を resolve 前に弾く）。
 /// **`layout::inline::is_lazy_img_src`（img が placeholder 化する条件）と同一の
 /// 可否判定を共有する契約**——一方を変えたら他方も追随させること（判定が乖離
@@ -1148,7 +1148,7 @@ mod tests {
 
     #[test]
     fn load_is_lazy_then_load_all_dedups_by_url() {
-        // 遅延読込（roadmap/20）: load 単体では画像を取得しない。
+        // 遅延読込（architecture/01 §9）: load 単体では画像を取得しない。
         // load_all_images は **URL 単位 dedup**（同一 URL は 1 回だけ fetch）。
         let html_body = br#"<html><body>
             <img src="/a.png"><img src="a.png"><img src="/broken.png">
@@ -1468,7 +1468,7 @@ mod tests {
     #[test]
     fn video_poster_fetched_lazily_via_load_all() {
         // <video poster> も遅延: load では取得せず、load_all_images で
-        // 画像パイプラインを再利用して取得・ref を張る（roadmap/20・03 §3.2）
+        // 画像パイプラインを再利用して取得・ref を張る（architecture/01 §9・03 §3.2）
         let html_body = br#"<body><video poster="/p.png" src="m.mp4"></video></body>"#;
         let net = BytesNet {
             pages: vec![

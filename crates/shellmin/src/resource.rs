@@ -32,7 +32,7 @@ const PROMOTE_THRESHOLD: usize = 3;
 /// per-site の画像取得モード（§4 種別既定表の「画像」軸）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum ImageMode {
-    /// 現行既定: 未取得はプレースホルダ、タップ/許可で個別取得（roadmap/20）。
+    /// 現行既定: 未取得はプレースホルダ、タップ/許可で個別取得（architecture/01 §9）。
     #[default]
     Placeholder,
     /// この site は navigate 時に全画像を自動取得（ただし blacklist は除く）。
