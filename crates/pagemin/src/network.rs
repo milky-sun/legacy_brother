@@ -10,7 +10,7 @@ use alloc::string::String;
 
 use engine::escape_html;
 use fetchmin::{Disposition, RequestRecord};
-use httpmin::spec::{apply_edit, strip, to_curl, Edit, RequestSpec, Source};
+use httpmin::spec::{apply_edit, request_url, strip, to_curl, Edit, RequestSpec, Source};
 
 use crate::source_label;
 
@@ -132,7 +132,10 @@ pub fn network_page(log: &[RequestRecord]) -> String {
             // 再付与される。network_page は宛先 policy を持たないため、宛先非依存で真になる
             // hedge 文言で開示する（設計レビュー Major＝AlwaysAllow 先で断定を虚偽にしない）。
             let sensitive = has_cookie || has_param;
-            let note = if sensitive {
+            let note = if !rec.later_hops.is_empty() {
+                // 後続 hop の実送出を下に列挙する（T-24）ので、推測の hedge 文言は要らない。
+                "（リダイレクト・後続 hop の送出は下）"
+            } else if sensitive {
                 "（リダイレクト有り・strip 再送時 cross-site 追跡は原則 egress guard が抑止〔AlwaysAllow 指定先は除く〕／same-site は cookie 再付与）"
             } else {
                 "（リダイレクト・表示 spec は元リクエスト）"
@@ -142,34 +145,31 @@ pub fn network_page(log: &[RequestRecord]) -> String {
                 escape_html(&rec.final_url),
                 note
             ));
+            // redirect の 2 hop 目以降に実際に送ったもの（egress の strip 後・jar の再付与込み）。
+            // 再送リンクは first-hop だけに付ける（後続 hop はサーバの Location が決める）。
+            for (n, hop) in rec.later_hops.iter().enumerate() {
+                body.push_str(&format!(
+                    "<li>hop {}: {}</li>",
+                    n + 2,
+                    escape_html(&request_url(hop))
+                ));
+                let shown = push_sent(&mut body, hop);
+                if shown == 0 {
+                    body.push_str("<li>（cookie・param 無し）</li>");
+                }
+            }
         }
         body.push_str(&format!("<li>サイズ: {} バイト</li>", rec.body_len));
         if let Some(spec) = &rec.spec {
-            // 送出ヘッダ: クライアント既定（Intrinsic）は畳み、親注入/機微なもの
-            // （Cookie/QueryParam/Conditional/UserEdited）を強調表示。
-            let mut intrinsic = 0usize;
-            for h in &spec.headers {
-                match h.source {
-                    Source::Intrinsic => intrinsic += 1,
-                    _ => body.push_str(&format!(
-                        "<li>{}: {}: {}</li>",
-                        source_label(h.source),
-                        escape_html(&h.name),
-                        escape_html(&h.value)
-                    )),
-                }
-            }
+            push_sent(&mut body, spec);
+            let intrinsic = spec
+                .headers
+                .iter()
+                .filter(|h| h.source == Source::Intrinsic)
+                .count();
             if intrinsic > 0 {
                 body.push_str(&format!(
                     "<li>クライアント既定ヘッダ {intrinsic} 種</li>"
-                ));
-            }
-            for p in spec.query.params() {
-                let v = p.value.as_deref().unwrap_or("");
-                body.push_str(&format!(
-                    "<li>param: {}={}</li>",
-                    escape_html(&p.key),
-                    escape_html(v)
                 ));
             }
             body.push_str(&format!(
@@ -210,6 +210,31 @@ pub fn network_page(log: &[RequestRecord]) -> String {
     )
 }
 
+/// spec の送出のうち利用者が見るべきもの（クライアント既定＝Intrinsic 以外のヘッダと query
+/// param）を `<li>` で足し、足した行数を返す。first-hop と後続 hop で同じ書式にする。
+fn push_sent(body: &mut String, spec: &RequestSpec) -> usize {
+    let mut n = 0;
+    for h in spec.headers.iter().filter(|h| h.source != Source::Intrinsic) {
+        body.push_str(&format!(
+            "<li>{}: {}: {}</li>",
+            source_label(h.source),
+            escape_html(&h.name),
+            escape_html(&h.value)
+        ));
+        n += 1;
+    }
+    for p in spec.query.params() {
+        let v = p.value.as_deref().unwrap_or("");
+        body.push_str(&format!(
+            "<li>param: {}={}</li>",
+            escape_html(&p.key),
+            escape_html(v)
+        ));
+        n += 1;
+    }
+    n
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,6 +247,7 @@ mod tests {
             status: 200,
             body_len: 0,
             spec,
+            later_hops: Vec::new(),
         }
     }
 
@@ -254,6 +280,7 @@ mod tests {
             status: 200,
             body_len: 12,
             spec: Some(build_spec(&url, 80, 80, Some("sid=abc"), &[])),
+            later_hops: Vec::new(),
         }
     }
 
@@ -368,6 +395,7 @@ mod tests {
             status: 200,
             body_len: 42,
             spec: Some(spec),
+            later_hops: Vec::new(),
         };
         let page = network_page(&[rec]);
         assert!(page.contains("[Network] 200"));
@@ -394,6 +422,7 @@ mod tests {
             status: 200,
             body_len: 0,
             spec: None,
+            later_hops: Vec::new(),
         };
         let page = network_page(&[rec]);
         assert!(page.contains("[キャッシュ]"));
@@ -418,10 +447,45 @@ mod tests {
             status: 200,
             body_len: 3,
             spec: Some(spec),
+            later_hops: Vec::new(),
         };
         let page = network_page(&[rec]);
         assert!(page.contains("egress guard が抑止"), "sensitive redirect は enforce/残余を開示");
         assert!(page.contains("AlwaysAllow 指定先は除く"), "AlwaysAllow 例外を hedge 開示（Major）");
+    }
+
+    #[test]
+    fn network_page_lists_later_hop_sends() {
+        // same-site redirect で jar の cookie が付け直った hop 2 と、cookie・param 無しの hop 3。
+        // first-hop にしか無い情報では分からない実送出がそのまま見えること（T-24）。
+        let u0 = Url::parse("http://e.jp/start?keep=1").unwrap();
+        let u1 = Url::parse("http://e.jp/mid?utm_source=ad").unwrap();
+        let u2 = Url::parse("http://other.jp/dest").unwrap();
+        let rec = RequestRecord {
+            url: String::from("http://e.jp/start?keep=1"),
+            final_url: String::from("http://other.jp/dest"),
+            disposition: Disposition::Network,
+            redirected: true,
+            status: 200,
+            body_len: 3,
+            spec: Some(build_spec(&u0, 80, 80, None, &[])),
+            later_hops: vec![
+                build_spec(&u1, 80, 80, Some("sid=again"), &[]),
+                build_spec(&u2, 80, 80, None, &[]),
+            ],
+        };
+        let page = network_page(&[rec]);
+        let h2 = page.find("<li>hop 2: http://e.jp/mid?utm_source=ad</li>").expect("hop 2");
+        let h3 = page.find("<li>hop 3: http://other.jp/dest</li>").expect("hop 3");
+        assert!(h2 < h3, "hop 順に並ぶ");
+        let hop2 = &page[h2..h3];
+        assert!(hop2.contains("Cookie: Cookie: sid=again"), "付け直った cookie が見える");
+        assert!(hop2.contains("param: utm_source=ad"));
+        assert!(page[h3..].contains("（cookie・param 無し）"));
+        assert!(page.contains("後続 hop の送出は下"));
+        assert!(!page.contains("egress guard が抑止"), "実送出を出すので推測の文言は出さない");
+        // 再送リンクは first-hop の 1 組だけ
+        assert_eq!(page.matches("そのまま再送").count(), 1);
     }
 
     #[test]
@@ -437,6 +501,7 @@ mod tests {
             status: 200,
             body_len: 3,
             spec: Some(spec),
+            later_hops: Vec::new(),
         };
         let page = network_page(&[rec]);
         assert!(page.contains("表示 spec は元リクエスト"), "弱注記は出る");

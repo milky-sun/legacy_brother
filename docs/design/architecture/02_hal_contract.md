@@ -258,7 +258,7 @@ freshness・egress 分類はすべて既に no_std 純粋計算（fetchmin）で
 - **wire への直列化は `build_spec` → `to_wire` の 1 か所**。未編集なら生の query をそのまま載せ（分解して組み直すと byte が変わり得る）、編集されたときだけ組み直す。**CR/LF などの wire 注入の検査は `to_wire` で毎回かける**（`UserEdited` は信頼できない入力）。非 ASCII の path・query はここでだけ percent-encode する（[`01 §7`](01_engine_pipeline.md)）。
 - 操作は純関数: `strip`（egress の「外して行く」）・`apply_edit`（今の UI が使うのは `DropParamAt` と cookie の除去）・`to_curl`（外部ツールへ渡す書き出し）。
 - **再送**は Net 実装の `fetch_spec(spec)`。最初の hop は spec を verbatim に送る。redirect で cross-site へ出たときは、ユーザーが外した cookie・param を付け直さない（same-site では jar から付け直る）。
-- **通信ログ**: fetch ごとに `RequestRecord`（spec・status・サイズ・キャッシュの別・redirect の印）を `fetchmin::NetState` に残す（上限件数は Net 実装の構築時に決め、古いものから捨てる）。内部ページ `about:network` が一覧と再送のリンク（そのまま／cookie 無しで／param を外して）を出す。
+- **通信ログ**: fetch ごとに `RequestRecord`（最初の hop の spec・redirect の 2 hop 目以降に実際に送った spec〔egress の strip 後・jar の再付与込み＝wire と一致〕・status・サイズ・キャッシュの別・redirect の印）を `fetchmin::NetState` に残す（上限件数は Net 実装の構築時に決め、古いものから捨てる）。内部ページ `about:network` が一覧と再送のリンク（そのまま／cookie 無しで／param を外して）を出す。
 
 ### 6.5 画像の取得のサイトごとのポリシー [2026-12-5-site-policy][2026-12-5-resource-filter]
 

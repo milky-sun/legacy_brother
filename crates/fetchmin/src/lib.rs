@@ -57,8 +57,9 @@ pub enum Disposition {
 
 /// net-inspector ログの 1 行。各 fetch の送出記述子と応答サマリを持つ。
 ///
-/// `spec` は **first-hop の送出 [`RequestSpec`]**（redirect の元リクエスト）。
-/// CacheHit は wire request が無いため None。後続 hop の spec は v1 では残さない。
+/// `spec` は **first-hop の送出 [`RequestSpec`]**（redirect の元リクエスト・再送リンクの元）。
+/// CacheHit は wire request が無いため None。redirect の後続 hop で実際に送った spec は
+/// `later_hops` に hop 順で残す（egress の strip を適用した後＝wire と一致・T-24）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestRecord {
     /// 要求 URL（呼び手が渡した元 URL）。
@@ -75,6 +76,10 @@ pub struct RequestRecord {
     pub body_len: usize,
     /// first-hop の送出記述子（CacheHit は None）。
     pub spec: Option<RequestSpec>,
+    /// redirect の 2 hop 目以降に送った記述子（hop 順・最大 `httpmin::MAX_REDIRECTS` 件）。
+    /// same-site の redirect で jar から付け直った cookie や、egress が strip した後の query を
+    /// 実際の送出どおりに見せる（first-hop の spec だけでは後続 hop の送出が分からない）。
+    pub later_hops: Vec<RequestSpec>,
 }
 
 /// 元 URL と最終 URL が **正規化後に** 異なるか＝真に redirect を辿ったか。
@@ -88,16 +93,23 @@ fn is_redirect(url: &str, final_url: &str) -> bool {
     }
 }
 
-/// httpmin の per-hop spec を **最初の hop だけ** 控える観測者（redirect の元リクエスト）。
-struct FirstSpecCapture {
-    spec: Option<RequestSpec>,
+/// httpmin の per-hop spec を **全 hop** 控える観測者（hop 順）。httpmin は hop ごとに
+/// wire へ書く直前の spec を渡すので、件数は `MAX_REDIRECTS + 1` を超えない。
+#[derive(Default)]
+struct SpecCapture {
+    specs: Vec<RequestSpec>,
 }
 
-impl SpecObserver for FirstSpecCapture {
+impl SpecObserver for SpecCapture {
     fn on_request(&mut self, spec: &RequestSpec) {
-        if self.spec.is_none() {
-            self.spec = Some(spec.clone());
-        }
+        self.specs.push(spec.clone());
+    }
+}
+
+impl SpecCapture {
+    /// 控えた spec を取り出す（2 度目は空）。log_push が first-hop と後続 hop に分ける。
+    fn take(&mut self) -> Vec<RequestSpec> {
+        core::mem::take(&mut self.specs)
     }
 }
 
@@ -288,9 +300,12 @@ fn log_push(
     redirected: bool,
     status: u16,
     body_len: usize,
-    spec: Option<RequestSpec>,
+    specs: Vec<RequestSpec>,
 ) {
     if let Some(l) = log.as_deref_mut() {
+        // specs は hop 順（[`SpecCapture`]）。先頭が first-hop、残りが redirect の後続 hop。
+        let mut it = specs.into_iter();
+        let spec = it.next();
         l.push(RequestRecord {
             url: url.to_string(),
             final_url: final_url.to_string(),
@@ -299,6 +314,7 @@ fn log_push(
             status,
             body_len,
             spec,
+            later_hops: it.collect(),
         });
     }
 }
@@ -378,7 +394,7 @@ pub fn fetch(
                     false,
                     res.status,
                     res.body.len(),
-                    None,
+                    Vec::new(),
                 );
                 return Ok(res);
             }
@@ -399,8 +415,8 @@ pub fn fetch(
         .map(|(n, v)| (n.as_str(), v.as_str()))
         .collect();
 
-    // first-hop の送出 spec を observer で控える（net-inspector・architecture/02 §6.4）
-    let mut capture = FirstSpecCapture { spec: None };
+    // 全 hop の送出 spec を observer で控える（net-inspector・architecture/02 §6.4）
+    let mut capture = SpecCapture::default();
     let res = match httpmin::fetch_with(
         connector,
         url,
@@ -415,7 +431,7 @@ pub fn fetch(
         Ok(r) => r,
         // egress gate 停止（redirect を追わず止めた）。gate hop の spec は guard 内に
         // 載っている（shell が take_pending_request で回収）。ここでは log に blocked を
-        // honest に残す（capture.spec＝止める前に送った first-hop の記述子）。
+        // honest に残す（capture＝止める前に送った hop の記述子。止めた hop は guard 側）。
         Err(FetchError::EgressBlocked) => {
             log_push(
                 &mut log,
@@ -425,7 +441,7 @@ pub fn fetch(
                 false,
                 0,
                 0,
-                capture.spec.take(),
+                capture.take(),
             );
             return Err(FetchError::EgressBlocked);
         }
@@ -440,7 +456,7 @@ pub fn fetch(
                 false,
                 0,
                 0,
-                capture.spec.take(),
+                capture.take(),
             );
             return Err(e);
         }
@@ -488,7 +504,7 @@ pub fn fetch(
                 false, // 保存エントリの URL＝元 URL（redirect 応答は非キャッシュ）
                 status,
                 body_len,
-                capture.spec.take(),
+                capture.take(),
             );
             return Ok(out);
         }
@@ -504,7 +520,7 @@ pub fn fetch(
             is_redirect(url, &res.final_url),
             res.status,
             res.body.len(),
-            capture.spec.take(),
+            capture.take(),
         );
         return Ok(res);
     }
@@ -578,7 +594,7 @@ pub fn fetch(
         is_redirect(url, &res.final_url),
         res.status,
         res.body.len(),
-        capture.spec.take(),
+        capture.take(),
     );
     Ok(res)
 }
@@ -614,7 +630,7 @@ pub fn fetch_spec(
     cleaned.headers.retain(|h| h.source != Source::Conditional);
     let url = httpmin::spec::request_url(&cleaned);
 
-    let mut capture = FirstSpecCapture { spec: None };
+    let mut capture = SpecCapture::default();
     let res = match httpmin::fetch_with(
         connector,
         &url,
@@ -631,7 +647,7 @@ pub fn fetch_spec(
         // 呼び手が interactive=false で渡す限り EgressBlocked（Stop）は不発ゆえここには来ない
         // （将来 interactive=true 誤設定時のデバッグ手掛かり＝設計レビュー Nit）。
         Err(e) => {
-            log_push(&mut log, &url, &url, Disposition::Network, false, 0, 0, capture.spec.take());
+            log_push(&mut log, &url, &url, Disposition::Network, false, 0, 0, capture.take());
             return Err(e);
         }
     };
@@ -645,7 +661,7 @@ pub fn fetch_spec(
         is_redirect(&url, &res.final_url),
         res.status,
         res.body.len(),
-        capture.spec.take(),
+        capture.take(),
     );
     Ok(res)
 }

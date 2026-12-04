@@ -134,6 +134,7 @@ impl Net for HostNet {
                 status,
                 body_len,
                 spec: None,
+                later_hops: Vec::new(),
             });
             self.net.cap_log();
             return r;

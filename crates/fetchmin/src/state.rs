@@ -247,6 +247,7 @@ mod tests {
                 status: 200,
                 body_len: 0,
                 spec: None,
+                later_hops: Vec::new(),
             })
             .collect();
         cap_log_vec(&mut log, 3);

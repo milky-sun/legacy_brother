@@ -1526,6 +1526,7 @@ mod tests {
                 status: 200,
                 body_len: 2,
                 spec: Some(diag_spec(url)),
+                later_hops: Vec::new(),
             });
             Ok(Response {
                 body: b"<html><body><p>page</p></body></html>".to_vec(),
@@ -1559,6 +1560,7 @@ mod tests {
                 status: 200,
                 body_len: 2,
                 spec: Some(spec.clone()),
+                later_hops: Vec::new(),
             });
             Ok(Response {
                 body: b"ok".to_vec(),

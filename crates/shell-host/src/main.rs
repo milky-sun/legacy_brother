@@ -1280,6 +1280,7 @@ mod tests {
             status: 200,
             body_len: 3,
             spec: Some(spec.clone()),
+            later_hops: Vec::new(),
         };
         let doc = e.parse_html(pagemin::network_page(&[rec]).as_bytes(), "about:network");
         let hrefs: Vec<String> = e

@@ -889,8 +889,42 @@ fn log_marks_real_redirect() {
     assert_eq!(log.len(), 1);
     assert!(log[0].redirected, "実 redirect は redirected=true");
     assert!(log[0].final_url.ends_with("/moved"));
-    // first-hop spec は元リクエスト（/start）
+    // first-hop spec は元リクエスト（/start）・後続 hop は /moved の 1 件（T-24）
     assert_eq!(log[0].spec.as_ref().unwrap().url.path, "/start");
+    assert_eq!(log[0].later_hops.len(), 1);
+    assert_eq!(log[0].later_hops[0].url.path, "/moved");
+}
+
+#[test]
+fn log_later_hops_match_wire() {
+    // 後続 hop の記録は wire に出したものと一致する（T-24）: same-site で jar から付け直った
+    // cookie も、cross-site で egress が剥がした後の query も、実送出どおりに残る。
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c0 = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nSet-Cookie: sid=1; Max-Age=1000\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    fetch(&mut store, &mut jar, &mut c0, NOW, "http://e.com/a", Mode::Normal, None, None).unwrap();
+    let base = httpmin::spec::build_spec(&url("http://e.com/a"), 80, 80, Some("sid=1"), &[]);
+    let stripped = httpmin::spec::strip(base, true, false);
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 302 Found\r\nLocation: http://e.com/b\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 302 Found\r\nLocation: http://tracker.com/land?utm_source=ad&keep=1\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    let mut guard = EgressGuard::default();
+    let mut log: Vec<RequestRecord> = Vec::new();
+    fetch_spec(&mut store, &mut jar, &mut c, NOW + 1, &stripped, Some(&mut log), Some(&mut guard)).unwrap();
+    assert_eq!(log.len(), 1);
+    let rec = &log[0];
+    assert!(rec.spec.as_ref().unwrap().headers.iter().all(|h| h.source != Source::Cookie));
+    assert_eq!(rec.later_hops.len(), 2, "hop 2・3 の 2 件");
+    for (i, hop) in rec.later_hops.iter().enumerate() {
+        let wire = String::from_utf8(httpmin::spec::to_wire(hop).unwrap()).unwrap();
+        assert_eq!(wire, c.request_text(i + 1), "hop {} の記録は wire と一致", i + 2);
+    }
+    assert!(c.request_text(1).contains("Cookie: sid=1"), "same-site で付け直る（記録にも出る）");
+    assert!(!c.request_text(2).contains("utm_source"), "cross-site は strip 後を記録");
 }
 
 // ---- fetch_spec（forward の再送・architecture/02 §6.4）----
