@@ -130,6 +130,9 @@ struct EngineWorker {
     pending_egress: Option<hal_host::RequestSpec>,
     /// gate が起きた元ナビ URL（決定後に再ナビする起点＝arm した top_url と同一）。
     pending_egress_top: Option<String>,
+    /// `about:blocklist` の対象（開いた時点のページの host と画像候補・T-11）。
+    /// 一覧へ遷移すると表示中の doc は一覧に替わるので、開く瞬間に控えて決定後も使い回す。
+    block_subject: Option<pagemin::BlockSubject>,
 }
 
 /// load_or_internal の失敗種別。egress gate は「エラー文字列」でなく同意 overlay を出す
@@ -173,6 +176,7 @@ impl EngineWorker {
             overlay: None,
             pending_egress: None,
             pending_egress_top: None,
+            block_subject: None,
         };
         // 旧 JSON キー → 行指向 v1 キーへの移行（起動時一度・冪等・implement/37 §1.3）
         legacy_state::migrate_legacy_state(&mut w.storage);
@@ -290,6 +294,16 @@ impl EngineWorker {
         // 綴りの不変条件は `pagemin` の `confirm_page_url_is_not_under_decision_prefix` が固定する。
         if let Some(rest) = url.strip_prefix(pagemin::HISTORY_PREFIX) {
             return self.handle_history_decision(rest, width, scale);
+        }
+        // 画像のブロック（T-11）。一覧 `about:blocklist` は prefix `about:block/` の下に無い。
+        if let Some(rest) = url.strip_prefix(pagemin::BLOCK_PREFIX) {
+            return self.handle_block_decision(rest, width, scale);
+        }
+        if url == pagemin::BLOCKLIST_PAGE_URL {
+            // 遷移で表示中の doc が一覧に替わる前に対象を控える
+            let prev = self.block_subject.take();
+            self.block_subject =
+                pagemin::capture_block_subject(&self.engine, self.display_doc(), prev);
         }
         match self.load_or_internal(url) {
             Ok(mut doc) => {
@@ -457,6 +471,20 @@ impl EngineWorker {
         self.navigate(pagemin::HISTORY_PAGE_URL, width, scale)
     }
 
+    /// 画像のブロックの決定（`about:block/<add|remove|promote>/<idx>`・T-11）。解釈と適用は
+    /// pagemin（Android と同じコード）。変えたときだけ保存し、一覧へ戻る（対象は控えを使う）。
+    fn handle_block_decision(&mut self, rest: &str, width: u32, scale: f32) -> Option<UserEvent> {
+        if let (Some(action), Some(subject)) =
+            (pagemin::parse_block_decision(rest), self.block_subject.clone())
+        {
+            let mut policy = self.load_resource_policy();
+            if pagemin::apply_block_action(&mut policy, &subject, action) {
+                self.save_resource_policy(&policy);
+            }
+        }
+        self.navigate(pagemin::BLOCKLIST_PAGE_URL, width, scale)
+    }
+
     /// request-spec forward の再送（`about:request/<action>/<idx>[/<paramidx>]` リンク由来・
     /// architecture/02 §6.4）。ログ済み spec を drop/strip 編集して `fetch_spec` で再送し、帰結を
     /// about:network の新しいログ行で見せる。不正形・範囲外・spec 無しは安全 no-op で一覧へ。
@@ -609,7 +637,7 @@ impl EngineWorker {
                  <li>Cmd+R: リロード / Cmd+[ ]: 戻る・進む</li>\
                  <li>Cmd+D: ブックマーク追加 / Cmd+B: 一覧 / Cmd+Y: 履歴</li>\
                  <li>画像クリック: 個別取得 / Cmd+I: 全取得（今回だけ） / \
-                 Cmd+Shift+I: この site を常に全取得</li>\
+                 Cmd+Shift+I: この site を常に全取得 / Cmd+J: 画像のブロック</li>\
                  <li>Cmd+K: Cookie 設定（サイト別 許可/拒否/セッション）</li>\
                  <li><a href=\"about:network\">about:network</a>: 通信ログ（診断） / \
                  <a href=\"about:cookies\">about:cookies</a>: Cookie 設定</li>\
@@ -622,6 +650,10 @@ impl EngineWorker {
                 pagemin::HINT_ADD_DESKTOP,
             )),
             pagemin::HISTORY_PAGE_URL => Some(pagemin::history_page(self.load_history_log().list())),
+            pagemin::BLOCKLIST_PAGE_URL => Some(pagemin::blocklist_page(
+                self.block_subject.as_ref(),
+                &self.load_resource_policy(),
+            )),
             pagemin::HISTORY_CLEAR_PAGE_URL => Some(pagemin::history_clear_confirm_page(
                 self.load_history_log().len(),
             )),
@@ -1002,6 +1034,8 @@ impl App {
                         "b" => self.nav_url(String::from("about:bookmarks")),
                         "y" => self.nav_url(String::from("about:history")),
                         "k" => self.nav_url(String::from("about:cookies")),
+                        // 画像のブロック（T-11）。表示中のページを対象に一覧を開く
+                        "j" => self.nav_url(String::from(pagemin::BLOCKLIST_PAGE_URL)),
                         // 全画像取得（architecture/02 §6.5）: Cmd+I=今回だけ /
                         // Cmd+Shift+I=この site を常に。未表示は no-op（LoadImage
                         // と同様 loading フラグは立てない＝素早い再 render）
@@ -1574,6 +1608,37 @@ mod tests {
             w.storage.get(shellmin::HISTORY_KEY).as_deref(),
             Some(&b"v1\n"[..])
         );
+    }
+
+    /// `about:blocklist` の決定リンクが host で**効く**（T-11）: 開いた時点のページを対象に
+    /// ブロック→一覧に戻っても対象が保たれる→外す。`navigate()` 経由で傍受まで通す。
+    #[test]
+    fn blocklist_links_work_on_host() {
+        let _p = TestProfile::new("lb_shell_blocklist");
+        let mut w = _p.worker();
+        let doc = w.engine.parse_html(
+            br#"<body><img src="http://ads.trk.net/a.gif"><img src="/logo.png"></body>"#,
+            "http://ex.jp/",
+        );
+        w.history.push(Entry { doc });
+        w.pos = 0;
+        w.navigate(pagemin::BLOCKLIST_PAGE_URL, 800, 1.0);
+        assert_eq!(w.display_doc().unwrap().final_url, pagemin::BLOCKLIST_PAGE_URL);
+        w.navigate("about:block/add/0", 800, 1.0);
+        assert!(w.load_resource_policy().is_blacklisted("ex.jp", "http://ads.trk.net/a.gif"));
+        // 一覧から 2 度目の決定: 表示中は一覧なので控えた対象を使い回す
+        w.navigate("about:block/add/1", 800, 1.0);
+        assert!(w.load_resource_policy().is_blacklisted("ex.jp", "http://ex.jp/logo.png"));
+        let html = w.internal_page_html(pagemin::BLOCKLIST_PAGE_URL).unwrap();
+        assert!(html.contains("ブロック中: http://ex.jp/logo.png"));
+        w.navigate("about:block/remove/0", 800, 1.0);
+        w.navigate("about:block/remove/0", 800, 1.0);
+        assert!(w.load_resource_policy().sites().is_empty(), "外すと消える");
+        // 内部ページから開き直すと対象なし（前のサイトを引きずらない）
+        w.navigate("about:home", 800, 1.0);
+        w.navigate(pagemin::BLOCKLIST_PAGE_URL, 800, 1.0);
+        w.navigate("about:block/add/0", 800, 1.0);
+        assert!(w.load_resource_policy().sites().is_empty(), "対象なしでは何も変えない");
     }
 
     /// 一覧ページ（`about:history`）が決定リンクの傍受に食われない（綴りの分離）。
