@@ -65,6 +65,13 @@ impl Url {
                 None => (rest, ""),
             },
         };
+        // userinfo（`user:pass@`）は host ではない（RFC 3986 §3.2.1・WHATWG URL とも）。資格情報は
+        // 扱わないので捨てる。区切りは**最後の** `@`（WHATWG）——`http://good.com@evil.com/` の
+        // host は evil.com。捨てずに host に残すと policy/cookie の判定先がずれる（T-17）。
+        let authority = match authority.rfind('@') {
+            Some(i) => &authority[i + 1..],
+            None => authority,
+        };
         if authority.is_empty() {
             return None;
         }
@@ -72,18 +79,23 @@ impl Url {
             Some(i) if authority[i + 1..].bytes().all(|b| b.is_ascii_digit())
                 && !authority[i + 1..].is_empty() =>
             {
+                // 範囲外（> 65535）は URL ごと拒否（WHATWG）。`None` に落とすと黙って既定 port へ繋ぐ。
                 (
                     authority[..i].to_ascii_lowercase(),
-                    authority[i + 1..].parse::<u16>().ok(),
+                    Some(authority[i + 1..].parse::<u16>().ok()?),
                 )
             }
+            // 空の port（`host:`）は port 無し（RFC 3986 §3.2.3 `port = *DIGIT`・WHATWG 同じ）
+            Some(i) if i + 1 == authority.len() => (authority[..i].to_ascii_lowercase(), None),
             _ => (authority.to_ascii_lowercase(), None),
         };
+        let host = canonical_ipv4(host)?;
         let (path, query) = split_query(path_query);
+        // 絶対 URL の path も dot-segment を除く（RFC 3986 §5.2.2 は R.path にも適用・WHATWG 同じ）。
         let path = if path.is_empty() {
             String::from("/")
         } else {
-            String::from(path)
+            remove_dot_segments(path)
         };
         finish(Url {
             scheme,
@@ -192,6 +204,10 @@ fn finish(mut u: Url) -> Option<Url> {
     if u.host.bytes().any(|b| b <= 0x20 || b == 0x7f) {
         return None;
     }
+    // 既定 port は省く（RFC 3986 §6.2.3・WHATWG）。`:80` 付きと無しを同じ URL に揃える。
+    if matches!((u.scheme.as_str(), u.port), ("http", Some(80)) | ("https", Some(443))) {
+        u.port = None;
+    }
     if u.scheme != "file" {
         u.path = encode_forbidden(&u.path);
         u.query = u.query.map(|q| encode_forbidden(&q));
@@ -223,28 +239,91 @@ fn split_query(s: &str) -> (&str, Option<String>) {
     }
 }
 
-/// dot-segment 除去（RFC 3986 5.2.4 の簡略版）。
+/// dot-segment 除去（RFC 3986 §5.2.4）。`path` は `/` 始まり。
 /// root を超える `..` はクランプ。末尾 `/.`・`/..` はディレクトリ扱い。
+/// **空セグメント（`//`）は保つ**——`/web/2020/https://x/` のように意味を持つ path がある。
 fn remove_dot_segments(path: &str) -> String {
-    let trailing_slash = path.ends_with('/')
-        || path.ends_with("/.")
-        || path.ends_with("/..");
+    let body = path.strip_prefix('/').unwrap_or(path);
     let mut out: Vec<&str> = Vec::new();
-    for seg in path.split('/') {
+    let mut dir_tail = false;
+    for seg in body.split('/') {
+        dir_tail = false;
         match seg {
-            "" | "." => {}
+            "." => dir_tail = true,
             ".." => {
                 out.pop();
+                dir_tail = true;
             }
             s => out.push(s),
         }
     }
+    if dir_tail {
+        out.push(""); // 末尾の `.`・`..` は空セグメントを残す＝ディレクトリ（WHATWG と同じ）
+    }
     let mut result = String::from("/");
     result.push_str(&out.join("/"));
-    if trailing_slash && result.len() > 1 {
-        result.push('/');
-    }
     result
+}
+
+/// host が「数で終わる」なら WHATWG URL の IPv4 parser で dotted-quad に正規化する。
+/// 数で終わるのに IPv4 として不正なら `None`（URL ごと拒否）。数で終わらなければそのまま返す。
+///
+/// 理由（T-17）: `0x7f.1`・`2130706433`・`127.1` は OS の resolver（`inet_aton` 系）が
+/// 127.0.0.1 として解決するのに、文字列のままだと `fetchmin::is_ip` も per-host policy も
+/// 名前として扱い、同じ宛先に別名が立つ。正規化して 1 つの表記に揃える。
+fn canonical_ipv4(host: String) -> Option<String> {
+    let trimmed = host.strip_suffix('.').unwrap_or(&host);
+    let last = trimmed.rsplit('.').next().unwrap_or("");
+    let ends_in_number =
+        !last.is_empty() && (last.bytes().all(|b| b.is_ascii_digit()) || ipv4_number(last).is_some());
+    if !ends_in_number {
+        return Some(host);
+    }
+    let parts: Vec<&str> = trimmed.split('.').collect();
+    if parts.len() > 4 {
+        return None;
+    }
+    let mut nums: Vec<u64> = Vec::with_capacity(parts.len());
+    for part in &parts {
+        nums.push(ipv4_number(part)?);
+    }
+    let (last_n, init) = nums.split_last()?;
+    if init.iter().any(|&n| n > 255) {
+        return None;
+    }
+    if *last_n >= 256u64.pow(5 - nums.len() as u32) {
+        return None;
+    }
+    let mut addr: u64 = *last_n;
+    for (i, &n) in init.iter().enumerate() {
+        addr += n << (8 * (3 - i));
+    }
+    let b = (addr as u32).to_be_bytes();
+    Some(format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]))
+}
+
+/// WHATWG URL「IPv4 number parser」: `0x` 始まりは 16 進・`0` 始まり（2 桁以上）は 8 進・他は 10 進。
+/// 空は不正。値は 2^32 を超えたら不正扱い（上位の判定で弾くので飽和で足りる）。
+fn ipv4_number(s: &str) -> Option<u64> {
+    if s.is_empty() {
+        return None;
+    }
+    let (digits, radix) = if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        (h, 16)
+    } else if s.len() > 1 && s.starts_with('0') {
+        (&s[1..], 8)
+    } else {
+        (s, 10)
+    };
+    if digits.is_empty() {
+        return Some(0); // `0x` 単独は 0
+    }
+    let mut v: u64 = 0;
+    for c in digits.chars() {
+        let d = c.to_digit(radix)? as u64;
+        v = v.saturating_mul(radix as u64).saturating_add(d).min(1 << 33);
+    }
+    Some(v)
 }
 
 #[cfg(test)]
@@ -415,5 +494,72 @@ mod tests {
             base.resolve("sub/page.html").unwrap().to_string(),
             "file:///Users/x/docs/sub/page.html"
         );
+    }
+
+    // --- T-17: WPT url/resources/urltestdata.json から採った期待値 ---
+
+    #[test]
+    fn userinfo_is_not_host() {
+        assert_eq!(p("http://user:pass@example.com/x").host, "example.com");
+        // 区切りは最後の `@`（見た目の偽装 `good.com@evil.com` は evil.com）
+        assert_eq!(p("http://good.com@evil.com/").host, "evil.com");
+        assert_eq!(p("http://::@c@d:2").to_string(), "http://d:2/");
+        assert!(Url::parse("http://user@/").is_none(), "userinfo だけで host 空は拒否");
+    }
+
+    #[test]
+    fn absolute_path_dot_segments_removed_empty_segments_kept() {
+        assert_eq!(p("http://example.com/foo/bar/../ton/../../a").path, "/a");
+        assert_eq!(p("http://example.com/foo/.").path, "/foo/");
+        assert_eq!(p("http://example.com/foo/../../..").path, "/");
+        // 空セグメントは保つ（WPT: `////../..` → `//`）
+        assert_eq!(p("http://example.com////../..").path, "//");
+        assert_eq!(
+            p("https://web.archive.org/web/2020/https://x.jp/").path,
+            "/web/2020/https://x.jp/"
+        );
+        let base = p("https://example.com/a//b/c");
+        assert_eq!(base.resolve("../x").unwrap().path, "/a//x");
+    }
+
+    #[test]
+    fn default_port_is_elided() {
+        assert_eq!(p("http://foo:80/").to_string(), "http://foo/");
+        assert_eq!(p("https://foo:443/").port, None);
+        assert_eq!(p("https://foo:80/").port, Some(80), "scheme の既定でなければ残す");
+        assert_eq!(p("http://f:00000000000000000000080/c").to_string(), "http://f/c");
+        assert_eq!(p("http://f:/c").host, "f", "空の port は port 無し");
+        assert!(Url::parse("http://f:65536/c").is_none(), "範囲外の port は既定へ落とさず拒否");
+    }
+
+    #[test]
+    fn numeric_ipv4_hosts_are_canonicalized() {
+        for (input, host) in [
+            ("http://0xffffffff", "255.255.255.255"),
+            ("http://4294967295", "255.255.255.255"),
+            ("http://192.168.257", "192.168.1.1"),
+            ("http://192.0x00A80001", "192.168.0.1"),
+            ("http://256", "0.0.1.0"),
+            ("http://1.2.3.4./", "1.2.3.4"),
+            ("http://0x7f.1/", "127.0.0.1"),
+            ("http://0177.0.0.1/", "127.0.0.1"),
+            ("http://127.0.0.1/", "127.0.0.1"),
+        ] {
+            assert_eq!(p(input).host, host, "{input}");
+        }
+        for bad in [
+            "http://256.256.256.256",
+            "http://192.168.0.257",
+            "http://1.2.3.4.5",
+            "http://09.2.3.4",
+            "http://0x100.2.3.4",
+            "http://10000000000",
+            "http://example.123/",
+        ] {
+            assert!(Url::parse(bad).is_none(), "{bad} は不正な IPv4");
+        }
+        // 数で終わらない host は触らない
+        assert_eq!(p("http://a1.example/").host, "a1.example");
+        assert_eq!(p("http://1.example/").host, "1.example");
     }
 }
