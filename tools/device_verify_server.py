@@ -23,6 +23,9 @@
     /flip        最初は普通のページ（/second への link）。/arm の後は /redir と同じ cross-site redirect を返す。
                  「BACK で戻った先で gate が立つ」並びを作る（T-09 手順 2: /flip → second → /arm → BACK）
     /arm・/disarm  /flip の切り替え（Mac 側から curl で叩く・受信ログには残る）
+    /long        CSS で 20,000px を超える長いページ（段落 400 個＋末尾の緑の箱「END」・先頭に #end へのアンカー）。
+                 ビューポート描画（T-12・roadmap/26）の実機確認用: 末尾までスクロールでき、帯の描き直しで白く
+                 ならないこと・`dumpsys meminfo jp.legacybrother.shell` の前後比較
     /log         受信ログ（text/plain）。/log?clear=1 で空にする。/log 自身は記録しない
 """
 
@@ -92,6 +95,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, page("Page One", '<p><a href="/second">second</a></p>'
                                                    '<p><a href="/two">two images</a></p>'
                                                    '<p><a href="/redir">tracking redirect</a></p>'))
+        if path == "/long":
+            paras = "".join("<p>段落 %d — 長いページの確認用の文です。</p>" % i for i in range(1, 401))
+            return self.send(200, page("Long Page", '<p><a href="#end">末尾へ</a></p>' + paras
+                                       + '<div id="end" style="background-color:#00cc00;padding:20px">END</div>'))
         if path == "/second":
             return self.send(200, page("Second Page", '<p><a href="/">back to one</a></p>'))
         if path == "/two":
