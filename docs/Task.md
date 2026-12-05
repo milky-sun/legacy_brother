@@ -226,6 +226,13 @@
 - 受入: roadmap/26 §5 の host の検証（帯＝全ページの切り出し・8,192px を超えるページを最後まで描く・既存のテストと reftest の下限）。実機の検証（長いページ・メモリ）は実験機を繋いだときに行う
 - SoT: roadmap/26
 - 経過 2026-12-05: roadmap/26 §4 の 1〜4 を実装した（paint の帯描画・engine の `layout_page`/`paint_band`・shellmin の帯の置き方・shell-host と hal-android の帯）。host のテスト（帯＝全ページの切り出し・18,000px のページの末尾の帯・worker の帯の依頼）・`tools/check.sh`・reftest 122・APK のビルドは通過。**残り: 実機の確認**（長いページの末尾まで・帯の描き直しの引っかかり・メモリ）と shell-host の目視。実験機を繋いだら行う
+- 経過 2026-12-05（独立レビュー）: blocker 0。major 1（shell-host で帯を worker に頼むと、worker が次のナビの取得で塞がる間、今のページのスクロールが白くなる）と minor 2（古い位置の帯が良い帯を上書きする・UI 側の帯の処理にテストが無い）を回収した＝`Page` に画像の `Arc` の写しを持たせ、shell-host は UI が自分の Engine で帯を描く。nit（32 bit での長さの桁あふれ）も直した。残した nit: ①Android で回転の瞬間に古い画面の高さで帯を描くことがある（直後の rerender で直る）②文字のカリングは「baseline の上 2×size・下 1×size」を仮定する（極端に背の高いグリフで帯の境目だけ差が出得る）
+- 実機の確認の手順（次に実験機を繋いだとき）:
+  1. `bash android/build_apk.sh` → `adb install -r android/legacy_brother.apk`
+  2. `python3 tools/device_verify_server.py` を起動し、`adb reverse tcp:8099 tcp:8099` → `adb shell am start -a android.intent.action.VIEW -d http://127.0.0.1:8099/long jp.legacybrother.shell`（`/long` は倍率 2 で 8,192px を超える長いページ・末尾に緑の「END」）
+  3. 観測: ①指で末尾までスクロールでき、緑の「END」が出る（切れない）②1 画面以上の速いスクロールで、帯の描き直しの白い帯や引っかかりが目に見えて悪化しない ③先頭の「末尾へ」をタップすると末尾へ飛ぶ ④`adb shell dumpsys meminfo jp.legacybrother.shell` の `TOTAL` と `Graphics`/`Native Heap` を、同じページで旧 APK（Android を帯にする直前の commit `9ec7590` を別の worktree に取り出して `build_apk.sh` で作る）と比べる ⑤回転して戻しても表示が崩れない
+  4. shell-host: `cargo run -p shell-host -- http://127.0.0.1:8099/long` で同じ①〜③を目視。加えて、遅いサイトへのリンクを押した直後に今のページをスクロールしても白くならない（レビューの major の回収の確認）
+  5. 通ったら roadmap/26 を architecture/01 §6・§8 と roadmap/02 の JNI 契約へ昇格し（⚠️要修正 を外す）、T-12 を done にする
 
 ### T-28 フォーム・POST と Referer
 
