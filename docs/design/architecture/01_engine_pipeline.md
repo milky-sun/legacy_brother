@@ -65,7 +65,7 @@ flowchart LR
 - **フォントデータはエンジンに埋め込まない**。HAL の FontProvider が返すバイト列（TTF/OTF）を使う。ホストは CJK グリフを含むフォントを供給する義務を負う——**CJK（中日）は一級市民**であり、豆腐（グリフ欠落）は供給側の契約違反として扱う（正典＝[`DEVELOPMENT §1.2`](../DEVELOPMENT.md)。韓国語・地域別字形は精緻化）。
 - MVP は 1 書体・通常ウェイトのみ。字形サイズは `font-size` に従う。
 
-## 6. 描画 [2026-7-16-render-pipeline][2026-7-21-images][2026-12-5-lazy-resources]
+## 6. 描画 [2026-7-16-render-pipeline][2026-7-21-images][2026-12-5-lazy-resources] ⚠️要修正: 両 shell は 2026-12-05 から帯の描画（`layout_page`＋`paint_band`）に移った。下の「MVP の描画モデル」は `render` の互換の契約として残る。実機の確認後に [`roadmap/26`](../roadmap/26_viewport_render.md) から昇格して書き直す（T-12）
 
 - layout tree から**ディスプレイリスト**（矩形塗り・テキスト描画・**画像 blit（Image 命令＝ストア index＋配置矩形・最近傍 scale）**・未取得画像の placeholder〔枠＋caption「画像」〕の命令列）を生成し、それを RGBA バッファへラスタライズする二段構え。ディスプレイリストを挟むのは、後続のビューポート単位描画・動画矩形の合成（[`roadmap/03`](../roadmap/03_video.md)）への進化点を確保するため。
 - **MVP の描画モデル**: ページ全体（**高さ上限付き**）を一枚の RGBA に描き、shell がスクロール位置に応じて窓へスライス blit する。高さ上限はメモリ保護のための必須ガード（[`DEVELOPMENT §4.1`](../DEVELOPMENT.md)）で、目安 8192px（幅 720 で約 23MB）——定数として一元宣言する。上限で切り詰めた場合は出力の truncated フラグで伝える（§engine API）。ビューポート単位の再描画は backlog。
@@ -89,7 +89,7 @@ flowchart LR
   - 残余: 基底がパースできないページでは同一ページアンカー（`#foo`）が落ちる（`make_link` が生の `final_url` を持たないため・[`backlog`](../roadmap/04_backlog.md)）。
 - **同一ページ内アンカー（`#foo`）**: engine が `collect_links` で pure fragment リンクを分類し、`id`/`<a name>` を持つ要素のページ Y を解決して `LinkArea.anchor_y` に載せる（§8）。shell はヒットテストで得た `anchor_y` へ**再フェッチせず絶対スクロール**する。未登録アンカー・bare `#` は無視。別ページの `path#foo` は path へ navigate（fragment ドロップ・cross-page スクロールは [`backlog`](../roadmap/04_backlog.md)）。shell 実装＝host（`shell-host` `ClickAction::Anchor`）／Android（`hal-android` `hit_anchor`→JNI `hitAnchor`→`EngineThread.scrollTo` 絶対スクロール・device 検証済 2026-07-22・[`implement/24`](../../implement/24_anchor_android_plan.md)）。
 
-## 8. engine API [2026-7-17-render-pipeline][2026-7-21-images][2026-7-21-in-page-anchor][2026-7-21-nav-shell][2026-12-5-lazy-resources]
+## 8. engine API [2026-7-17-render-pipeline][2026-7-21-images][2026-7-21-in-page-anchor][2026-7-21-nav-shell][2026-12-5-lazy-resources] ⚠️要修正: `layout_page(document, CSS 幅, スケール) -> Page`・`paint_band(page, y0, 高さ)`・`paint_band_into`・`MAX_LAYOUT_HEIGHT_PX` と、`Document::images` の `Arc` 化が未記載（[`roadmap/26 §3`](../roadmap/26_viewport_render.md) が SoT・T-12 の実機確認後に昇格）
 
 🔗依存: hal-boundary（Net/FontProvider を借りる）; url-resolution（基底 URL の解決）
 

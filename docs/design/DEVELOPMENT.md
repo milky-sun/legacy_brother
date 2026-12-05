@@ -168,6 +168,8 @@ doc 単位でなく**節（見出し）単位で設計の鮮度を可視化**し
 1. **feature unification による std 混入**: no_std クレートの依存が、ワークスペース内の別クレート経由で std feature を有効化されて壊れる。`cargo build -p <crate>` の単体ビルドと `cargo tree` で検査する。
 2. **usize 減算の underflow**: レイアウト演算（`width - margin` 等）は負になり得る。`saturating_sub`/`checked_sub` を既定にする（release では wrap して「無限幅」バグとして顕在化する）。
 3. **全ページ RGBA のメモリ爆発**: バッファは 幅×高さ×4 byte。高さ上限ガードを必ず入れる（上限なしだと巨大ページで OOM）。
+   2026-12-05 からは画素を帯（画面の 3 倍）だけ持つ（[`roadmap/26`](roadmap/26_viewport_render.md)）。帯の大きさは画面で決まるが、
+   全ページの `render` は互換のため 8,192px の上限のまま残っている。
 4. **非 atomic な永続化書き込み**: 設定・履歴・Cookie・キャッシュ等のファイル永続化を `std::fs::write` 等で本体へ直接 truncate→write すると、プロセス中断（kill/panic/worker detach）で**部分書き**になりデータ損失。**temp 書き＋同一 dir rename**（POSIX rename は atomic）で本体を「旧完全 or 新完全」に保つ。レビュー観点＝**crash consistency（プロセス死・ページキャッシュ生存＝rename atomicity で十分）と power-loss durability（電源断＝temp の `sync_all`＋親 dir fsync が要）を分離**して過不足を判定する／temp+rename は crash 時に orphan temp を残す→GC 要否と、read・列挙経路が temp を拾わないか（許可キー集合外・`read_dir` 不在）を確認する／`std::fs::rename` は Windows でも `MOVEFILE_REPLACE_EXISTING` で既存を置換する（生 `rename(2)`/`MoveFile` と混同しない）。／**プラットフォームが 2 つ以上になったら「正しさのロジック」を共有 crate へ切り出す**（壊れ方は OS に依らない＝キー字種・temp 名書式・GC 述語・採番が実装間で食い違えば必ず退行する。OS 側に残すのは byte とファイル名を触る最小 trait だけ。実例＝`storemin`＋`RawFs`／hal-host=`std::fs`・hal-android=libc）／**「書ける」の検証を初期化に入れる**（`mkdir` 成功 or EEXIST は「書ける」を意味しない——ストレージ枯渇・権限・SELinux で以後の put/get が黙って失敗し、永続に依存する機能〔cookie/cache/policy〕が **silently ineffective** になる。put→get→remove の 1 往復プローブで実検出し fail-fast する）／**durability を「データ種別 × 3 段」で宣言する**（①crash consistency＝rename atomicity で保証 ②電源断 durability＝**失うと困るデータ**〔cookie/policy〕は temp を fsync する。遅延割り当て〔ext4/f2fs〕下に fsync せず rename すると本体が 0 長になり得る＝jar 全損 ③rename 自体の durability〔親 dir fsync〕は「失われても旧完全」ゆえ非目標。**加えて「再生成可能なデータ」〔HTTP キャッシュ等〕には fsync を課さない**——put 頻度が高い経路〔1 ナビゲーションでサブリソースぶん〕に fsync を入れると**単一 UI/engine スレッドを直列に塞ぐ**。既定は安全側〔durable〕にし、呼び手が「これは再生成できる」と宣言したときだけ省く。**この切り分けを doc に書くこと自体がレビュー成果物**）／**検出と fail-fast は別の判断**（初期化時の異常検出は正しいが、一律 fail-fast は「一過性の資源枯渇でアプリが起動不能」を招く。errno/種別で分け、**一過性は degrade して継続・恒久的な設定不備は fail-fast** にする）。出自＝roadmap/16 HostStorage atomic 化のレビュー（2026-07-21）＋closure `android-http-state` の設計レビュー（2026-08-29・[`implement/34 §1.2/§1.3/§1.7`](../implement/34_android_http_state_plan.md)）。
 
 5. **永続形式の移行は「未移行＝キー不在」で判定する**: 直列化形式を変える（JSON→行指向 等）とき、
@@ -191,6 +193,12 @@ doc 単位でなく**節（見出し）単位で設計の鮮度を可視化**し
    dir を消し合う（「`--test-threads=1` なら常緑」はこの型の症状で、原因を env の競合と取り違えていた）。
    名前に `std::process::id()` を入れる（拡張子で型を決めるファイルは拡張子の前に）。プロファイルの場所は
    env（プロセス共有）で切り替えず**引数で渡す**（`EngineWorker::with_profile`）。出自＝[T-03](../Task.md)（2026-12-04）。
+9. **応答の速さが要る処理を、取得で塞がる直列の worker に頼まない**: shell-host の worker は依頼を 1 つずつ処理し、
+   `navigate` は取得の間ずっと塞がる。スクロールで要る帯の描画を worker に頼むと、遅いサイトの読み込み中は今のページの
+   スクロールが白くなる（全ページを UI が持っていた以前は起きなかった退行）。依頼に「描いた時点の番号」を付けても、
+   古い依頼の結果が新しいページの番号で返るので取り違えは防げない。**UI が自分で描けるだけの材料（`Page`＝ディスプレイ
+   リストと画像の `Arc` の写し）を渡し、UI 側で描く**。Android は engine thread が 1 本で、スクロールももともと取得の
+   後ろに並ぶので同じ問題は起きない。出自＝T-12 の独立レビュー（2026-12-05・[`roadmap/26 §6`](roadmap/26_viewport_render.md)）。
 
 ## 5. 進め方（設計↔実装の循環・多観点レビュー）
 
