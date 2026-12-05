@@ -1,6 +1,6 @@
 # ビューポート描画 — 全ページの RGBA をやめ、見えている帯だけを描く [2026-12-5-viewport-render]
 
-> 状態: 設1（設計。T-12 から起票・2026-12-05） · 最終更新: 2026-12-05 · SoT: このdoc
+> 状態: 実2a（§4 の 1〜4 を実装・host で検証済み。実機の検証〔§5〕が残り・2026-12-05） · 最終更新: 2026-12-05 · SoT: このdoc
 > **核心**: 今の描画は「ページ全体を高さ上限 8,192px までの 1 枚の RGBA に描き、shell が窓へ切り出す」（[`architecture/01 §6`](../architecture/01_engine_pipeline.md)）。これを「レイアウトとディスプレイリストまでは全ページで作って持ち、ラスタライズはスクロール位置のまわりの**帯**だけ行う」に変える。長いページが 8,192px で切れなくなり、Android のメモリが画面の大きさで決まるようになる。
 > **昇格先予約**: 実装・検証後に [`architecture/01 §6`](../architecture/01_engine_pipeline.md)（描画モデル）・§8 engine API（`render` の分割）と [`architecture/02 §4 Android 実装`](../architecture/02_hal_contract.md)（JNI の帯の受け渡し）へ吸収。closure `viewport-render` を [`GLOSSARY`](../GLOSSARY.md) へ。
 > 前提 doc: [`architecture/01 §4・§6・§8・§9`](../architecture/01_engine_pipeline.md)（レイアウト・ディスプレイリスト・遅延画像）・[`roadmap/19 §3`](19_threat_hardening.md)（状態とリソースの分離）・[`04_backlog`](04_backlog.md)「ビューポート単位描画」行。
@@ -53,6 +53,15 @@
 - host: 帯と全ページの切り出しが一致する（性質テスト）・8,192px を超えるページの帯が白で切れない・`Frame::truncated` の意味（レイアウトの上限）・既存のテストと reftest の下限。
 - 実機（KYV43）: 長いページ（CSS で 10,000px 以上）を最後までスクロールできる・スクロールの引っかかり（帯の描き直し）が目に見えて悪化しない・メモリの減り。
 
-## 6. 判断 [2026-12-5-viewport-render]
+## 6. 実装の記録（2026-12-05） [2026-12-5-viewport-render]
+
+- paint: `rasterize_band`・`rasterize_band_into`（呼び手のバッファへ描く）。帯＝全ページの切り出しを 7 通りの帯で確かめるテスト。文字のカリングを狭めるミュータントで失敗することを確かめた。
+- engine: `Page`・`layout_page`・`paint_band`・`paint_band_into`・`MAX_LAYOUT_HEIGHT_PX`。`render` は合成になり、reftest の一致は 122 のまま。18,000px のページの末尾の帯のテスト。
+- shellmin: `band_around`・`band_covers`（`BAND_SCREENS = 3`）。
+- shell-host: worker が `Page` の原本を持ち、UI へ複製と帯を送る。UI はスクロールで帯を外れたら `PaintBand` を頼む（ラッチ・render ごとの番号で古い帯を捨てる）。worker は直近の依頼の位置を覚え、再 render の帯をそこへ置く。
+- hal-android: `Session` は `Page` を持つ。JNI は `framePixels` を外して `bandHeight`・`bandCovers`・`paintBand`（direct ByteBuffer へ直接描く）を足した。`EngineThread` は blit の前に帯を確かめて描き直す（surfaceLock の外）。APK のビルドは通した。
+- 残り: 実機（KYV43）で長いページの末尾までのスクロール・帯の描き直しの引っかかり・`dumpsys meminfo` の前後比較。shell-host の目視（窓を開いての長いページのスクロール）。
+
+## 7. 判断 [2026-12-5-viewport-render]
 
 user の裁定が要るものは無い（描画結果は変えず、メモリと切り詰めだけが良くなる変更）。帯の高さ（画面の 3 倍）とレイアウトの高さの上限は、実機の測定で見直す。

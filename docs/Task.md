@@ -224,6 +224,7 @@
 - 本文: 全ページの RGBA（高さ上限 8,192px）をやめ、レイアウトとディスプレイリストまでを全ページで持ち、スクロール位置のまわりの帯だけをラスタライズする。設計は [`roadmap/26`](design/roadmap/26_viewport_render.md)（2026-12-05 起票）。POST・Referer は T-28 に分けた。
 - 受入: roadmap/26 §5 の host の検証（帯＝全ページの切り出し・8,192px を超えるページを最後まで描く・既存のテストと reftest の下限）。実機の検証（長いページ・メモリ）は実験機を繋いだときに行う
 - SoT: roadmap/26
+- 経過 2026-12-05: roadmap/26 §4 の 1〜4 を実装した（paint の帯描画・engine の `layout_page`/`paint_band`・shellmin の帯の置き方・shell-host と hal-android の帯）。host のテスト（帯＝全ページの切り出し・18,000px のページの末尾の帯・worker の帯の依頼）・`tools/check.sh`・reftest 122・APK のビルドは通過。**残り: 実機の確認**（長いページの末尾まで・帯の描き直しの引っかかり・メモリ）と shell-host の目視。実験機を繋いだら行う
 
 ### T-28 フォーム・POST と Referer
 
