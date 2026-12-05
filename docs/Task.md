@@ -216,14 +216,24 @@
 - 実測 2026-12-05: shellmin `remove_blacklist_at_and_prune`・`apply_promotion_drops_covered_exacts`、pagemin の blocklist 5 件、shell-host `blocklist_links_work_on_host`、hal-android `blocklist_add_is_respected_by_autofetch_on_the_wire`（ブロックした `ads.png` を再起動後の自動取得が取らない）が通過。控えの使い回しを外すミュータントは host のテストが検出（Android は決定後に内部再ナビで戻るので控えを取り直さない）
 - 実測 2026-12-05 実機 KYV43（`bae51b2`〜`53e302e` の APK・検証用サーバ `/two`）: パネルの「ブロック」→ 一覧に a.png・b.png の 2 件 → b.png をブロックすると「ブロック中」になり、一覧に「外す」の行が出る → `/two` で「常に画像取得」を ON にすると、サーバのログは `GET /img/a.png` の 1 行だけ（b.png は取得しない）→ OFF に戻して「外す」で一覧は空。5 段すべて期待どおり
 
-### T-12 ビューポート描画／POST・Referer
+### T-12 ビューポート描画
 
 - status: `open`
 - blockedBy: `—`
 - order: 21
-- 本文: ビューポート描画は大物で設計から。POST・Referer は `hal::Net` trait の変更で engine に波及する。どちらも roadmap に起票してから着手する。
-- 受入: 着手時に書く
-- SoT: roadmap（新規）
+- 本文: 全ページの RGBA（高さ上限 8,192px）をやめ、レイアウトとディスプレイリストまでを全ページで持ち、スクロール位置のまわりの帯だけをラスタライズする。設計は [`roadmap/26`](design/roadmap/26_viewport_render.md)（2026-12-05 起票）。POST・Referer は T-28 に分けた。
+- 受入: roadmap/26 §5 の host の検証（帯＝全ページの切り出し・8,192px を超えるページを最後まで描く・既存のテストと reftest の下限）。実機の検証（長いページ・メモリ）は実験機を繋いだときに行う
+- SoT: roadmap/26
+
+### T-28 フォーム・POST と Referer
+
+- status: `open`
+- blockedBy: `user`
+- order: 23
+- pending: [`pending-decision/T-28-1.md`](../pending-decision/T-28-1.md)（フォームを GET の検索窓だけ先に入れるか、POST まで一度に入れるか）・[`pending-decision/T-28-2.md`](../pending-decision/T-28-2.md)（Referer をどこへ送るか）
+- 本文: T-12 から分けた。フォーム部品・GET の送信・POST（`hal::Net` の trait の変更と SameSite の判定）・Referer の送出。設計の枠は [`roadmap/27`](design/roadmap/27_forms_referer.md)。
+- 受入: 裁定に沿って roadmap/27 の closure ごとに書く
+- SoT: roadmap/27・architecture/02 §5.5・§6
 
 ### T-14 検証済みの roadmap（06・20・21・22・23）を Repo 接地で状態更新し architecture へ昇格する
 
