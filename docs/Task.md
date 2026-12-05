@@ -174,12 +174,13 @@
 
 ### T-25 内部ページの `#` アンカー
 
-- status: `open`
+- status: `done`（2026-12-05）
 - blockedBy: `—`
 - order: 22
 - 本文: `about:` の内部ページは基底 URL として parse できないので、同一ページ内のアンカー（`#foo`）が効かない。`make_link` が生の `final_url` を持たないので、署名の変更が要る（04_backlog「内部ページの拡張」①）。内部ページは今のところ短く、困っている画面は無い。長い内部ページ（通信ログなど）に目次を付けるときに一緒にやる。
-- 受入: 着手時に書く
-- SoT: architecture/01 §URL 解決・04_backlog
+- 受入: `about:` の内部ページで `<a href="#id">` が `anchor_y` 付きの LinkArea になる（両 shell は `anchor_y` でスクロールするので shell の変更は要らない）
+- SoT: architecture/01 §7・04_backlog
+- 結果 2026-12-05: `make_link` に生の `final_url` を渡し、基底がパースできず `about:` で始まるページでは href に `final_url`（fragment を除く）を載せた。それ以外のパース不能は今までどおり落とす。テスト `internal_page_anchor_links_resolve`。目次を付ける長い内部ページはまだ無い
 
 ### T-26 内部ページを戻るスタックに積むか
 

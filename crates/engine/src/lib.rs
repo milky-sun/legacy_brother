@@ -750,6 +750,7 @@ fn make_link(
     rect: Rect,
     raw_href: &str,
     base: &Option<Url>,
+    final_url: &str,
     anchors: &[(String, f32)],
 ) -> Option<LinkArea> {
     if let Some(name) = raw_href.strip_prefix('#') {
@@ -757,13 +758,15 @@ fn make_link(
         let y = anchors.iter().find(|(n, _)| n == name).map(|(_, y)| *y)?;
         // href は未使用（shell は anchor_y を読み、Android は anchor_y.is_some() で除外）。
         // Android フィルタ判定と debug 可視性のため現ページ URL を素直に載せる。
-        // base が None（final_url がパース不能＝内部生成ページ）なら丸ごと落とす（`?`）。
-        // ⚠️ navigate リンクは `about:` 前置なら通るようになったので**もう対称ではない**
-        // ——内部ページで `#anchor` を使う需要が出たら基底の生文字列を渡す形へ拡張する
-        // （roadmap/04_backlog に残余として起票済）。
-        let href = base
-            .as_ref()
-            .map(alloc::string::ToString::to_string)?;
+        // 内部生成ページ（final_url が `about:` でパース不能）は生の final_url（fragment を除く）を
+        // 載せる（navigate リンクの `about:` の扱いと対称・T-25）。それ以外のパース不能は落とす。
+        let href = match base {
+            Some(b) => alloc::string::ToString::to_string(b),
+            None if final_url.starts_with("about:") => {
+                String::from(final_url.split('#').next().unwrap_or(final_url))
+            }
+            None => return None,
+        };
         return Some(LinkArea {
             rect,
             href,
@@ -802,7 +805,7 @@ fn collect_links(
         let Some(href) = find_href(&doc.dom, anchor_idx) else {
             continue;
         };
-        if let Some(la) = make_link(run.rect, &href, &base, anchors) {
+        if let Some(la) = make_link(run.rect, &href, &base, &doc.final_url, anchors) {
             out.push(la);
         }
     }
@@ -812,7 +815,7 @@ fn collect_links(
         let Some(href) = find_href(&doc.dom, anchor_idx) else {
             continue;
         };
-        if let Some(la) = make_link(img.rect, &href, &base, anchors) {
+        if let Some(la) = make_link(img.rect, &href, &base, &doc.final_url, anchors) {
             out.push(la);
         }
     }
@@ -824,7 +827,7 @@ fn collect_links(
         let Some(href) = find_href(&doc.dom, anchor_idx) else {
             continue;
         };
-        if let Some(la) = make_link(v.rect, &href, &base, anchors) {
+        if let Some(la) = make_link(v.rect, &href, &base, &doc.final_url, anchors) {
             out.push(la);
         }
     }
@@ -1089,6 +1092,24 @@ mod tests {
             e.load("https://ex.jp/x.png", &net),
             Err(LoadError::UnsupportedContent(_))
         ));
+    }
+
+    /// 内部ページ（`about:`・基底としてパースできない）でも同一ページアンカーが効く（T-25）。
+    #[test]
+    fn internal_page_anchor_links_resolve() {
+        let Some(bytes) = load_font_bytes() else {
+            eprintln!("skip: フォント無し");
+            return;
+        };
+        let mut e = Engine::new();
+        e.ensure_font(&BytesFont(bytes)).unwrap();
+        let html = "<body><p><a href=\"#log\">ログへ</a></p>\
+            <div style=\"margin-top:500px\" id=\"log\">ログ</div></body>";
+        let doc = e.parse_html(html.as_bytes(), "about:network");
+        let page = e.layout_page(&doc, 300, 1.0);
+        let l = page.links.iter().find(|l| l.anchor_y.is_some()).expect("アンカーリンク");
+        assert_eq!(l.href, "about:network");
+        assert!(l.anchor_y.unwrap() > 400.0);
     }
 
     /// 8,192px を超えるページも帯なら最後まで描ける。render（全ページ）は従来どおり 8,192px で

@@ -16,7 +16,7 @@
 | charset 拡張 | 宣言なしレガシーの統計自動判定・~~UTF-16~~（BOM 付きは実装/昇格済＝architecture/01 §2・BOM 無しは残）・ISO-2022-JP・中韓レガシー（Big5/GBK/EUC-KR）（charset-decode 昇格の scope 外） | architecture/01 §HTML パース契約 |
 | ページ内リンク拡張 | ~~Android の実アンカースクロール UI~~（実装済＝`hit_anchor`+JNI `hitAnchor`+`EngineThread.scrollTo`・2026-07-22・[`implement/24`](../../implement/24_anchor_android_plan.md)）・cross-page `path#foo` の遷移後スクロール・空 `<a name>`/インライン id の解決・スクロールアニメーション（現状は即時ジャンプ）（in-page-anchor 昇格の scope 外・要 layout の run→要素 index） | architecture/01 §URL 解決・roadmap/02 |
 | フォーム部品オーバーレイ | input/button/select を動画と同型の「プラットフォームオーバーレイ矩形」で借用（HAL trait 化しない＝shell 層責務。パターンは [`03_video.md §2`](03_video.md) が確立） | architecture/01 §描画・02 §1 shell 層 |
-| 内部ページの拡張（旧 roadmap/24 §5） | ①**内部ページの `#` アンカー**（基底パース不能ページでは同一ページアンカーが落ちる＝`make_link` が生 `final_url` を持たないため署名変更が要る）②内部ページの体裁（CSS・ボタン風）③`about:about`（一覧）とヘルプ ④`urlmin` に opaque scheme（`scheme:opaque-part`）を入れる案——`resolve` 契約の再設計が要り cache キー・cookie domain・egress 分類へ波及するので、要るまで採らない | architecture/01 §URL 解決 |
+| 内部ページの拡張（旧 roadmap/24 §5） | ①~~内部ページの `#` アンカー~~（2026-12-05 に入れた・T-25＝architecture/01 §7）②内部ページの体裁（CSS・ボタン風）③`about:about`（一覧）とヘルプ ④`urlmin` に opaque scheme（`scheme:opaque-part`）を入れる案——`resolve` 契約の再設計が要り cache キー・cookie domain・egress 分類へ波及するので、要るまで採らない | architecture/01 §URL 解決 |
 | タブ | 複数ページの開閉・切り替え（shell 層） | architecture/00 §三層構造 or 新 doc |
 | 検索バー統合 | アドレスバー入力を検索エンジンへフォールバック | architecture/00（shell 層） |
 | doc_skew_check tool | 設計日タグ・⚠️・🔗依存 の機械チェック（kagemusha 移植） | tools/＋DEVELOPMENT §2.5.1 |
