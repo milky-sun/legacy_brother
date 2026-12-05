@@ -20,8 +20,8 @@
 
 ### 3.1 engine API の分割
 
-- `Engine::layout_page(doc, css_width, scale) -> Page`: スタイル解決・レイアウト・ディスプレイリスト（倍率を掛けた後）まで。`Page` はディスプレイリスト・物理 px の幅と高さ・リンク・動画・未取得画像の領域を持ち、**画素を持たない**。今の `Frame` から `pixels` を除いたものに当たる。
-- `Engine::paint_band(&page, doc, y0, h) -> Vec<u8>`: ページ座標 `y0` から高さ `h` の帯を RGBA に描く（`y0 + h` がページの高さを超えた分は白）。画像は `doc.images` から読む。
+- `Engine::layout_page(doc, css_width, scale) -> Page`: スタイル解決・レイアウト・ディスプレイリスト（倍率を掛けた後）まで。`Page` はディスプレイリスト・物理 px の幅と高さ・リンク・動画・未取得画像の領域・**画像ストアの写し**を持ち、**画素を持たない**。今の `Frame` から `pixels` を除き、画像を足したものに当たる。画像ストアは 1 枚ずつ `Arc` に入れてあり（`Document::images: Vec<Arc<RgbaImage>>`）、写しは `Arc` の複製だけで画素は複写しない。
+- `Engine::paint_band(&page, y0, h) -> Vec<u8>`: ページ座標 `y0` から高さ `h` の帯を RGBA に描く（`y0 + h` がページの高さを超えた分は白）。**`Page` だけで描ける**（Document を持たないスレッドでも、同じフォントの別の Engine で同じ画素になる）。
 - `Engine::render(doc, css_width, scale) -> Frame` は残す（`layout_page` と `paint_band(0, min(高さ, 8192))` の合成）。内部ページの toolbar・reftest・既存のテストはこのまま使う。
 - 当たり判定（`Frame::image_at`）は `Page` に移し、`Frame` からは委譲する。両 shell の当たり判定の定義は 1 か所のまま（T-05）。
 
@@ -37,7 +37,7 @@
 ### 3.4 shell の帯の持ち方
 
 - 帯の高さは画面の高さの 3 倍（上下に 1 画面ずつの余白）。スクロール後の見える範囲が帯からはみ出したら、見える範囲を中央にして帯を描き直す。帯の中なら blit だけ。
-- shell-host: `Page` と帯を持ち、窓への切り出し（今は `Frame::pixels` から）を帯からにする。
+- shell-host: worker は `Page` を UI へ送るだけ。UI はツールバー用の自分の Engine（同じフォント）で帯を描く。worker は次のナビの取得で塞がることがあり、帯を worker に頼むと、その間は今のページのスクロールが白くなるため（実装レビューの指摘・2026-12-05）。
 - Android: JNI に `paintBand(h, y0, height, ByteBuffer)` を足し、Rust が direct ByteBuffer へ**直接**描く（`Frame::pixels` を経由しない＝コピーが 1 つ減る）。`Bitmap` と `ByteBuffer` は帯の大きさで確保する。幅 720px・画面 1,280px なら帯 3,840px で 1 か所 11MB、2 か所で 22MB（今の約 71MB から減る）。
 - 画像の取得・再 render のときは `layout_page` をやり直し、今の帯の位置で描き直す（scrollY は保つ＝今の契約どおり）。
 
@@ -58,8 +58,8 @@
 - paint: `rasterize_band`・`rasterize_band_into`（呼び手のバッファへ描く）。帯＝全ページの切り出しを 7 通りの帯で確かめるテスト。文字のカリングを狭めるミュータントで失敗することを確かめた。
 - engine: `Page`・`layout_page`・`paint_band`・`paint_band_into`・`MAX_LAYOUT_HEIGHT_PX`。`render` は合成になり、reftest の一致は 122 のまま。18,000px のページの末尾の帯のテスト。
 - shellmin: `band_around`・`band_covers`（`BAND_SCREENS = 3`）。
-- shell-host: worker が `Page` の原本を持ち、UI へ複製と帯を送る。UI はスクロールで帯を外れたら `PaintBand` を頼む（ラッチ・render ごとの番号で古い帯を捨てる）。worker は直近の依頼の位置を覚え、再 render の帯をそこへ置く。
-- hal-android: `Session` は `Page` を持つ。JNI は `framePixels` を外して `bandHeight`・`bandCovers`・`paintBand`（direct ByteBuffer へ直接描く）を足した。`EngineThread` は blit の前に帯を確かめて描き直す（surfaceLock の外）。APK のビルドは通した。
+- shell-host: worker は `Page` を UI へ送り、UI が自分の Engine で帯を描く。最初は worker に帯を頼む形にしたが、独立レビューで「worker が取得で塞がっている間はスクロールが白くなる」（major）と「古い位置の帯が良い帯を上書きする」（minor）を指摘され、`Page` に画像の写しを持たせて UI が描く形に替えた（依頼・番号・ラッチが要らなくなった）。
+- hal-android: `Session` は `Page` を持つ（Android は engine thread が 1 本で、スクロールももともと取得の後ろに並ぶので形は変えていない）。JNI は `framePixels` を外して `bandHeight`・`bandCovers`・`paintBand`（direct ByteBuffer へ直接描く）を足した。`EngineThread` は blit の前に帯を確かめて描き直す（surfaceLock の外）。APK のビルドは通した。
 - 残り: 実機（KYV43）で長いページの末尾までのスクロール・帯の描き直しの引っかかり・`dumpsys meminfo` の前後比較。shell-host の目視（窓を開いての長いページのスクロール）。
 
 ## 7. 判断 [2026-12-5-viewport-render]

@@ -41,8 +41,8 @@ HAL trait は「**エンジンと shell が共有する OS 機能**を列挙し�
 | エンジンは動画サーフェスを呼ぶか | **否**。エンジンは復号せず、矩形（`Frame.videos`）を出すだけ。play/pause も駆動しない。 |
 | 再生制御（play/pause/seek）を誰が起こすか | **shell**。ユーザのタッチ/クリックを shell がヒットテストして駆動する——スクロール・リンククリックが shell 責務なのと同じ（[`01 §8`](../architecture/01_engine_pipeline.md)「ナビ状態は shell」）。 |
 | ホスト shell（Rust）はどう再生するか | shell-host が**ホスト再生バックエンドを直接使う**（§6）。shell-host 自身がホストプラットフォームであり、trait 抽象は要らない（winit/softbuffer を直接使うのと同じ）。 |
-| Android shell（Java）はどう再生するか | Java が **`MediaPlayer`+`Surface` を直接駆動**する。エンジンの矩形は JNI getter（`framePixels`/`hitLink` と同型の `frameVideos`）で Java へ渡すだけ。Rust 側に動画 trait は介在しない。 |
-| Java の `Surface` を Rust に渡す既存パターンはあるか | **無い**（`grep` で確認済——`ANativeWindow`/jobject Surface を Rust が受ける実装は皆無）。Android の描画は「**Surface は Java に留め、Rust は可搬な RGBA を pull で出す**」（`framePixels`）モデル。動画も同型にすべき。 |
+| Android shell（Java）はどう再生するか | Java が **`MediaPlayer`+`Surface` を直接駆動**する。エンジンの矩形は JNI getter（`paintBand`/`hitLink` と同型の `frameVideos`）で Java へ渡すだけ。Rust 側に動画 trait は介在しない。 |
+| Java の `Surface` を Rust に渡す既存パターンはあるか | **無い**（`grep` で確認済——`ANativeWindow`/jobject Surface を Rust が受ける実装は皆無）。Android の描画は「**Surface は Java に留め、Rust は可搬な RGBA を pull で出す**」（当時は `framePixels`・2026-12-05 から帯の `paintBand`）モデル。動画も同型にすべき。 |
 
 → **可搬な Rust 呼び手が存在しない**。ホスト再生は shell-host（Rust ホスト）が直接、Android 再生は Java が直接。エンジンは矩形を出すだけ。ゆえに `VideoSurface` を **HAL trait（engine が `&dyn` で借りる面）にしても呼び手が無く、空の抽象**になる。
 
