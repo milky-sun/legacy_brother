@@ -404,6 +404,23 @@ impl Engine {
         paint::rasterize_band(&page.list, page.width, y0, height, font, &doc.images)
     }
 
+    /// [`Engine::paint_band`] を呼び手のバッファ（`page.width × height × 4` バイト）へ描く。
+    /// 長さが合わなければ何も描かず false（Android の direct ByteBuffer へ直接描く用）。
+    pub fn paint_band_into(
+        &mut self,
+        page: &Page,
+        doc: &Document,
+        y0: u32,
+        height: u32,
+        out: &mut [u8],
+    ) -> bool {
+        let font = self
+            .font
+            .as_mut()
+            .expect("ensure_font を先に呼ぶこと（shell 起動時）");
+        paint::rasterize_band_into(&page.list, page.width, y0, height, font, &doc.images, out)
+    }
+
     /// 単一の未取得画像ノード（`<img src>` または `<video poster>`）を取得・
     /// デコードして Document 画像ストアへ載せる（architecture/01 §9）。成功で true。
     /// 試行済み（Loaded/Failed）は再試行せず結果を返す。試行上限・デコード

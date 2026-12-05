@@ -311,7 +311,27 @@ pub fn rasterize_band(
     font: &mut FontCtx,
     images: &[imagedec::RgbaImage],
 ) -> Vec<u8> {
-    let mut canvas = Canvas::new(width.max(1), height.max(1), y0);
+    let (width, height) = (width.max(1), height.max(1));
+    let mut out = alloc::vec![0; (width as usize) * (height as usize) * 4];
+    rasterize_band_into(list, width, y0, height, font, images, &mut out);
+    out
+}
+
+/// [`rasterize_band`] を呼び手のバッファへ描く（Android の direct ByteBuffer へ中間の Vec を
+/// 作らずに描くため）。`out` の長さが `width × height × 4` でなければ何も描かず false。
+pub fn rasterize_band_into(
+    list: &DisplayList,
+    width: u32,
+    y0: u32,
+    height: u32,
+    font: &mut FontCtx,
+    images: &[imagedec::RgbaImage],
+    out: &mut [u8],
+) -> bool {
+    if width == 0 || height == 0 || out.len() != (width as usize) * (height as usize) * 4 {
+        return false;
+    }
+    let mut canvas = Canvas { pixels: out, width, height, oy: y0 };
     canvas.fill(Color::WHITE);
     let (top, bottom) = (y0 as f32, y0.saturating_add(height) as f32);
     for item in &list.items {
@@ -340,11 +360,11 @@ pub fn rasterize_band(
             }
         }
     }
-    canvas.pixels
+    true
 }
 
 /// 最近傍スケーリングで RGBA 画像を矩形へ blit（α はカバレッジ合成）。
-fn draw_image(canvas: &mut Canvas, img: &imagedec::RgbaImage, r: Rect) {
+fn draw_image(canvas: &mut Canvas<'_>, img: &imagedec::RgbaImage, r: Rect) {
     if r.w <= 0.0 || r.h <= 0.0 || img.width == 0 || img.height == 0 {
         return;
     }
@@ -390,23 +410,15 @@ fn libm_ceil(v: f32) -> f32 {
 
 /// 描画先。`oy` は帯の上端のページ座標（全ページなら 0）。描画命令はページ座標で受け、
 /// 画素の行は `oy` を引いて書く。
-struct Canvas {
-    pixels: Vec<u8>,
+struct Canvas<'a> {
+    /// width × height × 4 バイト（呼び手が長さを確かめて渡す）
+    pixels: &'a mut [u8],
     width: u32,
     height: u32,
     oy: u32,
 }
 
-impl Canvas {
-    fn new(width: u32, height: u32, oy: u32) -> Self {
-        Canvas {
-            pixels: alloc::vec![0; (width as usize) * (height as usize) * 4],
-            width,
-            height,
-            oy,
-        }
-    }
-
+impl Canvas<'_> {
     /// 矩形が覆う行（ページ座標・半開区間）を帯に切り詰める。丸めは全ページ描画と同じ
     /// （負は 0・切り捨て）で、切り詰めは丸めの後に行う。
     fn rows(&self, r: Rect) -> (u32, u32) {
@@ -463,7 +475,7 @@ impl Canvas {
 
 #[allow(clippy::too_many_arguments)]
 fn draw_text(
-    canvas: &mut Canvas,
+    canvas: &mut Canvas<'_>,
     font: &mut FontCtx,
     text: &str,
     x: f32,
@@ -824,5 +836,22 @@ mod tests {
             assert!(band[..in_page * row] == *want, "y0={y0} h={bh} で全ページの切り出しと違う");
             assert!(band[in_page * row..].iter().all(|&b| b == 0xFF), "ページの下は白");
         }
+    }
+
+    /// 呼び手のバッファへ描く版は、長さが合わなければ描かずに false。合えば Vec 版と同じ。
+    #[test]
+    fn band_into_checks_length_and_matches_vec_version() {
+        let Some(mut font) = load_font() else {
+            eprintln!("skip: フォント無し");
+            return;
+        };
+        let t = tree_with_block_and_text();
+        let dl = build_display_list(&t);
+        let mut short = alloc::vec![7u8; 100 * 20 * 4 - 1];
+        assert!(!rasterize_band_into(&dl, 100, 5, 20, &mut font, &[], &mut short));
+        assert!(short.iter().all(|&b| b == 7), "長さ違いは触らない");
+        let mut out = alloc::vec![7u8; 100 * 20 * 4];
+        assert!(rasterize_band_into(&dl, 100, 5, 20, &mut font, &[], &mut out));
+        assert_eq!(out, rasterize_band(&dl, 100, 5, 20, &mut font, &[]));
     }
 }
