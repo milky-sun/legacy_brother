@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# 公開の適合テスト集で core crate の一致数を測り、下限を割っていないか確かめる（docs/Task.md T-15）。
+# 公開の適合テスト集で core crate の一致数を測り、下限を割っていないか確かめる（docs/Task.md T-15・T-19）。
 #
 # テスト集は repo に取り込まない（WPT の tree テストだけで数 MB・ライセンス表記が増える）。代わりに
 # **版を固定して** tools/conformance/.data/ へ取る（初回だけネットワークが要る・2 回目以降は再利用）。
 # ネットワークが要るので tools/check.sh には入れない。core crate（urlmin・charsetmin・html）を
-# 変えたら手で回す。
+# 変えたら手で回す。fetchmin（HTTP キャッシュ・Cookie）を変えたときも回す。cache-tests の
+# テスト定義は JS なので、JSON への書き出しに node が要る。
 #
 #   bash tools/conformance.sh          # URL・文字コード・HTML を測って下限と比べる
 #   bash tools/conformance.sh --tls    # 加えて badssl.com へ繋ぐ（下限なし・表だけ出す）
@@ -20,11 +21,16 @@ mkdir -p "$DATA"
 WPT_SHA=27bce597338078c4b46d04d1d2d807d6c8df8a5a           # web-platform-tests/wpt（BSD-3-Clause）
 HTML5LIB_SHA=c5495c539ca8a79c3c5107f5f14010bcff9a35d5      # html5lib/html5lib-tests（MIT）
 JIS0208_SHA256=341dcde7e8b984e9c7bbf5ed75c8da7c6087d47083a1a2b3ed558bfd5bef9468  # WHATWG index-jis0208.txt 2024-09-18
+CACHE_TESTS_SHA=3942fbfe1f6d23406e55b4120cde61da98080539   # http-tests/cache-tests（BSD-3-Clause）
+HTTP_STATE_SHA=155e45c6168e6de2eb727193010fd12e3c789185    # abarth/http-state（ライセンス表記なし・取り込まず取得だけ）
 
 # ---- 下限（2026-12-04 の実測） ----
 MIN_URL_OK=387        # urltestdata.json 範囲内 592 件のうち期待どおり（一致＋正しく拒否）
 MIN_HTML_TOK=4680     # html5lib-tests tokenizer 範囲内 6,696 件のうち一致
 MIN_HTML_TREE=583     # WPT tree construction 範囲内 992 件のうち一致
+MIN_COOKIE_OK=214     # http-state parser 範囲内 214 件のうち一致（2026-12-05）
+MIN_CACHE_REQ=67      # cache-tests 範囲内の required 68 件のうち合格（2026-12-05）
+MIN_CACHE_OPT=61      # cache-tests 範囲内の optimal 74 件のうち合格（2026-12-05）
 
 fetch() { # url → path（無ければ取る）
   [ -s "$2" ] && return 0
@@ -50,6 +56,20 @@ if [ ! -d "$DATA/wpt-parsing" ]; then
   git -C "$DATA/wpt-parsing" fetch -q --depth 1 --filter=blob:none https://github.com/web-platform-tests/wpt.git "$WPT_SHA"
   git -C "$DATA/wpt-parsing" checkout -q FETCH_HEAD
 fi
+if [ ! -d "$DATA/cache-tests" ]; then
+  git init -q "$DATA/cache-tests"
+  git -C "$DATA/cache-tests" fetch -q --depth 1 https://github.com/http-tests/cache-tests.git "$CACHE_TESTS_SHA"
+  git -C "$DATA/cache-tests" checkout -q FETCH_HEAD
+fi
+if [ ! -s "$DATA/cache-tests.json" ]; then
+  node export_cache_tests.mjs "$DATA/cache-tests/tests/index.mjs" > "$DATA/cache-tests.json.tmp"
+  mv "$DATA/cache-tests.json.tmp" "$DATA/cache-tests.json"
+fi
+if [ ! -d "$DATA/http-state" ]; then
+  git init -q "$DATA/http-state"
+  git -C "$DATA/http-state" fetch -q --depth 1 https://github.com/abarth/http-state.git "$HTTP_STATE_SHA"
+  git -C "$DATA/http-state" checkout -q FETCH_HEAD
+fi
 if [ ! -s "$DATA/sjis.vec" ] || [ ! -s "$DATA/eucjp.vec" ]; then
   python3 -I gen_encoding_vectors.py "$DATA/index-jis0208.txt" "$DATA"
 fi
@@ -67,6 +87,8 @@ run() {
 echo "== URL（urlmin × WPT urltestdata.json）";     run ./target/release/url "$DATA/urltestdata.json"
 echo "== 文字コード（charsetmin × WHATWG 参照 decoder）"; run ./target/release/encoding "$DATA"
 echo "== HTML（html × html5lib-tests・WPT）";        run ./target/release/html "$DATA"
+echo "== Cookie（fetchmin × http-state parser）";     run ./target/release/cookies "$DATA/http-state/tests/data/parser.json"
+echo "== HTTP キャッシュ（fetchmin × cache-tests）";   run ./target/release/cache "$DATA/cache-tests.json"
 
 val() { # 無い key は -1（下限比較で必ず NG になる）
   local v; v=$({ echo "$scores" | tr ' ' '\n' | grep "^$1=" || true; } | cut -d= -f2)
@@ -85,6 +107,11 @@ check html_tok      "$(val html_tok)"     ">= $MIN_HTML_TOK"          "$([ "$(va
 check html_tree     "$(val html_tree)"    ">= $MIN_HTML_TREE"         "$([ "$(val html_tree)" -ge $MIN_HTML_TREE ] && echo 1 || echo 0)"
 check html_panic    "$(val html_panic)"   "= 0"                       "$([ "$(val html_panic)" -eq 0 ] && echo 1 || echo 0)"
 check html_slow     "$(val html_slow)"    "= 0・200ms を超えた件数"      "$([ "$(val html_slow)" -eq 0 ] && echo 1 || echo 0)"
+check cookie_ok     "$(val cookie_ok)"    ">= $MIN_COOKIE_OK / $(val cookie_total)" "$([ "$(val cookie_ok)" -ge $MIN_COOKIE_OK ] && echo 1 || echo 0)"
+check cookie_panic  "$(val cookie_panic)" "= 0"                       "$([ "$(val cookie_panic)" -eq 0 ] && echo 1 || echo 0)"
+check cache_req_ok  "$(val cache_req_ok)" ">= $MIN_CACHE_REQ / $(val cache_req_total)" "$([ "$(val cache_req_ok)" -ge $MIN_CACHE_REQ ] && echo 1 || echo 0)"
+check cache_opt_ok  "$(val cache_opt_ok)" ">= $MIN_CACHE_OPT / $(val cache_opt_total)" "$([ "$(val cache_opt_ok)" -ge $MIN_CACHE_OPT ] && echo 1 || echo 0)"
+check cache_panic   "$(val cache_panic)"  "= 0"                       "$([ "$(val cache_panic)" -eq 0 ] && echo 1 || echo 0)"
 
 if [ "${1:-}" = "--tls" ]; then
   echo "== TLS（hal-host × badssl.com・下限なし）"
