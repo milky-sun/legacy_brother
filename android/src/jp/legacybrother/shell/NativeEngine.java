@@ -12,7 +12,7 @@ import java.nio.ByteBuffer;
  *
  * <p>文字列は方向を問わず生 UTF-8 の {@code byte[]}（Modified UTF-8 の落とし穴回避・roadmap/02:144）。
  * エラーコード表: 0=成功／-1 Dns／-2 Connect／-3 Tls／-4 Timeout／-5 Io／-6 UnsupportedScheme／
- * -7 UnsupportedContent／-8 InvalidUrl／-9 内部状態エラー（framePixels は加えて -10 非 direct／-11 容量不足）。
+ * -7 UnsupportedContent／-8 InvalidUrl／-9 内部状態エラー（paintBand は加えて -10 非 direct／-11 容量不足）。
  */
 final class NativeEngine {
     static {
@@ -43,14 +43,26 @@ final class NativeEngine {
     /** 再フェッチせず再レイアウト（回転・幅変更）。Document 未保持は -9。 */
     static native int rerender(long h, int cssWidth, float scale);
 
+    /** 現在ページの幅（物理 px）。 */
     static native int frameWidth(long h);
 
+    /** 現在ページの高さ（物理 px・全ページ。画素は帯だけ＝paintBand）。 */
     static native int frameHeight(long h);
 
+    /** レイアウトの高さの上限で切り詰めたか。 */
     static native boolean frameTruncated(long h);
 
-    /** direct ByteBuffer へ RGBA を memcpy。戻り＝コピーバイト数／-10 非 direct／-11 容量不足／-9 内部。 */
-    static native int framePixels(long h, ByteBuffer dst);
+    /** 見える範囲の高さ viewH に対する帯の高さ（scroll に依らない・roadmap/26 §3.4）。ページ無しは 0。 */
+    static native int bandHeight(long h, int viewH);
+
+    /** 帯 (y0, bandH) が見える範囲 [scroll, scroll+viewH) のうちページの中の部分を覆うか。 */
+    static native boolean bandCovers(long h, int y0, int bandH, int scroll, int viewH);
+
+    /**
+     * 見える範囲のまわりの帯を direct ByteBuffer へ直接描き、帯の上端のページ座標を返す。
+     * 書くのは先頭の frameWidth×bandHeight(viewH)×4 バイト。-10 非 direct／-11 容量不足／-9 内部。
+     */
+    static native int paintBand(long h, int scroll, int viewH, ByteBuffer dst);
 
     /** ページ座標のヒットテスト。href(UTF-8) or null。 */
     static native byte[] hitLink(long h, int pageX, int pageY);

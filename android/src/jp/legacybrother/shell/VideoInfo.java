@@ -3,7 +3,7 @@ package jp.legacybrother.shell;
 /**
  * エンジンの {@code Frame.videos}（動画オーバーレイ矩形）1 件を Java へ運ぶ immutable 値。
  *
- * <p>矩形は<b>ページ座標・物理 px</b>（{@code framePixels}/{@code hitLink} と同じ正準）。
+ * <p>矩形は<b>ページ座標・物理 px</b>（{@code paintBand}/{@code hitLink} と同じ正準）。
  * shell（{@code VideoOverlayManager}）がこの矩形にネイティブ動画サーフェスを重ね、スクロールに
  * 追従させる（エンジンは復号しない——roadmap/03 §2「動画サーフェスは shell 層責務」）。
  * JNI getter（{@link NativeEngine#frameVideoRect}/{@code Src}/{@code Poster}）の pull 結果を束ねる。

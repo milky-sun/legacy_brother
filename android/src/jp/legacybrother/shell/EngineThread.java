@@ -19,9 +19,10 @@ import java.util.List;
  * エンジン専用の単一スレッド。{@link NativeEngine}（Session）への<b>唯一の</b>呼び手で、
  * これにより Rust 側の「単一 engine thread」契約を機械的に守る（roadmap/02 §スレッド契約）。
  *
- * <p>描画経路（roadmap/02 §描画経路）: engine thread 上で navigate/rerender → framePixels で
- * フルページ Bitmap(ARGB_8888) を更新 → SurfaceHolder.lockCanvas → drawBitmap(0,-scrollY) → unlock。
- * スクロールは scrollY 変更＋再 blit のみ（再レイアウトしない）。Bitmap/ByteBuffer は寸法不変なら使い回す。
+ * <p>描画経路（roadmap/02 §描画経路・roadmap/26 §3.4）: engine thread 上で navigate/rerender → ページの
+ * 寸法だけを取り、帯（画面の 3 倍）を paintBand で Bitmap(ARGB_8888) に描く → SurfaceHolder.lockCanvas →
+ * drawBitmap(0, bandY0-scrollY) → unlock。スクロールは scrollY 変更＋再 blit のみ（再レイアウトしない）。
+ * 見える範囲が帯からはみ出したときだけ帯を描き直す。Bitmap/ByteBuffer は帯の寸法が不変なら使い回す。
  *
  * <p>ライフサイクル: Application スコープのシングルトンが保持し、Activity 再生成（回転）で破棄されない。
  */
@@ -81,7 +82,13 @@ final class EngineThread {
     private long handle;
     private Bitmap bitmap;
     private ByteBuffer buffer;
+    /** Bitmap/ByteBuffer の寸法（＝帯の幅と高さ）。 */
     private int bmpW, bmpH;
+    /** 現在ページの寸法（物理 px・全ページ）。 */
+    private int pageW, pageH;
+    /** 帯の上端のページ座標。bandValid=false なら帯は今のページのものでない（描き直す）。 */
+    private int bandY0;
+    private boolean bandValid;
     private int scrollY;
 
     // Surface アクセスは surfaceLock で保護し、task キューとは独立にガードする（Major 回収）:
@@ -395,37 +402,67 @@ final class EngineThread {
 
     // ---- engine thread 内部 ----
 
-    /** 現在 Frame の寸法に合わせて Bitmap/ByteBuffer を（必要なら）確保し直し、ピクセルを流し込む。 */
+    /**
+     * render の後に呼ぶ。ページの寸法を取り直し、帯を無効にする（次の blit で今の scrollY のまわりに
+     * 描き直す）。帯の画素はここでは描かない（clampScroll の後の scrollY で描くため）。
+     */
     private void refreshBitmap() {
-        int w = NativeEngine.frameWidth(handle);
-        int h = NativeEngine.frameHeight(handle);
-        if (w <= 0 || h <= 0) {
+        pageW = NativeEngine.frameWidth(handle);
+        pageH = NativeEngine.frameHeight(handle);
+        bandValid = false;
+    }
+
+    /**
+     * 見える範囲が帯に収まっていなければ、今の scrollY のまわりに帯を描き直す（roadmap/26 §3.4）。
+     * 帯の置き方と覆うかの判定は Rust（shellmin）が唯一の定義。
+     */
+    private void ensureBand(int viewH) {
+        if (handle == 0 || pageW <= 0 || pageH <= 0 || viewH <= 0) {
             return;
         }
-        if (bitmap == null || bmpW != w || bmpH != h) {
-            bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        if (bandValid && NativeEngine.bandCovers(handle, bandY0, bmpH, scrollY, viewH)) {
+            return;
+        }
+        int bh = NativeEngine.bandHeight(handle, viewH);
+        if (bh <= 0) {
+            return;
+        }
+        if (bitmap == null || bmpW != pageW || bmpH != bh) {
+            bitmap = Bitmap.createBitmap(pageW, bh, Bitmap.Config.ARGB_8888);
             bitmap.setHasAlpha(false); // engine 出力は不透明（A=0xFF）が契約
-            buffer = ByteBuffer.allocateDirect(w * h * 4);
-            bmpW = w;
-            bmpH = h;
+            buffer = ByteBuffer.allocateDirect(pageW * bh * 4);
+            bmpW = pageW;
+            bmpH = bh;
         }
         buffer.rewind();
-        int copied = NativeEngine.framePixels(handle, buffer);
-        if (copied < 0) {
-            Log.e(TAG, "framePixels code=" + copied);
+        int y0 = NativeEngine.paintBand(handle, scrollY, viewH, buffer);
+        if (y0 < 0) {
+            Log.e(TAG, "paintBand code=" + y0);
+            bandValid = false;
             return;
         }
         buffer.rewind();
         bitmap.copyPixelsFromBuffer(buffer);
+        bandY0 = y0;
+        bandValid = true;
     }
 
     /**
-     * フルページ Bitmap を scrollY オフセットで Surface へ blit。surfaceLock 下で行い、
+     * 帯の Bitmap を scrollY オフセットで Surface へ blit。surfaceLock 下で行い、
      * surfaceValid=false（surfaceDestroyed 済み）なら lockCanvas を呼ばない。lockCanvas の null もガード。
-     * ロック保持は 1 回の blit の間だけ（surfaceDestroyed はこの間だけ待つ）。
+     * ロック保持は 1 回の blit の間だけ（surfaceDestroyed はこの間だけ待つ）。帯の描き直しはロックの
+     * 外で行う（surfaceDestroyed を描画の間待たせない）。
      */
     private void blit() {
-        if (bitmap == null) {
+        int viewH;
+        synchronized (surfaceLock) {
+            if (!surfaceValid || holder == null) {
+                return; // surface 破棄済み or 未接続（帯も描かない）
+            }
+            viewH = holder.getSurfaceFrame().height();
+        }
+        ensureBand(viewH);
+        if (bitmap == null || !bandValid) {
             return;
         }
         synchronized (surfaceLock) {
@@ -438,7 +475,7 @@ final class EngineThread {
             }
             try {
                 c.drawColor(Color.WHITE);
-                c.drawBitmap(bitmap, 0f, -scrollY, null);
+                c.drawBitmap(bitmap, 0f, bandY0 - scrollY, null);
             } finally {
                 holder.unlockCanvasAndPost(c);
             }
@@ -446,7 +483,7 @@ final class EngineThread {
     }
 
     private void clampScroll() {
-        int max = Math.max(0, bmpH - viewHeight());
+        int max = Math.max(0, pageH - viewHeight());
         if (scrollY < 0) {
             scrollY = 0;
         } else if (scrollY > max) {
@@ -457,7 +494,7 @@ final class EngineThread {
     private int viewHeight() {
         synchronized (surfaceLock) {
             if (holder == null) {
-                return bmpH;
+                return pageH;
             }
             return holder.getSurfaceFrame().height();
         }

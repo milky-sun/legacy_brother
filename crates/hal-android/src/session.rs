@@ -12,7 +12,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use engine::{Document, Engine, Frame, LoadError, ResourceCandidate, VideoArea};
+use engine::{Document, Engine, LoadError, Page, ResourceCandidate, VideoArea};
 use fetchmin::{EgressPolicy, OnceDecision};
 use hal::{Clock, FontProvider, NetError, Storage};
 use shellmin::{
@@ -66,7 +66,8 @@ pub struct Session {
     /// `hal::Net`＋リロードの強制検証スイッチ（`crate::net::SessionNet`）。
     net: Box<dyn SessionNet>,
     doc: Option<Document>,
-    frame: Option<Frame>,
+    /// 現在 doc のレイアウト（帯は `paint_band_into` で描く——roadmap/26 §3.4）。
+    page: Option<Page>,
     /// 現在 doc の画像候補 manifest（roadmap/22 §3・`loading-panel`）。doc を差し替える
     /// 全経路で `refresh_manifest` により再計算し、`frame` と同じ render epoch に揃える。
     /// `image_manifest` は doc の純関数ゆえ再計算は決定的で、count→index の 2 コールに
@@ -109,7 +110,7 @@ impl Session {
             engine,
             net,
             doc: None,
-            frame: None,
+            page: None,
             manifest: Vec::new(),
             egress_shown: false,
             pending_top: None,
@@ -352,7 +353,7 @@ impl Session {
         // 自分自身をログに載せないのもここが根拠（観測が観測対象を変えない）。
         if let Some(html) = self.internal_page_html(url) {
             let doc = self.engine.parse_html(html.as_bytes(), url);
-            self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
+            self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
             self.doc = Some(doc);
             self.refresh_manifest();
             self.egress_shown = false;
@@ -374,7 +375,7 @@ impl Session {
                 // per-site の「常に画像取得」（roadmap/22 §4）。**blacklist を尊重する経路**は
                 // `shellmin::apply_image_policy` ただ 1 つ＝host shell と同一コード。
                 self.apply_autofetch(&mut doc);
-                self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
+                self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
                 self.doc = Some(doc);
                 self.refresh_manifest();
                 self.egress_shown = false;
@@ -387,7 +388,7 @@ impl Session {
                 self.pending_top = Some(String::from(url));
                 let html = pagemin::egress_consent_page(spec.as_ref());
                 let doc = self.engine.parse_html(html.as_bytes(), pagemin::EGRESS_PAGE_URL);
-                self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
+                self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
                 self.doc = Some(doc);
                 self.refresh_manifest();
                 self.egress_shown = true;
@@ -398,7 +399,7 @@ impl Session {
                 let html =
                     pagemin::error_page_html(url, &error_message(&e), Some(pagemin::HINT_TOUCH));
                 let doc = self.engine.parse_html(html.as_bytes(), url);
-                self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
+                self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
                 self.doc = Some(doc);
                 self.refresh_manifest();
                 self.egress_shown = false;
@@ -470,7 +471,7 @@ impl Session {
     pub fn rerender(&mut self, css_width: u32, scale: f32) -> i32 {
         match self.doc.take() {
             Some(doc) => {
-                self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
+                self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
                 self.doc = Some(doc);
                 self.refresh_manifest(); // doc 内容は不変だが frame と対に更新（冪等）
                 if self.egress_shown {
@@ -523,26 +524,43 @@ impl Session {
         if now_on {
             apply_image_policy(&self.engine, self.net.as_net(), &mut doc, &host, &policy);
         }
-        self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
+        self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
         self.doc = Some(doc);
         self.refresh_manifest();
         i32::from(now_on)
     }
 
-    pub fn frame(&self) -> Option<&Frame> {
-        self.frame.as_ref()
+    pub fn page(&self) -> Option<&Page> {
+        self.page.as_ref()
+    }
+
+    /// 帯の高さ（見える範囲の高さ `view_h` に対して。ページ無しは None・roadmap/26 §3.4）。
+    /// 帯の高さは scroll に依らないので、Java はこれで Bitmap を確保してから描かせる。
+    pub fn band_height(&self, view_h: u32) -> Option<u32> {
+        let page = self.page.as_ref()?;
+        Some(shellmin::band_around(0, view_h, page.height).1)
+    }
+
+    /// 見える範囲 `[scroll, scroll + view_h)` のまわりの帯を `out`（`page.width ×
+    /// band_height(view_h) × 4` バイト）へ描き、帯の上端のページ座標を返す。ページ無し・
+    /// 長さ違いは None（`out` は触らない）。
+    pub fn paint_band_into(&mut self, scroll: u32, view_h: u32, out: &mut [u8]) -> Option<u32> {
+        let page = self.page.as_ref()?;
+        let doc = self.doc.as_ref()?;
+        let (y0, h) = shellmin::band_around(scroll, view_h, page.height);
+        self.engine.paint_band_into(page, doc, y0, h, out).then_some(y0)
     }
 
     /// 現在 Frame の動画オーバーレイ矩形リスト（ページ座標・物理 px）。Frame 無しは空。
     /// JNI 側（`frameVideo*`）が index で引く。src 解決可能なものだけが載る（第1 closure の
     /// 寛容除外——src も `<source>` も無い `<video>` は collect_videos が除く）。
     pub fn frame_videos(&self) -> &[VideoArea] {
-        self.frame.as_ref().map(|f| f.videos.as_slice()).unwrap_or(&[])
+        self.page.as_ref().map(|f| f.videos.as_slice()).unwrap_or(&[])
     }
 
     /// ページ座標のヒットテスト（スクロール加算は Java 側）。リンク無しは None。
     pub fn hit_link(&self, page_x: f32, page_y: f32) -> Option<&str> {
-        let frame = self.frame.as_ref()?;
+        let frame = self.page.as_ref()?;
         // 同一ページアンカー（anchor_y=Some）は navigate 対象でない（architecture/01 §2.3）。
         // これを返すと Android で現ページ URL への navigate＝reload になるため除外し、
         // 現状の「アンカー＝no-op」を保つ（実スクロール UI は device follow-up）。
@@ -559,7 +577,7 @@ impl Session {
     /// こちらは `anchor_y.is_some` のアンカーリンクのみを見る。ホスト `hit_link`→
     /// `ClickAction::Anchor(y)`（`shell-host/src/main.rs:637`）と同じ意味。
     pub fn hit_anchor(&self, page_x: f32, page_y: f32) -> Option<i32> {
-        let frame = self.frame.as_ref()?;
+        let frame = self.page.as_ref()?;
         frame
             .links
             .iter()
@@ -573,7 +591,7 @@ impl Session {
     /// （`<a><img>` は遷移が優先——shell-host `hit_image` と同型）。取得済み img は engine が
     /// `image_areas` に載せないため、hit 対象は未取得プレースホルダのみ。
     pub fn hit_image(&self, page_x: f32, page_y: f32) -> Option<usize> {
-        self.frame.as_ref()?.image_at(page_x, page_y)
+        self.page.as_ref()?.image_at(page_x, page_y)
     }
 
     /// 未取得画像プレースホルダのクリック取得（architecture/01 §9）。当該ノードを `load_image` し、
@@ -584,7 +602,7 @@ impl Session {
         match self.doc.take() {
             Some(mut doc) => {
                 self.engine.load_image(&mut doc, node_index, self.net.as_net());
-                self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
+                self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
                 self.doc = Some(doc);
                 self.refresh_manifest();
                 CODE_OK
@@ -605,7 +623,7 @@ impl Session {
                 for &node in nodes {
                     self.engine.load_image(&mut doc, node, self.net.as_net());
                 }
-                self.frame = Some(self.engine.render(&doc, css_width.max(1), scale));
+                self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
                 self.doc = Some(doc);
                 self.refresh_manifest();
                 CODE_OK
@@ -940,7 +958,7 @@ mod tests {
         let code = s.navigate("http://site.test/track", 320, 1.0);
         assert_eq!(code, CODE_EGRESS_BLOCKED);
         let hrefs: Vec<String> = s
-            .frame()
+            .page()
             .expect("同意ページの Frame")
             .links
             .iter()
@@ -1144,9 +1162,17 @@ mod tests {
         let mut s = session(&font, net);
         let code = s.navigate("http://example.com/", 320, 1.0);
         assert_eq!(code, CODE_OK);
-        let frame = s.frame().expect("frame 有効");
-        assert!(frame.width >= 1 && frame.height >= 1);
-        assert_eq!(frame.pixels.len(), (frame.width * frame.height * 4) as usize);
+        let page = s.page().expect("page 有効");
+        assert!(page.width >= 1 && page.height >= 1);
+        let width = page.width;
+        // 帯は「帯の高さ × 幅 × 4」ちょうどのバッファへ描け、長さ違いは触らない（roadmap/26 §3.4）
+        let band_h = s.band_height(100).unwrap();
+        let mut out = vec![7u8; (width * band_h * 4) as usize];
+        assert_eq!(s.paint_band_into(0, 100, &mut out), Some(0));
+        assert!(out.iter().any(|&b| b != 7), "描かれた");
+        let mut short = vec![7u8; out.len() - 1];
+        assert_eq!(s.paint_band_into(0, 100, &mut short), None);
+        assert!(short.iter().all(|&b| b == 7));
         assert_eq!(s.current_title(), "やあ");
         assert_eq!(s.current_url(), "http://example.com/");
     }
@@ -1164,7 +1190,7 @@ mod tests {
         );
         let mut s = session(&font, net);
         assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
-        let frame = s.frame().unwrap();
+        let frame = s.page().unwrap();
         let nav = frame
             .links
             .iter()
@@ -1199,7 +1225,7 @@ mod tests {
         );
         let mut s = session(&font, net);
         assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
-        let frame = s.frame().unwrap();
+        let frame = s.page().unwrap();
         let nav = frame.links.iter().find(|l| l.anchor_y.is_none()).unwrap();
         let anchor = frame.links.iter().find(|l| l.anchor_y.is_some()).unwrap();
         let (ax, ay) = (
@@ -1232,7 +1258,7 @@ mod tests {
         let mut s = session(&font, net);
         let code = s.navigate("http://nope.invalid/", 320, 1.0);
         assert_eq!(code, CODE_DNS); // エラーコードは返しつつ…
-        assert!(s.frame().is_some(), "…エラーページ Frame は有効"); // 「エラーもコンテンツ」
+        assert!(s.page().is_some(), "…エラーページ Frame は有効"); // 「エラーもコンテンツ」
     }
 
     #[test]
@@ -1247,7 +1273,7 @@ mod tests {
         // navigate 後は再レイアウト成功（幅変更）。
         s.navigate("http://e/", 320, 1.0);
         assert_eq!(s.rerender(480, 2.0), CODE_OK);
-        assert!(s.frame().is_some());
+        assert!(s.page().is_some());
     }
 
     #[test]
@@ -1290,7 +1316,7 @@ mod tests {
             "http://e/",
         );
         let mut s = session(&font, net);
-        // scale=2 で矩形は物理 px（links/framePixels と同じ正準）。
+        // scale=2 で矩形は物理 px（links/paintBand と同じ正準）。
         assert_eq!(s.navigate("http://e/", 800, 2.0), CODE_OK);
         let v = &s.frame_videos()[0];
         assert!((v.rect.w - 200.0).abs() < 1.0, "w={}", v.rect.w); // 100 CSS × 2
@@ -1377,7 +1403,7 @@ mod tests {
         );
         let mut s = session(&font, net);
         assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
-        let areas = &s.frame().unwrap().image_areas;
+        let areas = &s.page().unwrap().image_areas;
         assert_eq!(areas.len(), 1, "未取得 img は placeholder hit 領域を持つ");
         let r = areas[0].rect;
         let node = areas[0].node;
@@ -1405,11 +1431,11 @@ mod tests {
         });
         let mut s = session(&font, net);
         assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
-        assert_eq!(s.frame().unwrap().image_areas.len(), 2, "load 時は両方 placeholder");
+        assert_eq!(s.page().unwrap().image_areas.len(), 2, "load 時は両方 placeholder");
         // 1 枚目のノードを取得。
-        let first = s.frame().unwrap().image_areas[0].node;
+        let first = s.page().unwrap().image_areas[0].node;
         assert_eq!(s.load_image(first, 320, 1.0), CODE_OK);
-        let areas = &s.frame().unwrap().image_areas;
+        let areas = &s.page().unwrap().image_areas;
         assert_eq!(areas.len(), 1, "取得した 1 枚だけ placeholder から外れる");
         assert_ne!(areas[0].node, first, "残るのは未取得の方");
     }
@@ -1435,7 +1461,7 @@ mod tests {
         assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
         // 範囲外 node は engine 側が末尾 None→false で無害（panic せず CODE_OK・placeholder 継続）。
         assert_eq!(s.load_image(999_999, 320, 1.0), CODE_OK);
-        assert_eq!(s.frame().unwrap().image_areas.len(), 1, "placeholder のまま");
+        assert_eq!(s.page().unwrap().image_areas.len(), 1, "placeholder のまま");
     }
 
     #[test]
@@ -1486,14 +1512,14 @@ mod tests {
         });
         let mut s = session(&font, net);
         assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
-        assert_eq!(s.frame().unwrap().image_areas.len(), 2, "load 時は両方 placeholder");
+        assert_eq!(s.page().unwrap().image_areas.len(), 2, "load 時は両方 placeholder");
         // manifest の全 node をバッチ取得。
         let nodes: alloc::vec::Vec<usize> =
             (0..s.image_manifest_len()).filter_map(|i| s.image_manifest_node(i)).collect();
         assert_eq!(nodes.len(), 2);
         assert_eq!(s.load_images(&nodes, 320, 1.0), CODE_OK);
         // 両方取得済み＝placeholder が消える。manifest は候補（取得後も列挙）ゆえ 2 のまま。
-        assert_eq!(s.frame().unwrap().image_areas.len(), 0, "両方 placeholder から外れる");
+        assert_eq!(s.page().unwrap().image_areas.len(), 0, "両方 placeholder から外れる");
         assert_eq!(s.image_manifest_len(), 2, "manifest は取得後も候補を列挙");
     }
 
@@ -1507,10 +1533,10 @@ mod tests {
         assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
         // 空配列は fetch 無しで再 render のみ（冪等・placeholder 継続）。
         assert_eq!(s.load_images(&[], 320, 1.0), CODE_OK);
-        assert_eq!(s.frame().unwrap().image_areas.len(), 1, "空バッチは no-op");
+        assert_eq!(s.page().unwrap().image_areas.len(), 1, "空バッチは no-op");
         // 範囲外 node は engine 側で無害。
         assert_eq!(s.load_images(&[999_999], 320, 1.0), CODE_OK);
-        assert_eq!(s.frame().unwrap().image_areas.len(), 1, "placeholder のまま");
+        assert_eq!(s.page().unwrap().image_areas.len(), 1, "placeholder のまま");
     }
 
     #[test]
@@ -1637,7 +1663,7 @@ mod tests {
     }
 
     fn hrefs(s: &Session) -> Vec<String> {
-        s.frame()
+        s.page()
             .expect("Frame")
             .links
             .iter()
@@ -2034,11 +2060,11 @@ mod tests {
         let mut s = session_with_store(&font, net, store.clone());
         assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
         assert_eq!(s.image_always_state(), Some(false));
-        assert_eq!(s.frame().unwrap().image_areas.len(), 2, "既定は placeholder");
+        assert_eq!(s.page().unwrap().image_areas.len(), 2, "既定は placeholder");
         // トグル ON＝その場で取得し、状態は store に載る
         assert_eq!(s.toggle_image_always(320, 1.0), 1);
         assert_eq!(s.image_always_state(), Some(true));
-        assert!(s.frame().unwrap().image_areas.is_empty(), "ON で即取得");
+        assert!(s.page().unwrap().image_areas.is_empty(), "ON で即取得");
         let policy = ResourcePolicy::deserialize(&store.get(RESOURCE_POLICY_KEY).unwrap());
         assert!(policy.is_always("e"), "永続まで届く");
 
@@ -2046,7 +2072,7 @@ mod tests {
         let (net2, fetched2) = image_page_net();
         let mut s2 = session_with_store(&font, net2, store.clone());
         assert_eq!(s2.navigate("http://e/", 320, 1.0), CODE_OK);
-        assert!(s2.frame().unwrap().image_areas.is_empty(), "再起動後も自動取得");
+        assert!(s2.page().unwrap().image_areas.is_empty(), "再起動後も自動取得");
         assert_eq!(fetched2.borrow().len(), 3, "ページ＋画像 2 枚");
         drop(fetched);
     }

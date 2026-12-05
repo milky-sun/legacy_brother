@@ -27,7 +27,7 @@ use crate::net::SessionNet;
 use crate::session::{CODE_INTERNAL, CODE_INVALID_URL};
 use crate::{AndroidNet, AndroidStorage, Session};
 
-/// framePixels 用の追加コード（roadmap/02:158-159）: dst が direct でない / 容量不足。
+/// paintBand 用の追加コード（roadmap/02:158-159）: dst が direct でない / 容量不足。
 const CODE_BUFFER_NOT_DIRECT: jint = -10;
 const CODE_BUFFER_TOO_SMALL: jint = -11;
 
@@ -319,7 +319,7 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_rerender(
     session.rerender(css_width_u32(css_width), scale)
 }
 
-/// `int frameWidth(long h)` — 現在 Frame の幅（物理 px）。Frame 無しは 0。
+/// `int frameWidth(long h)` — 現在ページの幅（物理 px）。ページ無しは 0。
 #[no_mangle]
 pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_frameWidth(
     _env: *mut JNIEnv,
@@ -328,12 +328,13 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_frameWidth(
 ) -> jint {
     // SAFETY: 単一スレッド契約。
     unsafe { session_ref(h) }
-        .and_then(|s| s.frame())
+        .and_then(|s| s.page())
         .map(|f| f.width as jint)
         .unwrap_or(0)
 }
 
-/// `int frameHeight(long h)` — 現在 Frame の高さ（物理 px）。Frame 無しは 0。
+/// `int frameHeight(long h)` — 現在ページの高さ（物理 px・全ページ。画素は帯だけ＝`paintBand`）。
+/// ページ無しは 0。
 #[no_mangle]
 pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_frameHeight(
     _env: *mut JNIEnv,
@@ -342,12 +343,13 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_frameHeight(
 ) -> jint {
     // SAFETY: 単一スレッド契約。
     unsafe { session_ref(h) }
-        .and_then(|s| s.frame())
+        .and_then(|s| s.page())
         .map(|f| f.height as jint)
         .unwrap_or(0)
 }
 
-/// `boolean frameTruncated(long h)` — 高さ上限で切り詰めたか。
+/// `boolean frameTruncated(long h)` — レイアウトの高さの上限（`engine::MAX_LAYOUT_HEIGHT_PX`）で
+/// 切り詰めたか。
 #[no_mangle]
 pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_frameTruncated(
     _env: *mut JNIEnv,
@@ -356,7 +358,7 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_frameTruncated(
 ) -> jboolean {
     // SAFETY: 単一スレッド契約。
     let truncated = unsafe { session_ref(h) }
-        .and_then(|s| s.frame())
+        .and_then(|s| s.page())
         .map(|f| f.truncated)
         .unwrap_or(false);
     if truncated {
@@ -366,21 +368,75 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_frameTruncated(
     }
 }
 
-/// `int framePixels(long h, ByteBuffer dst)` — direct ByteBuffer へ RGBA を memcpy。
-/// 戻り＝コピーバイト数 / dst が direct でない＝-10 / 容量不足＝-11 / Frame 無し等＝-9。
-/// 契約: 行 stride＝width×4（パディング無し・engine の Frame.pixels そのまま）。
+/// Java の int（負は 0 とみなす）を u32 に。
+fn non_negative(v: jint) -> u32 {
+    u32::try_from(v).unwrap_or(0)
+}
+
+/// `int bandHeight(long h, int viewH)` — 見える範囲の高さ `viewH` に対する帯の高さ（物理 px・
+/// roadmap/26 §3.4）。scroll に依らない。ページ無しは 0。Java はこの高さで Bitmap を確保する。
 #[no_mangle]
-pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_framePixels(
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_bandHeight(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+    view_h: jint,
+) -> jint {
+    // SAFETY: 単一スレッド契約。
+    unsafe { session_ref(h) }
+        .and_then(|s| s.band_height(non_negative(view_h)))
+        .map_or(0, |v| v as jint)
+}
+
+/// `boolean bandCovers(long h, int y0, int bandH, int scroll, int viewH)` — 帯 `(y0, bandH)` が
+/// 見える範囲のうちページの中の部分を覆うか（`shellmin::band_covers`）。ページ無しは false。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_bandCovers(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+    y0: jint,
+    band_h: jint,
+    scroll: jint,
+    view_h: jint,
+) -> jboolean {
+    // SAFETY: 単一スレッド契約。
+    let covers = unsafe { session_ref(h) }.and_then(|s| s.page()).is_some_and(|p| {
+        shellmin::band_covers(
+            non_negative(y0),
+            non_negative(band_h),
+            non_negative(scroll),
+            non_negative(view_h),
+            p.height,
+        )
+    });
+    if covers {
+        jni_sys::JNI_TRUE
+    } else {
+        jni_sys::JNI_FALSE
+    }
+}
+
+/// `int paintBand(long h, int scroll, int viewH, ByteBuffer dst)` — 見える範囲のまわりの帯を
+/// direct ByteBuffer へ**直接**描き（中間の画素バッファを作らない）、帯の上端のページ座標を返す。
+/// 書くのは先頭の `frameWidth × bandHeight(viewH) × 4` バイト（行 stride＝width×4・パディング無し）。
+/// dst が direct でない＝-10 / 容量不足＝-11 / ページ無し等＝-9。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_paintBand(
     env: *mut JNIEnv,
     _class: jclass,
     h: jlong,
+    scroll: jint,
+    view_h: jint,
     dst: jobject,
 ) -> jint {
-    // SAFETY: 単一スレッド契約。読み取りのみ＝session_ref。
-    let Some(session) = (unsafe { session_ref(h) }) else {
+    // SAFETY: 単一スレッド契約。帯の描画は engine の glyph キャッシュを書くので session_mut。
+    let Some(session) = (unsafe { session_mut(h) }) else {
         return CODE_INTERNAL;
     };
-    let Some(frame) = session.frame() else {
+    let view_h = non_negative(view_h);
+    let (Some(width), Some(band_h)) = (session.page().map(|p| p.width), session.band_height(view_h))
+    else {
         return CODE_INTERNAL;
     };
     // SAFETY: env/dst は JVM が渡す有効値。direct でない ByteBuffer はアドレス NULL。
@@ -390,16 +446,17 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_framePixels(
     }
     // SAFETY: 同上。
     let cap = unsafe { ((**env).v1_4.GetDirectBufferCapacity)(env, dst) };
-    let need = frame.pixels.len();
+    let need = (width as usize) * (band_h as usize) * 4;
     if cap < 0 || (cap as usize) < need {
         return CODE_BUFFER_TOO_SMALL;
     }
-    // SAFETY: addr は cap(>=need) バイトの direct buffer 先頭、frame.pixels は need バイトの
-    // 有効領域で addr と重ならない（別確保）。
-    unsafe {
-        core::ptr::copy_nonoverlapping(frame.pixels.as_ptr(), addr as *mut u8, need);
+    // SAFETY: addr は cap(>=need) バイトの direct buffer 先頭で、JVM が buffer を生かしている
+    // この呼び出しの間だけ使う。Rust 側の他の領域とは重ならない。
+    let out = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, need) };
+    match session.paint_band_into(non_negative(scroll), view_h, out) {
+        Some(y0) => y0 as jint,
+        None => CODE_INTERNAL,
     }
-    need as jint
 }
 
 /// `byte[] hitLink(long h, int pageX, int pageY)` — ヒットした href（UTF-8）。無しは null。

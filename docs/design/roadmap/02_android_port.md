@@ -153,12 +153,15 @@ Content-Encoding ＝ いずれも `Io`（redirect 上限超過を `Io` にする
   - **cssWidth の定義**: `cssWidth = round(surfaceWidth / density).max(1)`・`scale = density`。
     engine が物理幅を `cssWidth × scale` で復元する（shell-host と同型の換算）。surface の物理幅を
     そのまま渡してはいけない（density 倍のフレームになる）。
-  - Frame 受け渡し: `int frameWidth(h)`/`int frameHeight(h)`/`boolean frameTruncated(h)`/
-    `int framePixels(h, ByteBuffer dst)` — **Java が direct ByteBuffer を確保し native が memcpy**
-    （所有権が Java 側で明確・Bitmap.copyPixelsFromBuffer に直結）。契約: 行 stride＝`width×4`
-    （パディング無し）・戻り値＝コピーしたバイト数・dst が direct でない（アドレス取得 NULL）
-    ＝-10・容量不足＝-11・**無効ハンドル/Frame 未保持＝-9（内部状態エラー・実装 [`implement/18`](../../implement/18_hal_android_plan.md)）**。
-    **ByteBuffer と Bitmap は navigate ごとに再確保せず寸法不変なら使い回す**。
+  - ページと帯の受け渡し（2026-12-05 に全ページの `framePixels` から帯へ替えた＝[`roadmap/26`](26_viewport_render.md)）:
+    `int frameWidth(h)`/`int frameHeight(h)`（全ページの物理 px）/`boolean frameTruncated(h)`（レイアウトの
+    高さの上限で切ったか）/`int bandHeight(h, viewH)`/`boolean bandCovers(h, y0, bandH, scroll, viewH)`/
+    `int paintBand(h, scroll, viewH, ByteBuffer dst)` — **Java が direct ByteBuffer を確保し native が直接描く**
+    （中間の画素バッファを作らない・Bitmap.copyPixelsFromBuffer に直結）。帯の置き方と「覆うか」は
+    `shellmin::band_around`/`band_covers` が唯一の定義。契約: 行 stride＝`width×4`（パディング無し）・
+    戻り値＝帯の上端のページ座標・dst が direct でない（アドレス取得 NULL）＝-10・容量不足＝-11・
+    **無効ハンドル/ページ未保持＝-9（内部状態エラー・実装 [`implement/18`](../../implement/18_hal_android_plan.md)）**。
+    **ByteBuffer と Bitmap は帯の寸法が不変なら使い回す**。
   - `byte[] hitLink(long h, int pageX, int pageY)` — `Frame.links` のヒットテスト（ページ座標。
     スクロール加算は Java）。リンク無しは null。
   - `byte[] currentTitleUtf8(long h)`・`byte[] currentUrlUtf8(long h)` — アドレスバー・タイトル表示用。
@@ -169,7 +172,7 @@ Content-Encoding ＝ いずれも `Io`（redirect 上限超過を `Io` にする
     **-10 egress gate 停止＝同意ページ表示中**（`navigate` だけでなく **`rerender` もこの状態では返す**
     ——Java が code から状態を導出できるように。closure `egress-consent-android`）／
     **-12 egress 同意「やめる」**（画面は同意ページのまま。Java が gate 前ページを push 無しで再取得する）。
-    ⚠️ `framePixels` の戻り値は**別コード空間**で -10=非 direct／-11=容量不足を使う（上記と無関係）。
+    ⚠️ `paintBand` の戻り値は**別コード空間**で -10=非 direct／-11=容量不足を使う（上記と無関係）。
     `create` の失敗（フォント parse 不能等）はハンドル 0 を返す。
   - シンボルは JNI 命名規約の静的解決（`Java_jp_legacybrother_shell_NativeEngine_create` 形式・
     RegisterNatives 不使用）。`JNI_OnLoad` は `JNI_VERSION_1_6` を返す（API19 で可）。Java 側は
@@ -191,15 +194,15 @@ Content-Encoding ＝ いずれも `Io`（redirect 上限超過を `Io` にする
 - Surface: `surfaceCreated/Changed` → 幅確定・再描画。`surfaceDestroyed` → blit 停止フラグに加え
   **`lockCanvas` の null 戻りを必ずガード**し、destroyed 側は engine thread への post（握手）で
   in-flight blit の完了を待ってから戻る（非 UI スレッドからの `lockCanvas` 自体は SurfaceView の正当な使い方）。
-- 描画経路: engine thread が `framePixels` → `Bitmap`（ARGB_8888・`copyPixelsFromBuffer`。実機の
+- 描画経路: engine thread が `paintBand` → 帯の `Bitmap`（ARGB_8888・`copyPixelsFromBuffer`。実機の
   メモリバイト順は R,G,B,A で engine の RGBA 出力と直結する。**engine 出力は不透明（A=0xFF）が契約**——
   `setHasAlpha(false)` を設定し、将来の半透明対応時は premultiplied 変換を再設計）→
-  `SurfaceHolder.lockCanvas` → `drawBitmap(0, -scrollY)` → unlock。**フルページ Bitmap を保持**して
-  スクロールは Java の scrollY 変更＋再 blit のみ（shell-host と同型）。
-- **メモリ試算（描画高さ上限 8192px 時のフルページ 1 枚）**: 幅 720→約 23.6MiB・幅 1080→約 33.8MiB。
+  `SurfaceHolder.lockCanvas` → `drawBitmap(0, bandY0 - scrollY)` → unlock。**帯（画面の 3 倍）の Bitmap を保持**して
+  スクロールは Java の scrollY 変更＋再 blit のみ。見える範囲が帯からはみ出したときだけ帯を描き直す（shell-host と同型）。
+- **メモリ試算（帯 1 枚）**: 幅 720・画面 1,280px なら帯 3,840px で約 11MiB（Bitmap と direct ByteBuffer の 2 か所で約 22MiB）。
+  2026-12-05 までは全ページ（上限 8,192px）を Rust の `Frame.pixels`・ByteBuffer・Bitmap の 3 か所に持ち、幅 720 で約 71MiB だった。
   API19〜7.x は Bitmap ピクセルが **Java heap** に置かれる（native 移行は 8.0 から）ため、
-  `android:largeHeap="true"` を必須とし、同瞬間に Rust 側 `Frame.pixels`＋direct ByteBuffer（native 側）
-  も並ぶことを前提に **4.4 実機スモークへメモリ観測を含める**。
+  `android:largeHeap="true"` は残し、**実機スモークへメモリ観測を含める**。
 - タッチ: GestureDetector——onScroll=scrollY 更新＋blit／onSingleTapUp=`pageY = y + scrollY` で
   `hitLink` → 非 null なら navigate を post。
 - プロセス kill: 最後の URL を SharedPreferences へ保存し再起動時に navigate（デモ十分）。
