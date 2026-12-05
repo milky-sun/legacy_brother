@@ -16,6 +16,8 @@ html = { path = "../../crates/html" }
 dom = { path = "../../crates/dom" }
 hal = { path = "../../crates/hal" }
 hal-host = { path = "../../crates/hal-host" }
+fetchmin = { path = "../../crates/fetchmin" }
+httpmin = { path = "../../crates/httpmin" }
 serde_json = "1"
 
 [workspace]

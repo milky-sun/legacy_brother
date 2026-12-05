@@ -34,9 +34,11 @@ version = "0.0.0"
 dependencies = [
  "charsetmin",
  "dom",
+ "fetchmin",
  "hal",
  "hal-host",
  "html",
+ "httpmin",
  "serde_json",
  "urlmin",
 ]
