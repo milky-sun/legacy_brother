@@ -1,6 +1,6 @@
 # handoff — shell-state-core ＋ android-shell-state（ブックマーク・履歴・リソースポリシーの共有と Android 永続）2026-08-29
 
-> **現在の入口**。実装フェーズ・夜間=無人/自律実行想定。前 handoff＝[`2026-08-29_handoff_android_diagnostics.md`](2026-08-29_handoff_android_diagnostics.md)（§1-6 自己完結）。
+> **旧入口**（現在の入口＝[`2026-12-05_handoff_conformance_viewport.md`](2026-12-05_handoff_conformance_viewport.md)）。実装フェーズ・夜間=無人/自律実行想定。前 handoff＝[`2026-08-29_handoff_android_diagnostics.md`](2026-08-29_handoff_android_diagnostics.md)（§1-6 自己完結）。
 > 実機＝**KYV43**（京セラ/au・Android 7.1.2・**API25**・arm64-v8a〔armeabi-v7a 互換〕）・serial `179609313184`。
 > ⚠️ **user 確定（2026-08-29）**: Android 4 機体は調達不可・手元最低は Android 6（API23）。∴ 下限 API19 の担保は「API19 clang ビルド＋bionic シンボル照合」のみ、**実機検証は API25 が下限**（正典＝[`roadmap/02` 冒頭](../design/roadmap/02_android_port.md)）。
 > ⚠️ **セッション終盤に端末が USB から切断された**（無人のため再接続不可）。§5-1 が次の一手。
