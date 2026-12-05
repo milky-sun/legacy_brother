@@ -96,13 +96,44 @@ pub struct Frame {
 
 impl Frame {
     /// ページ座標 `(x, y)` にある未取得画像プレースホルダの dom index（無ければ `None`）。
-    /// 両 shell のクリック／タップの当たり判定の唯一の定義（座標はスクロールを加味した
-    /// ページ座標・物理 px——T-05）。
+    /// 定義は [`image_area_at`]（`Page` と共有）。
     pub fn image_at(&self, x: f32, y: f32) -> Option<usize> {
-        self.image_areas
-            .iter()
-            .find(|a| a.rect.contains(x, y))
-            .map(|a| a.node)
+        image_area_at(&self.image_areas, x, y)
+    }
+}
+
+/// 未取得画像プレースホルダの当たり判定。両 shell のクリック／タップの当たり判定の唯一の定義
+/// （座標はスクロールを加味したページ座標・物理 px——T-05）。
+fn image_area_at(areas: &[ImageArea], x: f32, y: f32) -> Option<usize> {
+    areas.iter().find(|a| a.rect.contains(x, y)).map(|a| a.node)
+}
+
+/// レイアウトの高さの上限（物理 px）。帯の描画（[`Engine::paint_band`]）には画素の上限を
+/// 掛けない代わりに、ページの高さをここで切る（roadmap/26 §3.3）。f32 の座標の精度
+/// （1,000,000 で 0.0625px）と、Android の `int` の scrollY に収まる大きさ。
+pub const MAX_LAYOUT_HEIGHT_PX: u32 = 1_000_000;
+
+/// [`Engine::layout_page`] の出力。レイアウトとディスプレイリストまでを全ページで持ち、
+/// 画素は持たない（帯は [`Engine::paint_band`] で描く——roadmap/26 §3.1）。座標はすべて
+/// 物理 px のページ座標。
+pub struct Page {
+    /// 倍率を掛けた後のディスプレイリスト
+    list: paint::DisplayList,
+    /// 物理 px の幅
+    pub width: u32,
+    /// 物理 px のページの高さ（1 以上・[`MAX_LAYOUT_HEIGHT_PX`] で切る）
+    pub height: u32,
+    pub links: Vec<LinkArea>,
+    pub videos: Vec<VideoArea>,
+    pub image_areas: Vec<ImageArea>,
+    /// レイアウトの高さの上限で切ったか
+    pub truncated: bool,
+}
+
+impl Page {
+    /// ページ座標 `(x, y)` にある未取得画像プレースホルダの dom index（無ければ `None`）。
+    pub fn image_at(&self, x: f32, y: f32) -> Option<usize> {
+        image_area_at(&self.image_areas, x, y)
     }
 }
 
@@ -261,6 +292,23 @@ impl Engine {
     /// （×scale。HiDPI 対応——文字は物理解像度でシャープに描く）。
     /// Frame のピクセル・リンク領域は物理 px。
     pub fn render(&mut self, doc: &Document, css_width: u32, scale: f32) -> Frame {
+        let page = self.layout_page(doc, css_width, scale);
+        let height = page.height.min(paint::MAX_PAGE_HEIGHT_PX);
+        let pixels = self.paint_band(&page, doc, 0, height);
+        Frame {
+            pixels,
+            width: page.width,
+            height,
+            truncated: page.truncated || page.height > paint::MAX_PAGE_HEIGHT_PX,
+            links: page.links,
+            videos: page.videos,
+            image_areas: page.image_areas,
+        }
+    }
+
+    /// スタイル解決・レイアウト・ディスプレイリストまで（画素は描かない——roadmap/26 §3.1）。
+    /// レイアウトは CSS px・ディスプレイリストと領域は倍率を掛けた物理 px。
+    pub fn layout_page(&mut self, doc: &Document, css_width: u32, scale: f32) -> Page {
         let font = self
             .font
             .as_mut()
@@ -296,13 +344,14 @@ impl Engine {
             scale_display_list(&mut list, scale);
         }
         let width_px = ((css_width as f32) * scale) as u32;
-        let (pixels, height, truncated) = paint::rasterize(
-            &list,
-            width_px.max(1),
-            tree.height * scale,
-            font,
-            &doc.images,
-        );
+        // 高さは全ページ描画（paint::rasterize）と同じ丸め＝切り上げ・最低 1
+        let wanted = (tree.height * scale).max(1.0);
+        let wanted = if wanted >= MAX_LAYOUT_HEIGHT_PX as f32 {
+            MAX_LAYOUT_HEIGHT_PX + 1
+        } else {
+            let i = wanted as u32;
+            if wanted > i as f32 { i + 1 } else { i }
+        };
         let anchors = collect_anchors(doc, &tree);
         let mut links = collect_links(doc, &tree, &anchors);
         let mut videos = collect_videos(doc, &tree);
@@ -331,15 +380,26 @@ impl Engine {
                 a.rect = scale_rect(a.rect, scale);
             }
         }
-        Frame {
-            pixels,
+        Page {
+            list,
             width: width_px.max(1),
-            height,
+            height: wanted.min(MAX_LAYOUT_HEIGHT_PX),
             links,
             videos,
             image_areas,
-            truncated,
+            truncated: wanted > MAX_LAYOUT_HEIGHT_PX,
         }
+    }
+
+    /// `page` のページ座標 `y0` から高さ `height` の帯を RGBA（`page.width × height × 4`）に描く。
+    /// ページの下にはみ出した分は白。画像は `doc` の画像ストアから読む（`page` を作ったときの
+    /// `doc` を渡すこと）。全ページを描いて切り出したものと画素単位で一致する（roadmap/26 §3.2）。
+    pub fn paint_band(&mut self, page: &Page, doc: &Document, y0: u32, height: u32) -> Vec<u8> {
+        let font = self
+            .font
+            .as_mut()
+            .expect("ensure_font を先に呼ぶこと（shell 起動時）");
+        paint::rasterize_band(&page.list, page.width, y0, height, font, &doc.images)
     }
 
     /// 単一の未取得画像ノード（`<img src>` または `<video poster>`）を取得・
@@ -1010,6 +1070,34 @@ mod tests {
             e.load("https://ex.jp/x.png", &net),
             Err(LoadError::UnsupportedContent(_))
         ));
+    }
+
+    /// 8,192px を超えるページも帯なら最後まで描ける。render（全ページ）は従来どおり 8,192px で
+    /// 切って truncated を立てる（roadmap/26 §3.3）。帯は render の同じ行と一致する。
+    #[test]
+    fn page_taller_than_pixel_cap_paints_to_the_end_in_bands() {
+        let Some(bytes) = load_font_bytes() else {
+            eprintln!("skip: フォント無し");
+            return;
+        };
+        let mut e = Engine::new();
+        e.ensure_font(&BytesFont(bytes)).unwrap();
+        let html = "<body style=\"margin:0\"><div style=\"height:0;margin:0 0 9000px 0\"></div>\
+            <div style=\"margin:9000px 0 0 0;background-color:#00ff00\">末尾</div></body>";
+        let doc = e.parse_html(html.as_bytes(), "https://ex.jp/");
+        let page = e.layout_page(&doc, 200, 1.0);
+        assert!(page.height > paint::MAX_PAGE_HEIGHT_PX, "高さ {}", page.height);
+        assert!(!page.truncated);
+        let band = e.paint_band(&page, &doc, page.height - 10, 20);
+        assert_eq!(band.len(), 200 * 20 * 4);
+        assert_eq!(&band[0..3], &[0, 0xFF, 0], "末尾の緑の箱が帯に描かれる");
+        assert!(band[10 * 200 * 4..].iter().all(|&b| b == 0xFF), "ページの下は白");
+
+        let frame = e.render(&doc, 200, 1.0);
+        assert_eq!(frame.height, paint::MAX_PAGE_HEIGHT_PX);
+        assert!(frame.truncated);
+        let top = e.paint_band(&page, &doc, 100, 50);
+        assert!(top == frame.pixels[100 * 800..150 * 800]);
     }
 
     #[test]
