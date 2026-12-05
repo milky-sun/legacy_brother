@@ -365,9 +365,55 @@ fn cache_control_parse() {
 }
 
 #[test]
+fn http_date_accepts_only_the_three_formats() {
+    // RFC 9110 §5.6.7 の 3 形式は同じ時刻になる
+    let imf = parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT", NOW).unwrap();
+    assert_eq!(imf, 784_111_777);
+    assert_eq!(parse_http_date("Sunday, 06-Nov-94 08:49:37 GMT", NOW), Some(imf));
+    assert_eq!(parse_http_date("Sun Nov  6 08:49:37 1994", NOW), Some(imf));
+    assert_eq!(parse_http_date("sun, 06 nov 1994 08:49:37 gmt", NOW), Some(imf), "名前の大小文字は問わない");
+    // 不正（cache-tests expires-parse の各形）は None＝Expires なら過去扱い
+    for bad in [
+        "Thu, 18 Aug 2050 02:01:18 UTC",
+        "Thu, 18 Aug 50 02:01:18 GMT",
+        "Thu 18 Aug 2050 02:01:18 GMT",
+        "Thu,  18 Aug 2050 02:01:18 GMT",
+        "Thu, 18-Aug-2050 02:01:18 GMT",
+        "Thu, 18 Aug 2050 2:01:18 GMT",
+        "Thu, 18 Aug 2050 02:01:18 AEST",
+        "0",
+        "",
+    ] {
+        assert_eq!(parse_http_date(bad, NOW), None, "{bad:?}");
+    }
+    // rfc850 の 2 桁年: 50 年より先に見えなければ今世紀（NOW は 2023 年）
+    let y2070 = parse_http_date("Friday, 01-Jan-70 00:00:00 GMT", NOW).unwrap();
+    assert_eq!(y2070, 3_155_760_000, "2070 年＝未来として読む");
+    assert_eq!(parse_http_date("Tuesday, 01-Jan-80 00:00:00 GMT", NOW), Some(315_532_800), "2080 は 50 年超＝1980");
+}
+
+#[test]
+fn delta_seconds_and_age_parsing() {
+    assert_eq!(parse_cache_control("max-age=18446744073709551616").max_age, Some(2_147_483_648));
+    assert_eq!(parse_cache_control("max-age=100a").max_age, None);
+    assert_eq!(parse_cache_control("max-age=1.5").max_age, None);
+    assert_eq!(parse_age(Some("18446744073709551616")), 2_147_483_648);
+    assert_eq!(parse_age(Some("7200, 0")), 7200, "リストは先頭（RFC 9111 §5.1）");
+    assert_eq!(parse_age(Some("3600a")), 0, "不正は無視");
+    assert_eq!(parse_age(None), 0);
+    // corrected_initial_age = max(受け取り時刻 − Date, Age)
+    let d = "Sun, 06 Nov 1994 08:49:37 GMT";
+    let at = parse_http_date(d, NOW).unwrap();
+    assert_eq!(initial_age(None, Some(d), at + 7200), 7200);
+    assert_eq!(initial_age(Some("9000"), Some(d), at + 7200), 9000);
+    assert_eq!(initial_age(None, Some(d), at - 60), 0, "Date が未来（時計のずれ）なら 0");
+    assert_eq!(initial_age(Some("5"), Some("bogus"), at), 5);
+}
+
+#[test]
 fn cache_freshness_priority() {
     let date = "Sun, 06 Nov 1994 08:49:37 GMT";
-    let date_unix = parse_http_date(date).unwrap();
+    let date_unix = parse_http_date(date, NOW).unwrap();
     // max-age 最優先
     let cc = parse_cache_control("max-age=60");
     assert_eq!(
@@ -388,7 +434,7 @@ fn cache_freshness_priority() {
     // heuristic: (Date - LM) の 10%
     let lm_unix = date_unix - 10_000;
     let lm = "Sun, 06 Nov 1994 06:02:57 GMT"; // date - 10000s
-    assert_eq!(parse_http_date(lm), Some(lm_unix));
+    assert_eq!(parse_http_date(lm, NOW), Some(lm_unix));
     assert_eq!(freshness_lifetime(&none, Some(date), None, Some(lm), false, NOW), 1000);
     // query 付きは heuristic 無効
     assert_eq!(freshness_lifetime(&none, Some(date), None, Some(lm), true, NOW), 0);

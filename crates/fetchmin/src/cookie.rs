@@ -690,7 +690,7 @@ fn parse_1or2(s: &str) -> Option<u32> {
 }
 
 /// 1970-01-01 からの日数（Howard Hinnant の days_from_civil・うるう年込み）
-fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+pub(crate) fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     let y = y - i64::from(m <= 2);
     let era = y.div_euclid(400);
     let yoe = y - era * 400; // [0, 399]

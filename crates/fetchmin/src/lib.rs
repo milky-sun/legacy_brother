@@ -466,7 +466,7 @@ pub fn fetch(
     if res.status == 304 {
         if let (Some((key, _)), Some(mut e)) = (&keyed, entry.take()) {
             e.stored_at = now_unix;
-            e.initial_age = header_u64(&res, "age");
+            e.initial_age = cache::initial_age(res.header("age"), res.header("date"), now_unix);
             if let Some(cc_v) = res.header("cache-control") {
                 let cc = cache::parse_cache_control(cc_v);
                 e.no_cache = cc.no_cache;
@@ -553,7 +553,7 @@ pub fn fetch(
                 let e = CacheEntry {
                     url: norm.clone(),
                     stored_at: now_unix,
-                    initial_age: header_u64(&res, "age"),
+                    initial_age: cache::initial_age(res.header("age"), res.header("date"), now_unix),
                     lifetime,
                     no_cache: cc.no_cache,
                     must_revalidate: cc.must_revalidate,
@@ -733,12 +733,6 @@ fn entry_to_response(e: &CacheEntry) -> FetchResponse {
         body: e.body.clone(),
         final_url: e.url.clone(),
     }
-}
-
-fn header_u64(res: &FetchResponse, name: &str) -> u64 {
-    res.header(name)
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(0)
 }
 
 fn has_query(url: &str) -> bool {

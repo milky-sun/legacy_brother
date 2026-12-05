@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 
 use urlmin::Url;
 
-use crate::cookie::parse_cookie_date;
+use crate::cookie::days_from_civil;
 use storemin::{escape_field, unescape_field};
 
 // ---- 稼働に効く値（architecture/02 §5.8） ----
@@ -45,7 +45,7 @@ pub fn parse_cache_control(v: &str) -> CacheControl {
             None => (d, ""),
         };
         if name.eq_ignore_ascii_case("max-age") {
-            cc.max_age = value.parse().ok();
+            cc.max_age = parse_delta_seconds(value);
         } else if name.eq_ignore_ascii_case("no-store") {
             cc.no_store = true;
         } else if name.eq_ignore_ascii_case("no-cache") {
@@ -174,15 +174,15 @@ pub fn freshness_lifetime(
     if let Some(ma) = cc.max_age {
         return ma;
     }
-    let date_unix = date.and_then(parse_http_date).unwrap_or(now);
+    let date_unix = date.and_then(|d| parse_http_date(d, now)).unwrap_or(now);
     if let Some(exp) = expires {
         // 不正な Expires は「既に失効」扱い（RFC 9111 §5.3）
-        let exp_unix = parse_http_date(exp).unwrap_or(0);
+        let exp_unix = parse_http_date(exp, now).unwrap_or(0);
         return exp_unix.saturating_sub(date_unix);
     }
     // heuristic（明示なし・Last-Modified あり・query 無しのみ）
     if !has_query {
-        if let Some(lm) = last_modified.and_then(parse_http_date) {
+        if let Some(lm) = last_modified.and_then(|l| parse_http_date(l, now)) {
             let delta = date_unix.saturating_sub(lm);
             return (delta / HEURISTIC_FRACTION).min(HEURISTIC_MAX_SECS);
         }
@@ -190,9 +190,100 @@ pub fn freshness_lifetime(
     0
 }
 
-/// HTTP 日付（IMF-fixdate 他）。cookie-date と同じトークン走査で拾える
-pub fn parse_http_date(s: &str) -> Option<u64> {
-    parse_cookie_date(s)
+/// HTTP-date（RFC 9110 §5.6.7）。IMF-fixdate・rfc850-date・asctime-date の 3 形式だけを受け、
+/// それ以外は None（＝不正）。cookie-date（RFC 6265 §5.1.1）の寛容な走査は使わない——
+/// `UTC`・2 桁年の IMF 形式・1 桁の時などまで受けると、不正な Expires を未来として読み、
+/// RFC 9111 §5.3 の「不正な Expires は過去」に反する（cache-tests `expires-parse`・T-19）。
+///
+/// `now` は rfc850-date の 2 桁年の解釈に使う（50 年より先に見える年は 100 年前と読む）。
+pub fn parse_http_date(s: &str, now: u64) -> Option<u64> {
+    const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    const DAYS_L: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let digits = |t: &str, n: usize| -> Option<u32> {
+        (t.len() == n && t.bytes().all(|b| b.is_ascii_digit())).then(|| t.parse().ok())?
+    };
+    let month = |t: &str| MONTHS.iter().position(|m| m.eq_ignore_ascii_case(t)).map(|i| i as u32 + 1);
+    // "HH:MM:SS"
+    let time = |t: &str| -> Option<u64> {
+        let mut it = t.split(':');
+        let (h, m, sec) = (digits(it.next()?, 2)?, digits(it.next()?, 2)?, digits(it.next()?, 2)?);
+        (it.next().is_none() && h < 24 && m < 60 && sec < 61).then(|| u64::from(h * 3600 + m * 60 + sec))
+    };
+    let build = |y: i64, mo: u32, d: u32, t: u64| -> Option<u64> {
+        if !(1..=31).contains(&d) || y < 1970 {
+            return None;
+        }
+        let days = days_from_civil(y, mo, d);
+        Some(u64::try_from(days).ok()? * 86_400 + t)
+    };
+    // 名前（曜日・月・GMT）の大小文字は区別しない（RFC 9110 は区別するが、実装はふつう寛容で、
+    // cache-tests も寛容を「optimal」とする）。形の厳密さ（桁数・区切り）は崩さない。
+    let day_ok = |names: &[&str], t: &str| names.iter().any(|n| n.eq_ignore_ascii_case(t));
+    let parts: Vec<&str> = s.split(' ').collect();
+    // IMF-fixdate: "Sun, 06 Nov 1994 08:49:37 GMT"
+    // （asctime も空白で 6 片に割れるので、曜日の後ろの `,` で IMF と見分ける）
+    if let [dn, d, mo, y, t, tz] = parts[..] {
+        if let Some(dn) = dn.strip_suffix(',') {
+            if tz.eq_ignore_ascii_case("GMT") && day_ok(&DAYS, dn) {
+                return build(i64::from(digits(y, 4)?), month(mo)?, digits(d, 2)?, time(t)?);
+            }
+            return None;
+        }
+    }
+    // rfc850-date: "Sunday, 06-Nov-94 08:49:37 GMT"
+    if let [dn, dmy, t, tz] = parts[..] {
+        let dn = dn.strip_suffix(',')?;
+        if !tz.eq_ignore_ascii_case("GMT") || !day_ok(&DAYS_L, dn) {
+            return None;
+        }
+        let mut it = dmy.split('-');
+        let (d, mo, yy) = (digits(it.next()?, 2)?, month(it.next()?)?, digits(it.next()?, 2)?);
+        if it.next().is_some() {
+            return None;
+        }
+        let now_year = 1970 + (now / 31_556_952) as i64; // 平均の年の長さで十分（±1 日の誤差は境界だけ）
+        let mut y = now_year - now_year.rem_euclid(100) + i64::from(yy);
+        if y > now_year + 50 {
+            y -= 100;
+        }
+        return build(y, mo, d, time(t)?);
+    }
+    // asctime-date: "Sun Nov  6 08:49:37 1994"（日は 2 桁目が空白で埋まる）
+    let squeezed: Vec<&str> = s.split(' ').filter(|p| !p.is_empty()).collect();
+    if let [dn, mo, d, t, y] = squeezed[..] {
+        let expected_len = 24;
+        if s.len() == expected_len && day_ok(&DAYS, dn) && (1..=2).contains(&d.len()) {
+            let d: u32 = d.parse().ok()?;
+            return build(i64::from(digits(y, 4)?), month(mo)?, d, time(t)?);
+        }
+    }
+    None
+}
+
+/// delta-seconds（RFC 9111 §1.2.2）。数字だけを受け、表せないほど大きい値は 2^31 に丸める。
+/// 数字以外を含む値は None（＝その指示・ヘッダは無いものとする）。
+pub fn parse_delta_seconds(v: &str) -> Option<u64> {
+    if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(v.parse().unwrap_or(2_147_483_648))
+}
+
+/// 保存時の年齢（RFC 9111 §4.2.3 の corrected_initial_age）＝ max(apparent_age, Age)。
+/// apparent_age は受け取った時刻 − Date（負なら 0）。応答の遅延は小さいので response_delay は
+/// 足さない。Date が 2 時間前で max-age=3600 の応答は、受け取った時点で既に stale になる
+/// （cache-tests `freshness-max-age-date`・T-19）。Date が無い・不正なら Age だけ。
+pub fn initial_age(age: Option<&str>, date: Option<&str>, now: u64) -> u64 {
+    let apparent = date
+        .and_then(|d| parse_http_date(d, now))
+        .map_or(0, |d| now.saturating_sub(d));
+    apparent.max(parse_age(age))
+}
+
+/// Age（RFC 9111 §5.1）。リストで来たら先頭だけを使い、不正なら無視（0）。
+pub fn parse_age(v: Option<&str>) -> u64 {
+    v.and_then(|v| parse_delta_seconds(v.split(',').next()?.trim())).unwrap_or(0)
 }
 
 /// Vary の保存可否（Accept-Encoding のみ許容——送出ヘッダ固定のため他は照合不能）
