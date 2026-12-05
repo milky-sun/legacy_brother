@@ -16,6 +16,7 @@
 extern crate alloc;
 
 use alloc::collections::BTreeMap;
+use core::borrow::Borrow;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -284,12 +285,12 @@ impl TextMeasurer for FontCtx {
 /// images は Document の画像ストア本体（Image 命令の store index が指す先。
 /// 画像が無ければ空スライスでよい）。
 /// 戻り値 = (RGBA ピクセル, 実際の高さ px, truncated)
-pub fn rasterize(
+pub fn rasterize<I: Borrow<imagedec::RgbaImage>>(
     list: &DisplayList,
     width: u32,
     content_height: f32,
     font: &mut FontCtx,
-    images: &[imagedec::RgbaImage],
+    images: &[I],
 ) -> (Vec<u8>, u32, bool) {
     let wanted = libm_ceil(content_height.max(1.0)) as u32;
     let truncated = wanted > MAX_PAGE_HEIGHT_PX;
@@ -303,13 +304,13 @@ pub fn rasterize(
 /// 帯は全ページを描いて切り出したものと画素単位で一致する）。帯と交わらない文字は描かない。
 /// 高さ上限は掛けない（呼び手が帯の大きさを決める）。戻り値は `width × height × 4` バイト
 /// （幅・高さの 0 は 1 とみなす）。
-pub fn rasterize_band(
+pub fn rasterize_band<I: Borrow<imagedec::RgbaImage>>(
     list: &DisplayList,
     width: u32,
     y0: u32,
     height: u32,
     font: &mut FontCtx,
-    images: &[imagedec::RgbaImage],
+    images: &[I],
 ) -> Vec<u8> {
     let (width, height) = (width.max(1), height.max(1));
     let mut out = alloc::vec![0; (width as usize) * (height as usize) * 4];
@@ -319,17 +320,18 @@ pub fn rasterize_band(
 
 /// [`rasterize_band`] を呼び手のバッファへ描く（Android の direct ByteBuffer へ中間の Vec を
 /// 作らずに描くため）。`out` の長さが `width × height × 4` でなければ何も描かず false。
-pub fn rasterize_band_into(
+pub fn rasterize_band_into<I: Borrow<imagedec::RgbaImage>>(
     list: &DisplayList,
     width: u32,
     y0: u32,
     height: u32,
     font: &mut FontCtx,
-    images: &[imagedec::RgbaImage],
+    images: &[I],
     out: &mut [u8],
 ) -> bool {
-    if width == 0 || height == 0 || out.len() != (width as usize) * (height as usize) * 4 {
-        return false;
+    let need = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4));
+    if width == 0 || height == 0 || need != Some(out.len()) {
+        return false; // 32 bit で桁あふれする大きさも描かない
     }
     let mut canvas = Canvas { pixels: out, width, height, oy: y0 };
     canvas.fill(Color::WHITE);
@@ -355,7 +357,7 @@ pub fn rasterize_band_into(
             DisplayItem::Image { rect, store } => {
                 // 範囲外 index は無視（寛容回復——落ちるブラウザにしない）
                 if let Some(img) = images.get(*store) {
-                    draw_image(&mut canvas, img, *rect);
+                    draw_image(&mut canvas, img.borrow(), *rect);
                 }
             }
         }
@@ -511,6 +513,8 @@ fn draw_text(
 
 #[cfg(test)]
 mod tests {
+    /// 画像の無い描画（型を決めるため）。
+    const NO_IMAGES: &[imagedec::RgbaImage] = &[];
     use super::*;
     use layout::{BlockBox, TextRun};
     use style::Edges;
@@ -571,7 +575,7 @@ mod tests {
         };
         let t = tree_with_block_and_text();
         let dl = build_display_list(&t);
-        let (px, h, truncated) = rasterize(&dl, 100, t.height, &mut font, &[]);
+        let (px, h, truncated) = rasterize(&dl, 100, t.height, &mut font, NO_IMAGES);
         assert_eq!(h, 50);
         assert!(!truncated);
         // (0,0) は白背景
@@ -603,7 +607,7 @@ mod tests {
         });
         t.height = 30.0;
         let dl = build_display_list(&t);
-        let (px, _, _) = rasterize(&dl, 40, t.height, &mut font, &[]);
+        let (px, _, _) = rasterize(&dl, 40, t.height, &mut font, NO_IMAGES);
         // 非白ピクセルが十分ある（豆腐の白抜き枠だけなら少ない）
         let dark = px
             .chunks_exact(4)
@@ -657,7 +661,7 @@ mod tests {
         });
         t2.height = 4.0;
         let dl2 = build_display_list(&t2);
-        let _ = rasterize(&dl2, 10, t2.height, &mut font, &[]);
+        let _ = rasterize(&dl2, 10, t2.height, &mut font, NO_IMAGES);
     }
 
     #[test]
@@ -769,7 +773,7 @@ mod tests {
         };
         let dl = DisplayList::default();
         let (_, h, truncated) =
-            rasterize(&dl, 10, (MAX_PAGE_HEIGHT_PX as f32) * 2.0, &mut font, &[]);
+            rasterize(&dl, 10, (MAX_PAGE_HEIGHT_PX as f32) * 2.0, &mut font, NO_IMAGES);
         assert!(truncated);
         assert_eq!(h, MAX_PAGE_HEIGHT_PX);
     }
@@ -848,10 +852,10 @@ mod tests {
         let t = tree_with_block_and_text();
         let dl = build_display_list(&t);
         let mut short = alloc::vec![7u8; 100 * 20 * 4 - 1];
-        assert!(!rasterize_band_into(&dl, 100, 5, 20, &mut font, &[], &mut short));
+        assert!(!rasterize_band_into(&dl, 100, 5, 20, &mut font, NO_IMAGES, &mut short));
         assert!(short.iter().all(|&b| b == 7), "長さ違いは触らない");
         let mut out = alloc::vec![7u8; 100 * 20 * 4];
-        assert!(rasterize_band_into(&dl, 100, 5, 20, &mut font, &[], &mut out));
-        assert_eq!(out, rasterize_band(&dl, 100, 5, 20, &mut font, &[]));
+        assert!(rasterize_band_into(&dl, 100, 5, 20, &mut font, NO_IMAGES, &mut out));
+        assert_eq!(out, rasterize_band(&dl, 100, 5, 20, &mut font, NO_IMAGES));
     }
 }

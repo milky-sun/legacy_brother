@@ -546,9 +546,8 @@ impl Session {
     /// 長さ違いは None（`out` は触らない）。
     pub fn paint_band_into(&mut self, scroll: u32, view_h: u32, out: &mut [u8]) -> Option<u32> {
         let page = self.page.as_ref()?;
-        let doc = self.doc.as_ref()?;
         let (y0, h) = shellmin::band_around(scroll, view_h, page.height);
-        self.engine.paint_band_into(page, doc, y0, h, out).then_some(y0)
+        self.engine.paint_band_into(page, y0, h, out).then_some(y0)
     }
 
     /// 現在 Frame の動画オーバーレイ矩形リスト（ページ座標・物理 px）。Frame 無しは空。

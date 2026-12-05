@@ -446,7 +446,11 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_paintBand(
     }
     // SAFETY: 同上。
     let cap = unsafe { ((**env).v1_4.GetDirectBufferCapacity)(env, dst) };
-    let need = (width as usize) * (band_h as usize) * 4;
+    // 32 bit（armv7）で桁あふれしないよう checked で掛ける（あふれたら容量不足として扱う）
+    let Some(need) = (width as usize).checked_mul(band_h as usize).and_then(|n| n.checked_mul(4))
+    else {
+        return CODE_BUFFER_TOO_SMALL;
+    };
     if cap < 0 || (cap as usize) < need {
         return CODE_BUFFER_TOO_SMALL;
     }

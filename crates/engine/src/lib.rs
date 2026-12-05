@@ -18,6 +18,7 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use alloc::sync::Arc;
 
 use dom::{Dom, NodeKind};
 use hal::{FontProvider, Net, NetError};
@@ -60,7 +61,8 @@ pub struct Document {
     pub sheets: Vec<css::Stylesheet>,
     /// 画像ストア本体（rasterize が借りる）。**遅延読込**（architecture/01 §9）: load
     /// 時は空。load_image/load_all_images でクリック取得のたびに push で伸びる
-    pub images: Vec<imagedec::RgbaImage>,
+    /// 1 枚ずつ `Arc` に入れる（[`Page`] が画素を複写せずに写しを持てるように・roadmap/26 §3.1）。
+    pub images: Vec<Arc<imagedec::RgbaImage>>,
     /// dom arena index → 画像参照（layout への受け渡し表）。取得済みノードのみ
     pub image_refs: layout::ImageMap,
     /// 画像ノード（arena index）→ 取得試行の結果（architecture/01 §9）。無い＝未試行
@@ -130,6 +132,9 @@ pub struct Page {
     pub image_areas: Vec<ImageArea>,
     /// レイアウトの高さの上限で切ったか
     pub truncated: bool,
+    /// 作ったときの画像ストアの写し（`Arc` の複製だけで画素は複写しない）。帯の描画は
+    /// これを読むので、`Page` だけで描ける（Document を持たないスレッドでも描ける）
+    images: Vec<Arc<imagedec::RgbaImage>>,
 }
 
 impl Page {
@@ -296,7 +301,7 @@ impl Engine {
     pub fn render(&mut self, doc: &Document, css_width: u32, scale: f32) -> Frame {
         let page = self.layout_page(doc, css_width, scale);
         let height = page.height.min(paint::MAX_PAGE_HEIGHT_PX);
-        let pixels = self.paint_band(&page, doc, 0, height);
+        let pixels = self.paint_band(&page, 0, height);
         Frame {
             pixels,
             width: page.width,
@@ -390,18 +395,20 @@ impl Engine {
             videos,
             image_areas,
             truncated: wanted > MAX_LAYOUT_HEIGHT_PX,
+            images: doc.images.clone(),
         }
     }
 
     /// `page` のページ座標 `y0` から高さ `height` の帯を RGBA（`page.width × height × 4`）に描く。
-    /// ページの下にはみ出した分は白。画像は `doc` の画像ストアから読む（`page` を作ったときの
-    /// `doc` を渡すこと）。全ページを描いて切り出したものと画素単位で一致する（roadmap/26 §3.2）。
-    pub fn paint_band(&mut self, page: &Page, doc: &Document, y0: u32, height: u32) -> Vec<u8> {
+    /// ページの下にはみ出した分は白。画像は `page` が持つ写しから読む（Document は要らない）。
+    /// 全ページを描いて切り出したものと画素単位で一致する（roadmap/26 §3.2）。フォントは
+    /// この Engine のもの（同じフォントなら別の Engine で描いても同じ画素になる）。
+    pub fn paint_band(&mut self, page: &Page, y0: u32, height: u32) -> Vec<u8> {
         let font = self
             .font
             .as_mut()
             .expect("ensure_font を先に呼ぶこと（shell 起動時）");
-        paint::rasterize_band(&page.list, page.width, y0, height, font, &doc.images)
+        paint::rasterize_band(&page.list, page.width, y0, height, font, &page.images)
     }
 
     /// [`Engine::paint_band`] を呼び手のバッファ（`page.width × height × 4` バイト）へ描く。
@@ -409,7 +416,6 @@ impl Engine {
     pub fn paint_band_into(
         &mut self,
         page: &Page,
-        doc: &Document,
         y0: u32,
         height: u32,
         out: &mut [u8],
@@ -418,7 +424,7 @@ impl Engine {
             .font
             .as_mut()
             .expect("ensure_font を先に呼ぶこと（shell 起動時）");
-        paint::rasterize_band_into(&page.list, page.width, y0, height, font, &doc.images, out)
+        paint::rasterize_band_into(&page.list, page.width, y0, height, font, &page.images, out)
     }
 
     /// 単一の未取得画像ノード（`<img src>` または `<video poster>`）を取得・
@@ -651,7 +657,7 @@ fn load_one(doc: &mut Document, node_index: usize, net: &dyn Net) -> bool {
                     let next = doc.decoded_bytes.saturating_add(img.byte_len());
                     if next <= MAX_DECODED_IMAGE_BYTES {
                         doc.decoded_bytes = next;
-                        doc.images.push(img);
+                        doc.images.push(Arc::new(img));
                         got = Some(doc.images.len() - 1);
                     }
                     // 総量超過はデコードしたが破棄＝None 記録（再試行しない）
@@ -1121,14 +1127,14 @@ mod tests {
             return;
         };
         let mut e = Engine::new();
-        e.ensure_font(&BytesFont(bytes)).unwrap();
+        e.ensure_font(&BytesFont(bytes.clone())).unwrap();
         let html = "<body style=\"margin:0\"><div style=\"height:0;margin:0 0 9000px 0\"></div>\
             <div style=\"margin:9000px 0 0 0;background-color:#00ff00\">末尾</div></body>";
         let doc = e.parse_html(html.as_bytes(), "https://ex.jp/");
         let page = e.layout_page(&doc, 200, 1.0);
         assert!(page.height > paint::MAX_PAGE_HEIGHT_PX, "高さ {}", page.height);
         assert!(!page.truncated);
-        let band = e.paint_band(&page, &doc, page.height - 10, 20);
+        let band = e.paint_band(&page, page.height - 10, 20);
         assert_eq!(band.len(), 200 * 20 * 4);
         assert_eq!(&band[0..3], &[0, 0xFF, 0], "末尾の緑の箱が帯に描かれる");
         assert!(band[10 * 200 * 4..].iter().all(|&b| b == 0xFF), "ページの下は白");
@@ -1136,8 +1142,14 @@ mod tests {
         let frame = e.render(&doc, 200, 1.0);
         assert_eq!(frame.height, paint::MAX_PAGE_HEIGHT_PX);
         assert!(frame.truncated);
-        let top = e.paint_band(&page, &doc, 100, 50);
+        let top = e.paint_band(&page, 100, 50);
         assert!(top == frame.pixels[100 * 800..150 * 800]);
+
+        // Page だけで描ける: 同じフォントの別の Engine（shell の UI スレッド側）でも同じ画素
+        let mut other = Engine::new();
+        other.ensure_font(&BytesFont(bytes)).unwrap();
+        drop(doc);
+        assert!(other.paint_band(&page, 100, 50) == top);
     }
 
     #[test]
