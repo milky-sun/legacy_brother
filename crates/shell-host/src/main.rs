@@ -86,19 +86,39 @@ enum Request {
     ToggleAutofetchSite { width: u32, scale: f32 },
     /// 現ページをブックマークへ（worker の display_doc identity を使う）
     AddBookmark,
+    /// 見える範囲 `[scroll, scroll + view_h)`（物理 px）のまわりの帯を描く（roadmap/26 §3.4）。
+    /// 再フェッチ・再レイアウトはしない。worker は直近の依頼を覚え、次の render の帯の位置に使う
+    PaintBand { scroll: u32, view_h: u32 },
 }
 
 /// worker → UI（EventLoopProxy の user event。すべて Send）
 enum UserEvent {
     /// page_url/title は「常に」現表示ページの identity（record 条件付きでない）
+    /// `page` は当たり判定・高さ用の複製（原本は worker が帯の描画に使う）。`band` は
+    /// worker が覚えている見える範囲（`reset_scroll` なら先頭）のまわりの帯
     Rendered {
-        frame: engine::Frame,
+        page: engine::Page,
+        band: Band,
         page_url: String,
         title: String,
         reset_scroll: bool,
     },
+    /// `PaintBand` の結果。`gen` が今のページのものでなければ捨てる
+    Band(Band),
     /// worker のフォント読込失敗（fatal——UI は stderr+exit）
     FontError { msg: String },
+}
+
+/// ページの帯の画素（roadmap/26 §3.4）。`gen` は worker が render のたびに増やす番号で、
+/// 古いページの帯を新しいページに重ねないために使う。
+struct Band {
+    gen: u64,
+    /// 帯の上端のページ座標（物理 px）
+    y0: u32,
+    width: u32,
+    height: u32,
+    /// RGBA（width × height × 4）
+    pixels: Vec<u8>,
 }
 
 /// リンククリックの結果（architecture/01）: 別ページへ navigate か、同一ページ内アンカーへ
@@ -133,7 +153,16 @@ struct EngineWorker {
     /// `about:blocklist` の対象（開いた時点のページの host と画像候補・T-11）。
     /// 一覧へ遷移すると表示中の doc は一覧に替わるので、開く瞬間に控えて決定後も使い回す。
     block_subject: Option<pagemin::BlockSubject>,
+    /// 表示中の doc のレイアウト（帯の描画に使う原本・roadmap/26 §3.1）
+    page: Option<engine::Page>,
+    /// render のたびに増やす番号（[`Band::gen`]）
+    page_gen: u64,
+    /// UI が直近に頼んだ見える範囲 `(scroll, view_h)`。次の render の帯をこのまわりに置く
+    band_req: (u32, u32),
 }
+
+/// UI から帯の依頼が来る前の見える範囲の高さ（物理 px）。最初の帯はこれの 3 倍
+const INITIAL_VIEW_H: u32 = 1000;
 
 /// load_or_internal の失敗種別。egress gate は「エラー文字列」でなく同意 overlay を出す
 /// ため error message と分ける（検知は NetError::EgressBlocked variant 駆動＝設計 Minor-1）。
@@ -177,6 +206,9 @@ impl EngineWorker {
             pending_egress: None,
             pending_egress_top: None,
             block_subject: None,
+            page: None,
+            page_gen: 0,
+            band_req: (0, INITIAL_VIEW_H),
         };
         // 旧 JSON キー → 行指向 v1 キーへの移行（起動時一度・冪等・implement/37 §1.3）
         legacy_state::migrate_legacy_state(&mut w.storage);
@@ -255,13 +287,47 @@ impl EngineWorker {
             .overlay
             .as_ref()
             .or_else(|| self.history.get(self.pos).map(|e| &e.doc))?;
-        let frame = self.engine.render(doc, width.max(1), scale);
+        let page = self.engine.layout_page(doc, width.max(1), scale);
+        self.page_gen += 1;
+        if reset_scroll {
+            self.band_req.0 = 0;
+        }
+        let (scroll, view_h) = self.band_req;
+        let (y0, height) = shellmin::band_around(scroll, view_h, page.height);
+        let band = Band {
+            gen: self.page_gen,
+            y0,
+            width: page.width,
+            height,
+            pixels: self.engine.paint_band(&page, doc, y0, height),
+        };
+        self.page = Some(page.clone());
         Some(UserEvent::Rendered {
-            frame,
+            page,
+            band,
             page_url: doc.final_url.clone(),
             title: doc.title.clone(),
             reset_scroll,
         })
+    }
+
+    /// 見える範囲のまわりの帯を描く（再レイアウトしない・roadmap/26 §3.4）。範囲は覚えておき、
+    /// 次の render の帯の位置に使う。ページが無ければ None。
+    fn paint_band(&mut self, scroll: u32, view_h: u32) -> Option<UserEvent> {
+        self.band_req = (scroll, view_h);
+        let page = self.page.as_ref()?;
+        let doc = self
+            .overlay
+            .as_ref()
+            .or_else(|| self.history.get(self.pos).map(|e| &e.doc))?;
+        let (y0, height) = shellmin::band_around(scroll, view_h, page.height);
+        Some(UserEvent::Band(Band {
+            gen: self.page_gen,
+            y0,
+            width: page.width,
+            height,
+            pixels: self.engine.paint_band(page, doc, y0, height),
+        }))
     }
 
     /// URL へ移動。成功は履歴に push・失敗はエラーページ（積まない）。
@@ -727,6 +793,7 @@ fn run_worker(rx: Receiver<Request>, proxy: EventLoopProxy<UserEvent>) {
                 w.add_bookmark();
                 None
             }
+            Request::PaintBand { scroll, view_h } => w.paint_band(scroll, view_h),
         };
         if let Some(ev) = ev {
             // 窓を閉じた直後は EventLoopClosed。握り潰し、次 recv の Err で収束
@@ -766,8 +833,14 @@ struct App {
     mods: ModifiersState,
     initial_url: String,
     // --- worker から来る表示状態 ---
-    /// 直近ページ Frame（blit・max_scroll・hit_link 用）
-    page_frame: Option<engine::Frame>,
+    /// 直近ページのレイアウト（max_scroll・hit_link 用の複製。画素は持たない）
+    page: Option<engine::Page>,
+    /// 今のページの帯（blit 用・roadmap/26 §3.4）
+    band: Option<Band>,
+    /// 今のページの番号（これと違う [`Band::gen`] の帯は捨てる）
+    page_gen: u64,
+    /// 帯の依頼を投げて結果待ち（依頼の flood を抑えるラッチ。リサイズと同じ形）
+    band_inflight: bool,
     scroll: f32,
     /// アドレスバー編集バッファ（表示元）
     address_input: String,
@@ -802,7 +875,10 @@ impl App {
             cursor: (0.0, 0.0),
             mods: ModifiersState::empty(),
             initial_url,
-            page_frame: None,
+            page: None,
+            band: None,
+            page_gen: 0,
+            band_inflight: false,
             scroll: 0.0,
             address_input: String::new(),
             address_dirty: false,
@@ -848,14 +924,14 @@ impl App {
     }
 
     fn max_scroll(&self) -> f32 {
-        let fh = self.page_frame.as_ref().map(|f| f.height).unwrap_or(0) as f32;
+        let fh = self.page.as_ref().map(|p| p.height).unwrap_or(0) as f32;
         (fh - self.view_height() as f32).max(0.0)
     }
 
     /// ページ座標クリックのヒットテスト → クリック結果（navigate or 同一ページアンカー）
     fn hit_link(&self, page_x: f32, page_y: f32) -> Option<ClickAction> {
-        let frame = self.page_frame.as_ref()?;
-        for l in &frame.links {
+        let page = self.page.as_ref()?;
+        for l in &page.links {
             if l.rect.contains(page_x, page_y) {
                 return Some(match l.anchor_y {
                     Some(y) => ClickAction::Anchor(y),
@@ -869,7 +945,7 @@ impl App {
     /// 未取得画像プレースホルダのヒットテスト → 対象ノード（architecture/01 §9）。
     /// リンク判定の後に呼ぶ（`<a><img></a>` は遷移が優先）。
     fn hit_image(&self, page_x: f32, page_y: f32) -> Option<usize> {
-        self.page_frame.as_ref()?.image_at(page_x, page_y)
+        self.page.as_ref()?.image_at(page_x, page_y)
     }
 
     // --- worker への依頼 ---
@@ -965,18 +1041,23 @@ impl App {
             let y = toolbar_h - 1;
             buf[(y * w) as usize..((y + 1) * w) as usize].fill(0x00888888);
         }
-        // ページ本体（スクロールオフセットからスライス blit）
-        if let Some(frame) = &self.page_frame {
+        // ページ本体（帯のうち見える範囲を blit。帯の外は白のまま＝次の帯を待つ）
+        if let Some(band) = &self.band {
             let scroll = self.scroll.max(0.0) as u32;
+            let (src_off, dst_y0) = if scroll >= band.y0 {
+                (scroll - band.y0, toolbar_h)
+            } else {
+                (0, toolbar_h.saturating_add(band.y0 - scroll))
+            };
             blit_rgba(
                 &mut buf,
                 w,
                 h,
-                &frame.pixels,
-                frame.width,
-                frame.height,
-                scroll,
-                toolbar_h,
+                &band.pixels,
+                band.width,
+                band.height,
+                src_off,
+                dst_y0,
                 h,
             );
         }
@@ -1017,7 +1098,7 @@ impl App {
                     match s.as_str() {
                         // ページ未表示での reload は worker 側 no-op で Rendered が
                         // 返らず loading が張りっぱなしになるため、guard で弾く
-                        "r" if self.page_frame.is_some() => {
+                        "r" if self.page.is_some() => {
                             self.address_dirty = false;
                             self.loading = true;
                             self.dispatch(Request::Reload { width, scale });
@@ -1039,7 +1120,7 @@ impl App {
                         // 全画像取得（architecture/02 §6.5）: Cmd+I=今回だけ /
                         // Cmd+Shift+I=この site を常に。未表示は no-op（LoadImage
                         // と同様 loading フラグは立てない＝素早い再 render）
-                        "i" | "I" if self.page_frame.is_some() => {
+                        "i" | "I" if self.page.is_some() => {
                             if self.mods.shift_key() {
                                 self.dispatch(Request::ToggleAutofetchSite {
                                     width,
@@ -1072,6 +1153,26 @@ impl App {
     fn scroll_by(&mut self, dy: f32) {
         let max = self.max_scroll();
         self.scroll = (self.scroll + dy).clamp(0.0, max);
+        self.ensure_band();
+    }
+
+    /// 見える範囲が今の帯からはみ出していたら、帯を頼む（roadmap/26 §3.4）。依頼中なら
+    /// 何もしない（結果が来たときにもう一度確かめる）。
+    fn ensure_band(&mut self) {
+        let Some(page) = &self.page else {
+            return;
+        };
+        let scroll = self.scroll.max(0.0) as u32;
+        let view_h = self.view_height();
+        let covered = self.band.as_ref().is_some_and(|b| {
+            b.gen == self.page_gen
+                && shellmin::band_covers(b.y0, b.height, scroll, view_h, page.height)
+        });
+        if covered || self.band_inflight {
+            return;
+        }
+        self.band_inflight = true;
+        self.dispatch(Request::PaintBand { scroll, view_h });
     }
 }
 
@@ -1130,7 +1231,8 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, _el: &ActiveEventLoop, ev: UserEvent) {
         match ev {
             UserEvent::Rendered {
-                frame,
+                page,
+                band,
                 page_url,
                 title,
                 reset_scroll,
@@ -1141,13 +1243,19 @@ impl ApplicationHandler<UserEvent> for App {
                 if !self.address_dirty {
                     self.address_input = self.page_url.clone();
                 }
-                self.page_frame = Some(frame);
+                self.page = Some(page);
+                self.page_gen = band.gen;
+                self.band = Some(band);
+                // 前のページへの帯の依頼の結果は gen で捨てる。ラッチはここで外し、今のページの
+                // 帯が見える範囲を覆うか確かめ直す
+                self.band_inflight = false;
                 if reset_scroll {
                     self.scroll = 0.0;
                 } else {
                     let max = self.max_scroll();
                     self.scroll = self.scroll.clamp(0.0, max);
                 }
+                self.ensure_band();
                 self.loading = false;
                 // リサイズ latch: 結果が来たので解除、保留があれば最新幅で再送
                 self.resize_inflight = false;
@@ -1155,6 +1263,14 @@ impl ApplicationHandler<UserEvent> for App {
                     self.resize_pending = false;
                     self.send_rerender();
                 }
+                self.request_redraw();
+            }
+            UserEvent::Band(band) => {
+                self.band_inflight = false;
+                if band.gen == self.page_gen {
+                    self.band = Some(band);
+                }
+                self.ensure_band();
                 self.request_redraw();
             }
             UserEvent::FontError { msg } => {
@@ -1220,6 +1336,7 @@ impl ApplicationHandler<UserEvent> for App {
                             // 同一ページアンカー: 再フェッチせずその場で絶対スクロール（architecture/01）
                             ClickAction::Anchor(y) => {
                                 self.scroll = y.clamp(0.0, self.max_scroll());
+                                self.ensure_band();
                             }
                         }
                         self.request_redraw();
@@ -1423,6 +1540,40 @@ mod tests {
         // 再起動相当
         let b2 = _p.worker();
         assert_eq!(b2.load_bookmarks().len(), 1);
+    }
+
+    /// 8,192px を超えるページも、帯の依頼で末尾まで描ける（roadmap/26 §3.4）。render の帯は
+    /// 直近の依頼の位置に置かれ、新しい render では gen が増える。
+    #[test]
+    fn worker_paints_bands_to_the_end_of_a_long_page() {
+        let _p = TestProfile::new("lb_shell_band");
+        let mut w = _p.worker();
+        let html = "<body style=\"margin:0\"><div style=\"margin:0 0 18000px 0\"></div>\
+            <div style=\"background-color:#00ff00\">末尾</div></body>";
+        let doc = w.engine.parse_html(html.as_bytes(), "https://t.jp/");
+        w.history.push(Entry { doc });
+        w.pos = 0;
+        let Some(UserEvent::Rendered { page, band, .. }) = w.make_rendered(200, 1.0, true) else {
+            panic!("expected Rendered");
+        };
+        assert!(page.height > 18_000, "高さ {}", page.height);
+        assert_eq!((band.gen, band.y0, band.height), (1, 0, 3 * INITIAL_VIEW_H));
+        assert_eq!(band.pixels.len(), (200 * band.height * 4) as usize);
+
+        let scroll = page.height - 100;
+        let Some(UserEvent::Band(b)) = w.paint_band(scroll, 100) else {
+            panic!("expected Band");
+        };
+        assert_eq!((b.gen, b.y0 + b.height), (1, page.height), "帯はページの下端に寄る");
+        assert!(shellmin::band_covers(b.y0, b.height, scroll, 100, page.height));
+        let row = ((b.height - 10) * 200 * 4) as usize;
+        assert_eq!(&b.pixels[row..row + 3], &[0, 0xFF, 0], "末尾の緑の箱");
+
+        // 再 render（scroll を保つ）は直近の依頼の位置に帯を置き、gen を増やす
+        let Some(UserEvent::Rendered { band, .. }) = w.make_rendered(200, 1.0, false) else {
+            panic!("expected Rendered");
+        };
+        assert_eq!((band.gen, band.y0), (2, b.y0));
     }
 
     /// about: ナビゲーションは履歴に積み reset_scroll=true の Rendered を返す

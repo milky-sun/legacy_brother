@@ -115,7 +115,9 @@ pub const MAX_LAYOUT_HEIGHT_PX: u32 = 1_000_000;
 
 /// [`Engine::layout_page`] の出力。レイアウトとディスプレイリストまでを全ページで持ち、
 /// 画素は持たない（帯は [`Engine::paint_band`] で描く——roadmap/26 §3.1）。座標はすべて
-/// 物理 px のページ座標。
+/// 物理 px のページ座標。shell は描画を別スレッドで行うとき、帯を描く側に原本を残して
+/// 当たり判定の側へ複製を渡してよい。
+#[derive(Clone)]
 pub struct Page {
     /// 倍率を掛けた後のディスプレイリスト
     list: paint::DisplayList,

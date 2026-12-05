@@ -93,7 +93,7 @@ fn push_image_placeholder(items: &mut Vec<DisplayItem>, r: Rect) {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum DisplayItem {
     Rect { rect: Rect, color: Color },
     Text {
@@ -109,7 +109,7 @@ pub enum DisplayItem {
     Image { rect: Rect, store: usize },
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct DisplayList {
     pub items: Vec<DisplayItem>,
 }
