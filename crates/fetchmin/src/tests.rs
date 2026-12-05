@@ -261,6 +261,19 @@ fn cookie_deserialize_tolerates_corruption() {
 }
 
 #[test]
+fn cookie_empty_path_overrides_earlier_path() {
+    // RFC 6265 §5.2.4・§5.3: 最後の Path が効き、空の Path は default-path を意味する
+    // （http-state PATH0030・T-19）。前の `/dog` を残すと /dog 以外へ送らなくなる。
+    let mut j = jar_at(NOW);
+    j.store_from(&url("http://e.com/cookie-parser"), "foo=bar; path=/dog; path=");
+    assert_eq!(j.header_for(&url("http://e.com/cookie-parser-result")).as_deref(), Some("foo=bar"));
+    // `/` で始まらない値も default-path
+    let mut j = jar_at(NOW);
+    j.store_from(&url("http://e.com/a/b"), "x=1; path=/a/b/c; path=rel");
+    assert_eq!(j.header_for(&url("http://e.com/a/z")).as_deref(), Some("x=1"));
+}
+
+#[test]
 fn cookie_send_order_path_then_created() {
     let mut j = jar_at(NOW);
     j.store_from(&url("https://e.com/a/b/"), "later=1; Path=/; Max-Age=100");

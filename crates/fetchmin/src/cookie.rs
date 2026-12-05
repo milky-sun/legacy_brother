@@ -510,9 +510,9 @@ fn parse_set_cookie(s: &str, url: &Url, now: u64) -> Option<Cookie> {
                 domain = Some(d);
             }
         } else if an.eq_ignore_ascii_case("path") {
-            if av.starts_with('/') && ctl_free(av) {
-                path = Some(String::from(av));
-            }
+            // RFC 6265 §5.2.4: 空や `/` で始まらない値は「default-path」を意味し、前の Path を
+            // **上書きする**（無視ではない・§5.3 は最後の Path を使う）。http-state PATH0030。
+            path = (av.starts_with('/') && ctl_free(av)).then(|| String::from(av));
         } else if an.eq_ignore_ascii_case("secure") {
             secure = true;
         } else if an.eq_ignore_ascii_case("httponly") {
