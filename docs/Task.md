@@ -390,12 +390,18 @@
 
 ### T-19 HTTP キャッシュと Cookie を httpwg cache-tests と WPT で測る
 
-- status: `open`
+- status: `done`（2026-12-05）
 - blockedBy: `—`
 - order: 19
 - 本文: どちらもテスト用サーバを立てて UA 側の振る舞いを観測する形式。fetchmin は host で単体の connector を差し替えられるので、テストサーバの応答を再生する harness を作れば実機なしで測れる。RFC 9111・6265 のうち実装した範囲で一致率を出す。
 - 受入: 範囲内の一致率と不一致の分類・起票
-- SoT: roadmap/06・本台帳
+- SoT: roadmap/25 §1・`tools/conformance.sh`（roadmap/06 は architecture/02 §5 へ昇格済み）
+- 結果 2026-12-05:
+  - 計測器: `tools/conformance/src/bin/cache.rs`（cache-tests のサーバ `handle-test.mjs` を模擬 Connector として再現し、模擬時刻で fetchmin の `fetch` を回す。判定の種類と依存は `results.mjs` に合わせた）と `cookies.rs`（http-state の parser テスト）。cache-tests の定義は JS なので `export_cache_tests.mjs`（node）で JSON にする。`conformance.sh` に組み込み、下限を固定した
+  - Cookie は WPT の `cookies/` を使わなかった（大半が `document.cookie` と fetch を使う JS のテストで、このブラウザでは走らない）。代わりに http-state の parser テストを使った
+  - 直したもの（fetchmin）: ①HTTP の日付を 3 形式だけ受ける（Cookie 用の寛容な解析で、不正な Expires を未来と読んでいた・required 8 件）②delta-seconds の桁あふれを 2^31 に・Age はリストの先頭・不正は無視（required 3 件）③保存時の年齢に apparent_age を入れる（check）④空の Cookie Path が前の Path を上書きする（http-state PATH0030）。計測器の誤り 1 件（キャッシュから返した要求の「前の応答ヘッダ」）も直した
+  - 残り: required の 1 件は、範囲外にした「ヘッダの保持」テストへの依存で不合格になるもの。optimal の 9 件（200 以外の heuristic キャッシュ 8・stale-while-revalidate 1）は 04_backlog「標準適合の残り」⑧へ。check（挙動の観察）は合否ではない
+- 実測 2026-12-05: Cookie 214/214（修正前 213）・optional 4/4・panic 0。HTTP キャッシュ required 67/68（修正前 55）・optimal 61/74（修正前 57）・check yes 23/56・panic 0。範囲外は cache-tests 480 件のうち 282 件（内訳は計測器の出力）。Expires の解析だけを元に戻すミュータントで required 59 となり、`conformance.sh` が下限割れで失敗することを確かめた。`tools/check.sh` 通過
 
 ### T-20 CSS 2.1 と Acid1/Acid2 で描画を測る（reftest）
 

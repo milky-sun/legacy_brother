@@ -144,9 +144,9 @@ fetchmin を分離せず httpmin に統合する案は却下: httpmin は「OS �
 
 **freshness**（RFC 9111 §4.2 のサブセット）:
 
-- lifetime＝`Cache-Control: max-age`（`s-maxage` は無視・共有キャッシュ向け）＞ `Expires - Date`（Date 欠落時は保存時刻で代用）＞ heuristic の優先順。
+- lifetime＝`Cache-Control: max-age`（`s-maxage` は無視・共有キャッシュ向け）＞ `Expires - Date`（Date 欠落時は保存時刻で代用）＞ heuristic の優先順。日付は RFC 9110 §5.6.7 の 3 形式（IMF-fixdate・rfc850・asctime）だけを受け、名前の大小文字だけは区別しない。不正な `Expires` は過去として扱う（RFC 9111 §5.3。Cookie の日付の寛容な解析は使わない）。`max-age` などの delta-seconds は数字だけを受け、桁あふれは 2^31 に丸める（§1.2.2・T-19）。
 - heuristic（明示が無く `Last-Modified` がある場合）: `(Date - Last-Modified) × 10%`・上限 `HEURISTIC_MAX_SECS = 24h`（慣行値）。**query 付き URL には heuristic を適用しない**（動的リソースの誤キャッシュ防護・明示 freshness のみ）。
-- age＝`(now - stored_at) + initial_age`（initial_age＝応答 `Age` ヘッダ値、無ければ 0。中間キャッシュ経由の過大フレッシュ判定を防ぐ）。
+- age＝`(now - stored_at) + initial_age`（initial_age＝max(受け取った時刻 − `Date`, `Age`)＝RFC 9111 §4.2.3 の corrected_initial_age。`Age` がリストなら先頭、不正なら無視。中間キャッシュ経由や古い `Date` の応答を過大に新鮮と見ない・T-19）。
 - `no-cache`／`max-age=0` は保存するが**常に検証してから使う**。`must-revalidate` は stale 時の検証必須（検証がネットエラーなら stale を出さずエラー——stale-if-error は実装しない。キャッシュは「速くする」だけで結果を変えない）。注: 現実装は**全エントリ**がこの挙動（stale＝必ず検証・エラー時 stale 不使用）のため must-revalidate は恒等＝予約フィールド。stale-if-error を導入する時に判定へ配線する。
 
 **lookup と検証**:
