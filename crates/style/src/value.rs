@@ -24,7 +24,9 @@ impl Color {
 /// font-size のみ先行適用（em 解決の基準づくり。親 font-size 基準）
 pub fn apply_font_size(value: &str, parent_px: f32, style: &mut ComputedStyle) {
     let v = value.trim();
-    if let Some(px) = parse_length(v, parent_px) {
+    if v.eq_ignore_ascii_case("inherit") {
+        style.font_size = parent_px;
+    } else if let Some(px) = parse_length(v, parent_px) {
         // 0 は有効（文字を描かない）。負値は不正な宣言として捨てる（CSS 2.1 §15.7）
         if px >= 0.0 {
             style.font_size = px;
@@ -63,9 +65,11 @@ pub fn apply_declaration(name: &str, value: &str, style: &mut ComputedStyle) {
             }
         }
         "font-size" => {} // 先行適用済み
-        "font-weight" => {
-            style.bold = matches!(value, "bold" | "bolder" | "600" | "700" | "800" | "900");
-        }
+        "font-weight" => match value.to_ascii_lowercase().as_str() {
+            "bold" | "bolder" | "600" | "700" | "800" | "900" => style.bold = true,
+            "normal" | "lighter" | "100" | "200" | "300" | "400" | "500" => style.bold = false,
+            _ => {} // 不正な値は無視（前の宣言を残す）
+        },
         "width" => {
             if let Some(pct) = value.strip_suffix('%') {
                 if let Ok(p) = pct.trim().parse::<f32>() {
@@ -151,6 +155,19 @@ fn apply_box_shorthand(value: &str, em: f32, edges: &mut Edges) {
 /// 数値は `[+-]?` の後に数字と小数点だけ（指数表記・`inf`・`NaN` は CSS 2.1 に無いので受けない。
 /// Rust の `f32::parse` はそれらを受けるので、前もって弾く）。T-20（WPT css/CSS2 の
 /// font-size-001〜102 は pt・pc・in などの 0 と負値を使う）。
+/// CSS の数（`[+-]?` 数字と小数点 1 つまで）。それ以外の字があれば None。
+fn parse_number(num: &str) -> Option<f32> {
+    let digits = num.strip_prefix(['+', '-']).unwrap_or(num);
+    if digits.is_empty()
+        || digits == "."
+        || digits.matches('.').count() > 1
+        || !digits.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+    {
+        return None;
+    }
+    num.parse().ok()
+}
+
 fn parse_length(value: &str, em: f32) -> Option<f32> {
     let v = value.trim();
     let split = v
@@ -158,11 +175,7 @@ fn parse_length(value: &str, em: f32) -> Option<f32> {
         .find(|&(i, c)| !(c.is_ascii_digit() || c == '.' || (i == 0 && (c == '+' || c == '-'))))
         .map_or(v.len(), |(i, _)| i);
     let (num, unit) = v.split_at(split);
-    let digits = num.trim_start_matches(['+', '-']);
-    if digits.is_empty() || digits == "." || digits.matches('.').count() > 1 {
-        return None;
-    }
-    let n: f32 = num.parse().ok()?;
+    let n = parse_number(num)?;
     let px_per_in = 96.0;
     let factor = match unit.to_ascii_lowercase().as_str() {
         "" if n == 0.0 => 0.0,
@@ -186,21 +199,46 @@ pub fn parse_color(value: &str) -> Option<Color> {
     if let Some(hex) = v.strip_prefix('#') {
         return parse_hex(hex);
     }
-    if let Some(inner) = v.strip_prefix("rgb(").and_then(|s| s.strip_suffix(')')) {
-        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
-        if parts.len() == 3 {
-            let r = parts[0].parse::<u8>().ok()?;
-            let g = parts[1].parse::<u8>().ok()?;
-            let b = parts[2].parse::<u8>().ok()?;
-            return Some(Color::rgb(r, g, b));
-        }
-        return None;
+    let lower = v.to_ascii_lowercase();
+    if let Some(inner) = lower.strip_prefix("rgb(").and_then(|s| s.strip_suffix(')')) {
+        return parse_rgb_args(inner);
     }
-    named_color(&v.to_ascii_lowercase())
+    named_color(&lower)
 }
 
-fn parse_hex(hex: &str) -> Option<Color> {
-    let h = hex.trim();
+/// `rgb()` の中身。3 つとも整数（0〜255 に丸める）か、3 つとも百分率（0〜100% に丸める）
+/// （CSS2.1 §4.3.6）。混在・個数違いは None。
+fn parse_rgb_args(inner: &str) -> Option<Color> {
+    let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let pct = parts[0].ends_with('%');
+    let mut ch = [0u8; 3];
+    for (out, p) in ch.iter_mut().zip(&parts) {
+        if p.ends_with('%') != pct {
+            return None;
+        }
+        *out = if pct {
+            let n = parse_number(p.strip_suffix('%')?)?;
+            (n.clamp(0.0, 100.0) * 255.0 / 100.0 + 0.5) as u8
+        } else {
+            let (neg, digits) = match p.as_bytes().first()? {
+                b'-' => (true, &p[1..]),
+                b'+' => (false, &p[1..]),
+                _ => (false, *p),
+            };
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            if neg { 0 } else { digits.parse::<u32>().map_or(255, |n| n.min(255) as u8) }
+        };
+    }
+    Some(Color::rgb(ch[0], ch[1], ch[2]))
+}
+
+/// `#` の直後から。`# ff0000` のように空白を挟んだものは受けない（CSS の hash は 1 トークン）。
+fn parse_hex(h: &str) -> Option<Color> {
     // マルチバイト文字での byte slice panic を防ぐ（`#あ` 等の敵対的入力。
     // ASCII 保証で len()==文字数となりスライス境界が安全——DEVELOPMENT §4.1）
     if !h.is_ascii() {
@@ -258,6 +296,29 @@ mod tests {
         assert_eq!(parse_color("#334488"), Some(Color::rgb(0x33, 0x44, 0x88)));
         assert_eq!(parse_color("red"), Some(Color::rgb(0xFF, 0, 0)));
         assert_eq!(parse_color("nosuch"), None);
+        assert_eq!(parse_color("# ff0000"), None, "# と桁の間に空白は置けない");
+    }
+
+    /// rgb() は整数（0〜255 に丸める）か百分率（0〜100%）。混在は無効（CSS2.1 §4.3.6）。
+    #[test]
+    fn rgb_integers_percentages_and_clamping() {
+        assert_eq!(parse_color("rgb(0%\n , 50%, 0%\n)"), Some(Color::rgb(0, 128, 0)));
+        assert_eq!(parse_color("RGB(-500, 128, -1)"), Some(Color::rgb(0, 128, 0)));
+        assert_eq!(parse_color("rgb(300, +1, 255)"), Some(Color::rgb(255, 1, 255)));
+        assert_eq!(parse_color("rgb(150%, -5%, 100%)"), Some(Color::rgb(255, 0, 255)));
+        assert_eq!(parse_color("rgb(0, 50%, 0)"), None);
+        assert_eq!(parse_color("rgb(0, 1.5, 0)"), None);
+        assert_eq!(parse_color("rgb(0, 0)"), None);
+    }
+
+    #[test]
+    fn font_weight_invalid_value_keeps_previous() {
+        let mut s = ComputedStyle::initial();
+        apply_declaration("font-weight", "bold", &mut s);
+        apply_declaration("font-weight", "heavy", &mut s);
+        assert!(s.bold);
+        apply_declaration("font-weight", "Normal", &mut s);
+        assert!(!s.bold);
     }
 
     #[test]

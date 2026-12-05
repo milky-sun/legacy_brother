@@ -149,12 +149,16 @@ fn compute_element(
     for (si, sheet) in sheets.iter().enumerate() {
         let origin = if si == 0 { 0u8 } else { 1u8 };
         for rule in &sheet.rules {
-            for sel in &rule.selectors {
-                if selector_matches(dom, id, el, sel) {
-                    for d in &rule.declarations {
-                        matched.push(((origin, sel.specificity(), order), d));
-                    }
-                    break; // 同一ルール内は最初にマッチしたセレクタで十分
+            // グループ内でマッチしたセレクタのうち最も高い詳細度を使う（CSS2.1 §6.4.3）
+            let spec = rule
+                .selectors
+                .iter()
+                .filter(|sel| selector_matches(dom, id, el, sel))
+                .map(Selector::specificity)
+                .max();
+            if let Some(spec) = spec {
+                for d in &rule.declarations {
+                    matched.push(((origin, spec, order), d));
                 }
             }
             order += 1;
@@ -176,9 +180,44 @@ fn compute_element(
         }
     }
     for (_, d) in &matched {
-        value::apply_declaration(&d.name, &d.value, &mut style);
+        if d.value.eq_ignore_ascii_case("inherit") {
+            inherit_property(&d.name, parent, &mut style);
+        } else {
+            value::apply_declaration(&d.name, &d.value, &mut style);
+        }
     }
     style
+}
+
+/// `inherit` は対応プロパティすべてで親の計算値を写す（CSS2.1 §6.2.1）。継承しない
+/// プロパティ（margin・width 等）にも明示の `inherit` は効く。font-size は先行パスの
+/// `apply_font_size` が扱う（ここで写すと後勝ちの順が崩れる）。
+fn inherit_property(name: &str, parent: &ComputedStyle, style: &mut ComputedStyle) {
+    match name {
+        "color" => style.color = parent.color,
+        "font-weight" => style.bold = parent.bold,
+        "display" => style.display = parent.display,
+        "background-color" | "background" => style.background = parent.background,
+        "width" => style.width = parent.width,
+        "margin" => style.margin = parent.margin,
+        "margin-top" => style.margin.top = parent.margin.top,
+        "margin-right" => style.margin.right = parent.margin.right,
+        "margin-bottom" => style.margin.bottom = parent.margin.bottom,
+        "margin-left" => style.margin.left = parent.margin.left,
+        "padding" => style.padding = parent.padding,
+        "padding-top" => style.padding.top = parent.padding.top,
+        "padding-right" => style.padding.right = parent.padding.right,
+        "padding-bottom" => style.padding.bottom = parent.padding.bottom,
+        "padding-left" => style.padding.left = parent.padding.left,
+        "border-width" => style.border_width = parent.border_width,
+        "border-color" => style.border_color = parent.border_color,
+        "border" => {
+            style.border_width = parent.border_width;
+            style.border_color = parent.border_color;
+        }
+        "border-collapse" => style.border_collapse = parent.border_collapse,
+        _ => {}
+    }
 }
 
 /// 子孫チェーンのマッチング。末尾 compound が対象要素、
@@ -380,6 +419,29 @@ mod tests {
         assert_eq!(b.color, Color::rgb(0x11, 0x22, 0x33));
         assert_eq!(b.font_size, 20.0);
         assert!(b.bold); // UA シートの b { font-weight: bold }
+    }
+
+    /// 明示の `inherit` は後勝ちの順で親の値に戻す（UA の b{bold} より詳細度の高い inherit）。
+    #[test]
+    fn explicit_inherit_takes_parent_value() {
+        let (d, s) = styled(
+            "<div><b>x</b></div>",
+            "div { font-size: 30px; margin: 7px } div b { font-weight: inherit; font-size: inherit; margin: inherit } b { font-size: 10px }",
+        );
+        let b = style_of(&d, &s, "b");
+        assert!(!b.bold);
+        assert_eq!(b.font_size, 30.0);
+        assert_eq!(b.margin.left, 7.0);
+    }
+
+    /// グループの詳細度はマッチしたうちの最大（先頭のセレクタではない）。
+    #[test]
+    fn group_uses_highest_matching_specificity() {
+        let (d, s) = styled(
+            "<p id=\"x\" class=\"c\">t</p>",
+            "p, #x { color: green } .c { color: red }",
+        );
+        assert_eq!(style_of(&d, &s, "p").color, Color::rgb(0, 0x80, 0));
     }
 
     #[test]
