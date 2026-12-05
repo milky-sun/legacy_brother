@@ -29,11 +29,13 @@
 
 extern crate alloc;
 
+pub mod band;
 pub mod bookmarks;
 pub mod history;
 pub mod persist;
 pub mod resource;
 
+pub use band::{band_around, band_covers, BAND_SCREENS};
 pub use bookmarks::{Bookmark, Bookmarks};
 pub use history::{HistoryLog, HistoryRecord, HISTORY_CAP};
 pub use persist::{load, save, update, Persisted};
