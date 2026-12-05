@@ -34,7 +34,9 @@ flowchart LR
 
 ## 3. CSS とスタイル解決 [2026-7-16-render-pipeline][2026-7-21-inline-style][2026-7-21-table-borders]
 
-- セレクタ: 型・クラス・ID・子孫結合子。詳細度による優先順位付け。
+- セレクタ: 型・クラス・ID・子孫結合子。詳細度による優先順位付け（グループはマッチしたうちの最大の詳細度）。
+- **CSS の回復規則は CSS 2.1 §4.2 に従う**（[`roadmap/25 §3`](../roadmap/25_conformance.md)）: `{` `}` `;` `,` は文字列・エスケープ・入れ子の括弧の外でだけ区切る。グループに構文として無効なセレクタ（空・`#1digit` など）があればルールごと捨て、構文は有効だが非対応のセレクタ（擬似クラス・属性・`+` `~`）はそのセレクタだけ捨てる。識別子のエスケープは復号する。名前が識別子でない・改行で閉じた文字列を含む・`!` の後が `important` でない宣言は捨てる。EOF で閉じていない括弧・ブロックは閉じたものとして読む。
+- 値: 長さは px・em・ex・in・cm・mm・pt・pc と単位無しの 0。色は `#rgb`・`#rrggbb`・`rgb()`（整数か百分率・範囲外は丸める）・名前。明示の `inherit` は対応プロパティすべてで親の値を写す。
 - プロパティ（対応セット）: `display`（block/inline/none）・`color`・`background-color`・`font-size`・`margin`/`padding`/`border`（幅と色）・`width`・`border-collapse`（collapse/separate・table の罫線モデル＝§4）。
 - **`style` 属性（インラインスタイル）を author 由来の最優先スタイルとして適用**する: `compute_element` が `el.attr("style")` を宣言ブロックとしてパースし（`css::parse_declarations`）、カスケードに **origin=2**（UA=0・author セレクタ=1 の上位）で注入する。同一 origin 内はソース左→右順を key で保証（ショートハンド→ロングハンド合成の後勝ちが崩れない）。`!important` は非対応（優先度の別軸・[`backlog`](../roadmap/04_backlog.md)）。
 - **外部 CSS を取得する**: `<link rel="stylesheet" href="…">` を文書の基底 URL で解決し Net で取得する（モダンサイトは外部 CSS が主流のため MVP 必須）。取得失敗・非 CSS 応答はそのシートを無視して継続する。
