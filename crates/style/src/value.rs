@@ -25,7 +25,8 @@ impl Color {
 pub fn apply_font_size(value: &str, parent_px: f32, style: &mut ComputedStyle) {
     let v = value.trim();
     if let Some(px) = parse_length(v, parent_px) {
-        if px > 0.0 {
+        // 0 は有効（文字を描かない）。負値は不正な宣言として捨てる（CSS 2.1 §15.7）
+        if px >= 0.0 {
             style.font_size = px;
         }
     } else if let Some(pct) = v.strip_suffix('%') {
@@ -145,19 +146,37 @@ fn apply_box_shorthand(value: &str, em: f32, edges: &mut Edges) {
     }
 }
 
-/// px・em・単位なし 0 を px へ（% は呼び手が個別処理）
+/// 長さ（CSS 2.1 §4.3.2）を px へ。単位は px・em・ex・in・cm・mm・pt・pc と単位なしの 0
+/// （% は呼び手が個別処理）。ex は字形の x 高さを測らず 0.5em とする（§4.3.2 が許す近似）。
+/// 数値は `[+-]?` の後に数字と小数点だけ（指数表記・`inf`・`NaN` は CSS 2.1 に無いので受けない。
+/// Rust の `f32::parse` はそれらを受けるので、前もって弾く）。T-20（WPT css/CSS2 の
+/// font-size-001〜102 は pt・pc・in などの 0 と負値を使う）。
 fn parse_length(value: &str, em: f32) -> Option<f32> {
     let v = value.trim();
-    if v == "0" {
-        return Some(0.0);
+    let split = v
+        .char_indices()
+        .find(|&(i, c)| !(c.is_ascii_digit() || c == '.' || (i == 0 && (c == '+' || c == '-'))))
+        .map_or(v.len(), |(i, _)| i);
+    let (num, unit) = v.split_at(split);
+    let digits = num.trim_start_matches(['+', '-']);
+    if digits.is_empty() || digits == "." || digits.matches('.').count() > 1 {
+        return None;
     }
-    if let Some(n) = v.strip_suffix("px") {
-        return n.trim().parse::<f32>().ok();
-    }
-    if let Some(n) = v.strip_suffix("em") {
-        return n.trim().parse::<f32>().ok().map(|x| x * em);
-    }
-    None
+    let n: f32 = num.parse().ok()?;
+    let px_per_in = 96.0;
+    let factor = match unit.to_ascii_lowercase().as_str() {
+        "" if n == 0.0 => 0.0,
+        "px" => 1.0,
+        "em" => em,
+        "ex" => em * 0.5,
+        "in" => px_per_in,
+        "cm" => px_per_in / 2.54,
+        "mm" => px_per_in / 25.4,
+        "pt" => px_per_in / 72.0,
+        "pc" => px_per_in / 6.0,
+        _ => return None,
+    };
+    Some(n * factor)
 }
 
 /// 色文字列（`#rgb`/`#rrggbb`/名前）→ Color。presentational 属性
@@ -239,6 +258,40 @@ mod tests {
         assert_eq!(parse_color("#334488"), Some(Color::rgb(0x33, 0x44, 0x88)));
         assert_eq!(parse_color("red"), Some(Color::rgb(0xFF, 0, 0)));
         assert_eq!(parse_color("nosuch"), None);
+    }
+
+    #[test]
+    fn length_units_and_number_syntax() {
+        let em = 16.0;
+        assert_eq!(parse_length("12px", em), Some(12.0));
+        assert_eq!(parse_length("2em", em), Some(32.0));
+        assert_eq!(parse_length("2ex", em), Some(16.0));
+        assert_eq!(parse_length("1in", em), Some(96.0));
+        assert_eq!(parse_length("72pt", em), Some(96.0));
+        assert_eq!(parse_length("1pc", em), Some(16.0));
+        assert!((parse_length("2.54cm", em).unwrap() - 96.0).abs() < 1e-3);
+        assert!((parse_length("25.4mm", em).unwrap() - 96.0).abs() < 1e-3);
+        for z in ["0", "+0", "-0", "0px", "-0pt", "+0em", "0.0in"] {
+            assert_eq!(parse_length(z, em), Some(0.0), "{z}");
+        }
+        assert_eq!(parse_length("-1px", em), Some(-1.0));
+        assert_eq!(parse_length(".5em", em), Some(8.0));
+        for bad in ["1", "px", "1e3px", "infpx", "NaNpx", "1..2px", "1 px", "12qq", "."] {
+            assert_eq!(parse_length(bad, em), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn font_size_zero_is_valid_negative_is_ignored() {
+        let mut st = ComputedStyle::initial();
+        apply_font_size("0", 16.0, &mut st);
+        assert_eq!(st.font_size, 0.0);
+        let mut st = ComputedStyle::initial();
+        let before = st.font_size;
+        apply_font_size("-1px", 16.0, &mut st);
+        assert_eq!(st.font_size, before, "負値は捨てる");
+        apply_font_size("12pt", 16.0, &mut st);
+        assert_eq!(st.font_size, 16.0);
     }
 
     #[test]
