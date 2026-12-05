@@ -291,12 +291,29 @@ pub fn rasterize(
     font: &mut FontCtx,
     images: &[imagedec::RgbaImage],
 ) -> (Vec<u8>, u32, bool) {
-    let width = width.max(1);
     let wanted = libm_ceil(content_height.max(1.0)) as u32;
     let truncated = wanted > MAX_PAGE_HEIGHT_PX;
     let height = wanted.min(MAX_PAGE_HEIGHT_PX);
-    let mut canvas = Canvas::new(width, height);
+    (rasterize_band(list, width, 0, height, font, images), height, truncated)
+}
+
+/// ページ座標 `y0` から高さ `height` の帯だけを RGBA に描く（roadmap/26 §3.2）。
+///
+/// 各命令の画素座標はページ座標で求めてから `y0` を引く（整数のずれなので丸めと交換でき、
+/// 帯は全ページを描いて切り出したものと画素単位で一致する）。帯と交わらない文字は描かない。
+/// 高さ上限は掛けない（呼び手が帯の大きさを決める）。戻り値は `width × height × 4` バイト
+/// （幅・高さの 0 は 1 とみなす）。
+pub fn rasterize_band(
+    list: &DisplayList,
+    width: u32,
+    y0: u32,
+    height: u32,
+    font: &mut FontCtx,
+    images: &[imagedec::RgbaImage],
+) -> Vec<u8> {
+    let mut canvas = Canvas::new(width.max(1), height.max(1), y0);
     canvas.fill(Color::WHITE);
+    let (top, bottom) = (y0 as f32, y0.saturating_add(height) as f32);
     for item in &list.items {
         match item {
             DisplayItem::Rect { rect, color } => canvas.fill_rect(*rect, *color),
@@ -308,6 +325,11 @@ pub fn rasterize(
                 bold,
                 color,
             } => {
+                // グリフは baseline の上に最大で文字の大きさ程度・下に字の降り分が出る。
+                // 余裕を持って [baseline − 2×size, baseline + size] を縦の範囲とみなす
+                if *baseline + *size < top || *baseline - 2.0 * *size > bottom {
+                    continue;
+                }
                 draw_text(&mut canvas, font, text, *x, *baseline, *size, *bold, *color);
             }
             DisplayItem::Image { rect, store } => {
@@ -318,7 +340,7 @@ pub fn rasterize(
             }
         }
     }
-    (canvas.pixels, height, truncated)
+    canvas.pixels
 }
 
 /// 最近傍スケーリングで RGBA 画像を矩形へ blit（α はカバレッジ合成）。
@@ -327,9 +349,8 @@ fn draw_image(canvas: &mut Canvas, img: &imagedec::RgbaImage, r: Rect) {
         return;
     }
     let x0 = r.x.max(0.0) as u32;
-    let y0 = r.y.max(0.0) as u32;
     let x1 = (r.x + r.w).max(0.0).min(canvas.width as f32) as u32;
-    let y1 = (r.y + r.h).max(0.0).min(canvas.height as f32) as u32;
+    let (y0, y1) = canvas.rows(r);
     for dy in y0..y1 {
         // 目標矩形内の相対位置 → ソース行（最近傍）
         let ty = ((dy as f32 - r.y) / r.h).clamp(0.0, 1.0);
@@ -345,7 +366,7 @@ fn draw_image(canvas: &mut Canvas, img: &imagedec::RgbaImage, r: Rect) {
             match px[3] {
                 0 => {}
                 0xFF => {
-                    let di = ((dy * canvas.width + dx) * 4) as usize;
+                    let di = (((dy - canvas.oy) * canvas.width + dx) * 4) as usize;
                     canvas.pixels[di] = c.r;
                     canvas.pixels[di + 1] = c.g;
                     canvas.pixels[di + 2] = c.b;
@@ -367,19 +388,32 @@ fn libm_ceil(v: f32) -> f32 {
     }
 }
 
+/// 描画先。`oy` は帯の上端のページ座標（全ページなら 0）。描画命令はページ座標で受け、
+/// 画素の行は `oy` を引いて書く。
 struct Canvas {
     pixels: Vec<u8>,
     width: u32,
     height: u32,
+    oy: u32,
 }
 
 impl Canvas {
-    fn new(width: u32, height: u32) -> Self {
+    fn new(width: u32, height: u32, oy: u32) -> Self {
         Canvas {
             pixels: alloc::vec![0; (width as usize) * (height as usize) * 4],
             width,
             height,
+            oy,
         }
+    }
+
+    /// 矩形が覆う行（ページ座標・半開区間）を帯に切り詰める。丸めは全ページ描画と同じ
+    /// （負は 0・切り捨て）で、切り詰めは丸めの後に行う。
+    fn rows(&self, r: Rect) -> (u32, u32) {
+        let end = self.oy.saturating_add(self.height);
+        let y0 = (r.y.max(0.0) as u32).max(self.oy);
+        let y1 = ((r.y + r.h).max(0.0) as u32).min(end);
+        (y0, y1.max(y0))
     }
 
     fn fill(&mut self, c: Color) {
@@ -396,12 +430,11 @@ impl Canvas {
             return;
         }
         let x0 = r.x.max(0.0) as u32;
-        let y0 = r.y.max(0.0) as u32;
         let x1 = (r.x + r.w).max(0.0).min(self.width as f32) as u32;
-        let y1 = (r.y + r.h).max(0.0).min(self.height as f32) as u32;
+        let (y0, y1) = self.rows(r);
         for y in y0..y1 {
             for x in x0..x1 {
-                let i = ((y * self.width + x) * 4) as usize;
+                let i = (((y - self.oy) * self.width + x) * 4) as usize;
                 self.pixels[i] = c.r;
                 self.pixels[i + 1] = c.g;
                 self.pixels[i + 2] = c.b;
@@ -410,8 +443,9 @@ impl Canvas {
         }
     }
 
-    /// カバレッジ α ブレンドで 1 ピクセル描く
+    /// カバレッジ α ブレンドで 1 ピクセル描く（`y` はページ座標）
     fn blend(&mut self, x: i64, y: i64, c: Color, cov: u8) {
+        let y = y - self.oy as i64;
         if x < 0 || y < 0 || x >= self.width as i64 || y >= self.height as i64 {
             return;
         }
@@ -745,5 +779,50 @@ mod tests {
         let n = font.cache_len();
         let _ = font.char_advance('a', 16.0, false);
         assert_eq!(font.cache_len(), n);
+    }
+
+    /// 帯の描画は、全ページを描いて同じ行を切り出したものと画素単位で一致する（roadmap/26 §3.2）。
+    /// 端数の座標の矩形・帯の境目を跨ぐ文字・半透明の画素を持つ画像で、いくつかの y0 を試す。
+    #[test]
+    fn band_equals_slice_of_full_page() {
+        let Some(mut font) = load_font() else {
+            eprintln!("skip: フォント無し");
+            return;
+        };
+        let mut items = Vec::new();
+        for k in 0..12 {
+            let y = k as f32 * 13.37;
+            items.push(DisplayItem::Rect {
+                rect: Rect { x: 3.5, y, w: 40.25, h: 7.6 },
+                color: Color::rgb(0x10 * k as u8, 0x80, 0x40),
+            });
+            items.push(DisplayItem::Text {
+                text: String::from("Agあ永"),
+                x: 50.0,
+                baseline: y + 11.3,
+                size: 14.0,
+                bold: k % 2 == 0,
+                color: Color::rgb(0, 0, 0x90),
+            });
+        }
+        items.push(DisplayItem::Image { rect: Rect { x: 10.0, y: 40.4, w: 30.0, h: 50.3 }, store: 0 });
+        let img = imagedec::RgbaImage {
+            width: 2,
+            height: 2,
+            pixels: alloc::vec![255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 0, 9, 9, 9, 255],
+        };
+        let dl = DisplayList { items };
+        let (w, page_h) = (120u32, 170u32);
+        let (full, h, _) = rasterize(&dl, w, page_h as f32, &mut font, core::slice::from_ref(&img));
+        assert_eq!(h, page_h);
+        let row = (w * 4) as usize;
+        for (y0, bh) in [(0u32, 170u32), (1, 30), (13, 17), (40, 51), (95, 75), (150, 40), (169, 1)] {
+            let band = rasterize_band(&dl, w, y0, bh, &mut font, core::slice::from_ref(&img));
+            assert_eq!(band.len(), row * bh as usize);
+            let in_page = bh.min(page_h - y0) as usize;
+            let want = &full[y0 as usize * row..(y0 as usize + in_page) * row];
+            assert!(band[..in_page * row] == *want, "y0={y0} h={bh} で全ページの切り出しと違う");
+            assert!(band[in_page * row..].iter().all(|&b| b == 0xFF), "ページの下は白");
+        }
     }
 }
