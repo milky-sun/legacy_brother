@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# 公開の適合テスト集で core crate の一致数を測り、下限を割っていないか確かめる（docs/Task.md T-15・T-19）。
+# 公開の適合テスト集で core crate の一致数を測り、下限を割っていないか確かめる（docs/Task.md T-15・T-19・T-20）。
 #
 # テスト集は repo に取り込まない（WPT の tree テストだけで数 MB・ライセンス表記が増える）。代わりに
 # **版を固定して** tools/conformance/.data/ へ取る（初回だけネットワークが要る・2 回目以降は再利用）。
 # ネットワークが要るので tools/check.sh には入れない。core crate（urlmin・charsetmin・html）を
-# 変えたら手で回す。fetchmin（HTTP キャッシュ・Cookie）を変えたときも回す。cache-tests の
+# 変えたら手で回す。fetchmin（HTTP キャッシュ・Cookie）と css・style・layout・paint（WPT css/CSS2
+# reftest）を変えたときも回す。cache-tests の
 # テスト定義は JS なので、JSON への書き出しに node が要る。
 #
 #   bash tools/conformance.sh          # URL・文字コード・HTML を測って下限と比べる
@@ -31,6 +32,7 @@ MIN_HTML_TREE=583     # WPT tree construction 範囲内 992 件のうち一致
 MIN_COOKIE_OK=214     # http-state parser 範囲内 214 件のうち一致（2026-12-05）
 MIN_CACHE_REQ=67      # cache-tests 範囲内の required 68 件のうち合格（2026-12-05）
 MIN_CACHE_OPT=61      # cache-tests 範囲内の optimal 74 件のうち合格（2026-12-05）
+MIN_CSS_OK=122        # WPT css/CSS2 reftest 範囲内 213 件のうち一致（2026-12-05）
 
 fetch() { # url → path（無ければ取る）
   [ -s "$2" ] && return 0
@@ -55,6 +57,13 @@ if [ ! -d "$DATA/wpt-parsing" ]; then
   git -C "$DATA/wpt-parsing" sparse-checkout set html/syntax/parsing/resources
   git -C "$DATA/wpt-parsing" fetch -q --depth 1 --filter=blob:none https://github.com/web-platform-tests/wpt.git "$WPT_SHA"
   git -C "$DATA/wpt-parsing" checkout -q FETCH_HEAD
+fi
+if [ ! -d "$DATA/wpt-css2" ]; then
+  # reftest は css/CSS2 と、テストが読む /fonts/（Ahem.ttf・ahem.css）を使う（約 90 MB）
+  git init -q "$DATA/wpt-css2"
+  git -C "$DATA/wpt-css2" sparse-checkout set css/CSS2 fonts
+  git -C "$DATA/wpt-css2" fetch -q --depth 1 --filter=blob:none https://github.com/web-platform-tests/wpt.git "$WPT_SHA"
+  git -C "$DATA/wpt-css2" checkout -q FETCH_HEAD
 fi
 if [ ! -d "$DATA/cache-tests" ]; then
   git init -q "$DATA/cache-tests"
@@ -89,6 +98,7 @@ echo "== 文字コード（charsetmin × WHATWG 参照 decoder）"; run ./target
 echo "== HTML（html × html5lib-tests・WPT）";        run ./target/release/html "$DATA"
 echo "== Cookie（fetchmin × http-state parser）";     run ./target/release/cookies "$DATA/http-state/tests/data/parser.json"
 echo "== HTTP キャッシュ（fetchmin × cache-tests）";   run ./target/release/cache "$DATA/cache-tests.json"
+echo "== CSS 描画（engine × WPT css/CSS2 reftest）";  run ./target/release/reftest "$DATA/wpt-css2/css/CSS2" "$DATA/wpt-css2/fonts/Ahem.ttf"
 
 val() { # 無い key は -1（下限比較で必ず NG になる）
   local v; v=$({ echo "$scores" | tr ' ' '\n' | grep "^$1=" || true; } | cut -d= -f2)
@@ -112,6 +122,9 @@ check cookie_panic  "$(val cookie_panic)" "= 0"                       "$([ "$(va
 check cache_req_ok  "$(val cache_req_ok)" ">= $MIN_CACHE_REQ / $(val cache_req_total)" "$([ "$(val cache_req_ok)" -ge $MIN_CACHE_REQ ] && echo 1 || echo 0)"
 check cache_opt_ok  "$(val cache_opt_ok)" ">= $MIN_CACHE_OPT / $(val cache_opt_total)" "$([ "$(val cache_opt_ok)" -ge $MIN_CACHE_OPT ] && echo 1 || echo 0)"
 check cache_panic   "$(val cache_panic)"  "= 0"                       "$([ "$(val cache_panic)" -eq 0 ] && echo 1 || echo 0)"
+check css_ok        "$(val css_ok)"       ">= $MIN_CSS_OK / $(val css_total)" "$([ "$(val css_ok)" -ge $MIN_CSS_OK ] && echo 1 || echo 0)"
+check css_panic     "$(val css_panic)"    "= 0"                       "$([ "$(val css_panic)" -eq 0 ] && echo 1 || echo 0)"
+check css_slow      "$(val css_slow)"     "= 0・2 秒を超えた件数"        "$([ "$(val css_slow)" -eq 0 ] && echo 1 || echo 0)"
 
 if [ "${1:-}" = "--tls" ]; then
   echo "== TLS（hal-host × badssl.com・下限なし）"
