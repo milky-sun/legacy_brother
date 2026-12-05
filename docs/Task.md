@@ -405,12 +405,19 @@
 
 ### T-20 CSS 2.1 と Acid1/Acid2 で描画を測る（reftest）
 
-- status: `open`
+- status: `done`（2026-12-05）
 - blockedBy: `—`
 - order: 20
 - 本文: 描画の適合は reftest（期待画像との比較）で測る。shell-host で Frame を画像に書き出す経路を作るところから。マージン相殺の非対応など**意図的な簡略**が多いので、通らないケースを「宣言済みの簡略」と「バグ」に分けるのが主目的。Acid2 は全体像の目安として 1 枚撮る。
 - 受入: reftest の harness・CSS 2.1 の範囲内の一致率・バグに分類したものの起票
 - SoT: architecture/01 §3〜§4・本台帳
+- 結果 2026-12-05:
+  - 計測器: `tools/conformance/src/bin/reftest.rs`（WPT `css/CSS2` の reftest。テストと参照を engine で CSS 幅 800・倍率 1 で描き、800×600 を画素で比べる。書体は全テスト Ahem）。範囲は engine の対応セットだけでできたテスト（非対応プロパティ・`>` `+` `~` `:` `[` `*`・@font-face 以外の @ 規則・script・flags=http は範囲外。EOF で閉じていないブロックの中身も調べる）。`conformance.sh` に組み込み、下限を固定した。範囲外は 6,305 件のうち 6,092 件（多い理由: 非対応セレクタ 3,951・height 3,726・position 1,421・font 1,289）
+  - 直したもの（バグ・すべてこの task で直した）: css ①区切りを文字列・エスケープ・入れ子の外だけにする（`color{;color:red}`・`\/*`）②構文として無効なセレクタ（`body,,div`・`#1digit`・`.6ident`）でルールごと捨てる ③識別子のエスケープの復号 ④改行で閉じた文字列・`! fail` の宣言を捨てる ⑤EOF で括弧を閉じる。style ⑥長さの単位 ex・in・cm・mm・pt・pc と font-size: 0 ⑦rgb() の百分率とクランプ・`# ff0000` の拒否 ⑧font-weight の不正な値と明示の `inherit` ⑨グループの詳細度を「マッチしたうちの最大」に
+  - 残りの不一致 91 件の分類（すべて宣言済みの簡略か範囲の外の前提）: **縦の間隔だけ違う 61 件**（マージンの相殺をしない。syntax 43・selectors 15・cascade 2・media 1。修正が当たって色が合ったテストの多くがここへ移った）→ 裁定待ち T-20-1。そのほか 30 件: display の inline-block・table-*（box-display 5・color/font-family-applies-to 11・normal-flow 3・visuren 1）・block-in-inline と split-inner-inline 2・背景画像 `url()` 5・text-indent の参照（参照側が非対応の寸法を使う）2・XHTML の大文字小文字の区別 1（case-sensitive-007＝engine は全文書を HTML として読む）
+  - Acid1/Acid2 を `render_fixture` で 1 枚ずつ撮った（画像は repo に入れない）。Acid1: float を持たないので箱が縦に積まれる（色・枠・余白・文字は出る）。Acid2: 顔は描けない（position・float・height・`:hover` などが非対応）。赤い面と「ERROR」が見え、全体像の目安としては「CSS2.1 の配置モデルの大半が無い」状態
+- 実測 2026-12-05: 範囲内 213 件のうち一致 122（計測開始時 83・単位の修正で 118・構文の修正で 122）・panic 0・2 秒超 0。`tools/check.sh`・`tools/conformance.sh` 通過
+- pending: [`pending-decision/T-20-1.md`](../pending-decision/T-20-1.md)（ブロックの縦マージンの相殺を入れるか）
 
 ## 判断待ち
 
