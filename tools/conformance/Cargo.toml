@@ -18,6 +18,8 @@ hal = { path = "../../crates/hal" }
 hal-host = { path = "../../crates/hal-host" }
 fetchmin = { path = "../../crates/fetchmin" }
 httpmin = { path = "../../crates/httpmin" }
+engine = { path = "../../crates/engine" }
+png = "0.18"
 serde_json = "1"
 
 [workspace]
