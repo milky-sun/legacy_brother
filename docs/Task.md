@@ -110,12 +110,14 @@
 
 ### T-32 ブロックの縦マージンの相殺（CSS 2.1 §8.3.1）
 
-- status: `open`
+- status: `done`（2026-12-12）
 - blockedBy: `—`
 - order: 12
 - 本文: T-20-1 の判断（T-20 の本文）。engine はブロックの縦マージンを足し算で積むので、`p` の段落が続くと間がブラウザの約 2 倍になる。§8.3.1 のうち float・clearance に関わらない部分を入れる: 隣り合う兄弟・親（border・padding・高さの指定が無いとき）と最初/最後の子・空のブロックの上下。負のマージンは「正の最大＋負の最小（絶対値の最大）」。ルート要素（`html`）と、新しい block formatting context を作る箱（table のセル・`overflow` が visible でない箱）は子と相殺しない
 - 受入: ①layout の単体テスト（兄弟・親子・空・負・border で止まる）②WPT css/CSS2 reftest の一致数が 122 から増え、`conformance.sh` の下限を上げる③画像の取得前後でレイアウトが跳ねない約束（architecture/01 §9）のテストが通る ④`tools/check.sh` 通過 ⑤architecture/01 §4 に書く
 - SoT: architecture/01 §4
+- 結果 2026-12-12: `layout` に `Collapse`（相殺中のマージン＝正の最大と負の最小）と `Flow`（置いた中身の下端・まだ相殺できるマージン・入口のマージンを確定した値）を入れ、`layout_children`・`layout_block` が相殺中のマージンを持ち回す形にした。上端の開いた箱は上マージンを子へ持ち込み、最初に中身（行・閉じた箱・表）を置いたところで確定する（border-box の上端＝そこ）。表は兄弟とだけ相殺し、セルの中は BFC。architecture/01 §4・GLOSSARY `margin-collapse`・roadmap/25
+- 実測 2026-12-12: layout の単体テスト 6 件を足した（兄弟・負・親子と border で止まる・空の箱の素通り・body と最初の子／html で止まる・表）。`block_stacking_with_margins` の期待値を 27・44 → 22・39 に直した（積み上げ → 相殺）。reftest の一致 122 → **182 / 213**（見込みの最大 61 件のうち 60 件）・panic 0。`conformance.sh` の下限を 182 に上げた。`tools/check.sh`・workspace のテスト（画像の取得前後で跳ねない約束を含む）通過。見本のページ（見出し・段落・リスト・背景つき div・枠つき div）を `render_fixture` で撮り、ページの高さ 513 → 409px・背景つき div はマージンが外へ出て、枠つき div は中に残ることを目で確かめた
 
 ### T-28 フォーム・POST と Referer
 

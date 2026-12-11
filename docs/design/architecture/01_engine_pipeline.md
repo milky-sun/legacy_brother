@@ -43,9 +43,10 @@ flowchart LR
 - **UA 既定スタイルシートを内蔵**。内容: `body` margin 8px / `h1`〜`h6` の font-size 段階（2.0/1.5/1.17/1.0/0.83/0.67 em 相当）・太字・上下マージン / `p`・`ul` の上下マージン / `li` の字下げ / `a` は色 #0000EE（`text-decoration` 未対応のため下線なし・色のみ）。
 - カスケード順: UA 既定 → 文書順（`<link>`・`<style>` の出現順）。継承プロパティ（`color`・`font-size`）は親から伝播。
 
-## 4. レイアウト [2026-7-16-render-pipeline][2026-7-16-cjk-text][2026-7-21-table-layout][2026-7-21-kinsoku][2026-7-21-images][2026-7-21-table-borders][2026-7-21-table-rowspan][2026-12-5-lazy-resources]
+## 4. レイアウト [2026-7-16-render-pipeline][2026-7-16-cjk-text][2026-7-21-table-layout][2026-7-21-kinsoku][2026-7-21-images][2026-7-21-table-borders][2026-7-21-table-rowspan][2026-12-5-lazy-resources][2026-12-12-margin-collapse]
 
 - **ブロック整形**: 縦積み・ボックスモデル（margin/border/padding/content）。`width` 指定と auto。
+- **縦マージンの相殺**（CSS 2.1 §8.3.1・2026-12-12）: 隣り合う兄弟の下・上マージン、親と最初・最後の子のマージン（親のその辺に border・padding が無いとき）、中身も border・padding も無い箱の上下のマージンを 1 つにする。値は「正の最大＋負の最小」。ルート要素（`html`）と表のセルは中と相殺しない（新しい block formatting context）。表のマージンは兄弟・親と相殺する。float・clearance・`height` は engine に無いので、その規則は持たない。実装は `layout` の `Collapse`（相殺中のマージンを兄弟・親子の間で持ち回し、最初に中身を置いたところで確定する）
 - **インライン整形**: テキストと inline 要素を行ボックスに詰め、行送りする。
 - **折り返しは Latin/CJK 混在対応**: Latin は単語単位（空白区切り）、CJK は文字単位で折れる。判定はコードポイント範囲（CJK 統合漢字・かな・全角記号）で行う。
 - **禁則処理（日本語組版・JIS X 4051 主要サブセット）**: 行頭禁則（句読点 `。、`・閉じ括弧・小書き仮名・長音等）は**ぶら下げ**（overflow 許容で改行しない）、行末禁則（開き括弧 `（「『` 等）は末尾の連続禁則文字を**次行へ追い出す**。禁則文字は全て CJK 範囲ゆえ ASCII 記号は非該当（Latin 折り返し不変）。分離禁則・追い込みは非対応（[`backlog`](../roadmap/04_backlog.md)）。
