@@ -87,8 +87,9 @@ fn main() {
 /// （HiDPI のモニタ跨ぎで scale が変わるため worker に状態を持たせず UI が真）。
 enum Request {
     /// url は UI 正規化済みの確定 URL（scheme 補完・trim 済み）
-    /// `from_page`＝ページの中のリンクからの移動（今の文書を参照元にする＝Referer・roadmap/27 §3）
-    Navigate { url: String, from_page: bool, width: u32, scale: f32 },
+    /// `from_doc`＝ページの中のリンクからの移動で、クリックしたときの文書の通し番号
+    /// （その文書がまだ表示中なら参照元にする＝Referer・roadmap/27 §3）。入力などは None
+    Navigate { url: String, from_doc: Option<u32>, width: u32, scale: f32 },
     Reload { width: u32, scale: f32 },
     Back { width: u32, scale: f32 },
     Forward { width: u32, scale: f32 },
@@ -105,9 +106,9 @@ enum Request {
     /// 現ページをブックマークへ（worker の display_doc identity を使う）
     AddBookmark,
     /// フォーム部品を押した（architecture/01 §4 forms-get）。node は engine の arena index
-    ActivateControl { node: usize, width: u32, scale: f32 },
+    ActivateControl { at: engine::ControlRef, width: u32, scale: f32 },
     /// 文字入力の値を変える。`submit` なら続けて form を送る（Enter）
-    SetControlValue { node: usize, value: String, submit: bool, width: u32, scale: f32 },
+    SetControlValue { at: engine::ControlRef, value: String, submit: bool, width: u32, scale: f32 },
 }
 
 /// worker → UI（EventLoopProxy の user event。すべて Send）
@@ -126,7 +127,7 @@ enum UserEvent {
     /// 自動操作の tick（`LB_AUTOSHOT` のときだけ送られる）
     AutoTick,
     /// 文字入力を押した: UI はキー入力をこの欄へ向ける（Enter で送信・Esc で終える）
-    EditControl { node: usize, value: String },
+    EditControl { at: engine::ControlRef, value: String },
 }
 
 /// 自動操作の命令（1 行 1 命令・`#` 以降は注釈）。座標は物理 px。
@@ -397,37 +398,27 @@ impl EngineWorker {
         })
     }
 
-    /// フォーム部品を押した（architecture/01 §4 forms-get）。判定は engine の
-    /// `activate_control`（Android と同じ）。選択（select）は押すたびに次の選択肢へ進める
-    /// （host は選択の一覧を出さない簡略）。送信は GET の URL へ移動するだけ
-    fn activate_control(&mut self, node: usize, width: u32, scale: f32) -> Option<UserEvent> {
+    /// フォーム部品を押した（architecture/01 §4 forms-get）。解釈は `shellmin::press_control`
+    /// （Android と同じ）。`at` の文書がもう表示中でなければ何もしない（読込中・戻った後）
+    fn activate_control(
+        &mut self,
+        at: engine::ControlRef,
+        width: u32,
+        scale: f32,
+    ) -> Option<UserEvent> {
         let doc = self
             .overlay
             .as_mut()
             .or_else(|| self.history.get_mut(self.pos).map(|e| &mut e.doc))?;
-        match self.engine.activate_control(doc, node) {
-            engine::ControlAction::EditText { value, .. } => {
-                Some(UserEvent::EditControl { node, value })
-            }
-            engine::ControlAction::Choose { options, selected } => {
-                self.engine.select_option(doc, node, (selected + 1) % options.len().max(1));
-                self.make_rendered(width, scale, false)
-            }
-            engine::ControlAction::Changed => self.make_rendered(width, scale, false),
-            engine::ControlAction::Navigate(url) => self.navigate_from_page(&url, width, scale),
-            engine::ControlAction::Unsupported => {
-                eprintln!("フォーム: この送信は未対応（POST など）");
-                self.make_rendered(width, scale, false)
-            }
-            engine::ControlAction::None => None,
-        }
+        let step = shellmin::press_control(&self.engine, doc, at);
+        self.form_step(step, at, width, scale)
     }
 
     /// 文字入力の値を変え、`submit` なら form を送る（Enter＝implicit submission）。
     /// 値は Document の DOM に残るので、戻るで戻ったときも入力が見える
     fn set_control_value(
         &mut self,
-        node: usize,
+        at: engine::ControlRef,
         value: &str,
         submit: bool,
         width: u32,
@@ -437,19 +428,29 @@ impl EngineWorker {
             .overlay
             .as_mut()
             .or_else(|| self.history.get_mut(self.pos).map(|e| &mut e.doc))?;
-        self.engine.set_control_value(doc, node, value);
-        if submit {
-            match self.engine.submit_form(doc, node) {
-                engine::ControlAction::Navigate(url) => {
-                    return self.navigate_from_page(&url, width, scale)
-                }
-                engine::ControlAction::Unsupported => {
-                    eprintln!("フォーム: この送信は未対応（POST など）")
-                }
-                _ => {}
+        let step = shellmin::commit_text(&self.engine, doc, at, value, submit);
+        self.form_step(step, at, width, scale)
+    }
+
+    fn form_step(
+        &mut self,
+        step: shellmin::FormStep,
+        at: engine::ControlRef,
+        width: u32,
+        scale: f32,
+    ) -> Option<UserEvent> {
+        match step {
+            shellmin::FormStep::Edit { value, .. } => Some(UserEvent::EditControl { at, value }),
+            shellmin::FormStep::Rerender => self.make_rendered(width, scale, false),
+            shellmin::FormStep::Navigate(url) => {
+                self.navigate_from_page(&url, Some(at.doc), width, scale)
             }
+            shellmin::FormStep::Unsupported => {
+                eprintln!("フォーム: この送信は未対応（POST など）");
+                None
+            }
+            shellmin::FormStep::Nothing => None,
         }
-        self.make_rendered(width, scale, false)
     }
 
     /// URL へ移動。成功は履歴に push・失敗はエラーページ（積まない）。
@@ -458,12 +459,23 @@ impl EngineWorker {
         self.navigate_with(url, None, width, scale)
     }
 
-    /// ページの中のリンク・フォームからの移動。履歴の今の文書（エラーページ・同意ページの上では
-    /// 付けない）の最終 URL を参照元にする（Referer・roadmap/27 §3。送るかは Net の規則）
-    fn navigate_from_page(&mut self, url: &str, width: u32, scale: f32) -> Option<UserEvent> {
-        let referrer = match self.overlay {
-            Some(_) => None,
-            None => self.history.get(self.pos).map(|e| e.doc.final_url.clone()),
+    /// ページの中のリンク・フォームからの移動。`from_doc`（クリックしたときの文書）が今も
+    /// 履歴の表示中の文書なら、その最終 URL を参照元にする（Referer・roadmap/27 §3。送るかは
+    /// Net の規則）。エラーページ・同意ページの上、読込中に文書が替わった後は付けない
+    fn navigate_from_page(
+        &mut self,
+        url: &str,
+        from_doc: Option<u32>,
+        width: u32,
+        scale: f32,
+    ) -> Option<UserEvent> {
+        let referrer = match (&self.overlay, from_doc) {
+            (None, Some(serial)) => self
+                .history
+                .get(self.pos)
+                .filter(|e| e.doc.serial == serial)
+                .map(|e| e.doc.final_url.clone()),
+            _ => None,
         };
         self.navigate_with(url, referrer.as_deref(), width, scale)
     }
@@ -920,12 +932,8 @@ fn run_worker(rx: Receiver<Request>, proxy: EventLoopProxy<UserEvent>) {
     };
     while let Ok(req) = rx.recv() {
         let ev = match req {
-            Request::Navigate { url, from_page, width, scale } => {
-                if from_page {
-                    w.navigate_from_page(&url, width, scale)
-                } else {
-                    w.navigate(&url, width, scale)
-                }
+            Request::Navigate { url, from_doc, width, scale } => {
+                w.navigate_from_page(&url, from_doc, width, scale)
             }
             Request::Reload { width, scale } => w.reload(width, scale),
             Request::Back { width, scale } => w.back(width, scale),
@@ -944,11 +952,9 @@ fn run_worker(rx: Receiver<Request>, proxy: EventLoopProxy<UserEvent>) {
                 w.add_bookmark();
                 None
             }
-            Request::ActivateControl { node, width, scale } => {
-                w.activate_control(node, width, scale)
-            }
-            Request::SetControlValue { node, value, submit, width, scale } => {
-                w.set_control_value(node, &value, submit, width, scale)
+            Request::ActivateControl { at, width, scale } => w.activate_control(at, width, scale),
+            Request::SetControlValue { at, value, submit, width, scale } => {
+                w.set_control_value(at, &value, submit, width, scale)
             }
         };
         if let Some(ev) = ev {
@@ -1010,7 +1016,7 @@ struct App {
     /// 自動操作（`LB_AUTOSHOT`・T-30）。無ければ通常の操作だけ
     auto: Option<Auto>,
     /// 入力中のフォームの文字入力（node・今の値）。Some の間、文字キーはこの欄へ行く
-    editing: Option<(usize, String)>,
+    editing: Option<(engine::ControlRef, String)>,
 }
 
 impl App {
@@ -1148,16 +1154,17 @@ impl App {
 
     /// 確定 URL への遷移依頼（入力・about: 遷移・go 共通。参照元なし）
     fn nav_url(&mut self, url: String) {
-        self.nav_url_with(url, false);
+        self.nav_url_with(url, None);
     }
 
-    /// `from_page`＝ページの中のリンクから（参照元つき・roadmap/27 §3）
-    fn nav_url_with(&mut self, url: String, from_page: bool) {
+    /// `from_doc`＝ページの中のリンクから（クリックした文書の通し番号・参照元に使う）
+    fn nav_url_with(&mut self, url: String, from_doc: Option<u32>) {
         self.address_dirty = false;
         self.loading = true;
+        self.editing = None; // 別の文書へ移るので入力は終える
         self.dispatch(Request::Navigate {
             url,
-            from_page,
+            from_doc,
             width: self.css_width(),
             scale: self.scale(),
         });
@@ -1220,17 +1227,20 @@ impl App {
 
     /// 窓の内容をクリック（ツールバーより下＝ページ）。マウスと自動操作の共通の経路
     fn click_at(&mut self, x: f32, y: f32) {
+        // 欄の外（ツールバーを含む）を押したら入力を終える（欄を押し直したら下で入り直す）
+        self.editing = None;
         let tb = self.toolbar_h() as f32;
         if y < tb {
             return;
         }
         // カーソルもリンク領域も物理 px（scale 済み）で一致
         let page_y = y - tb + self.scroll;
-        // 欄の外を押したら入力を終える（欄を押し直したら下で入り直す）
-        self.editing = None;
         if let Some(action) = self.hit_link(x, page_y) {
             match action {
-                ClickAction::Navigate(href) => self.nav_url_with(href, true),
+                ClickAction::Navigate(href) => {
+                    let from = self.page.as_ref().map(|p| p.doc);
+                    self.nav_url_with(href, from)
+                }
                 // 同一ページアンカー: 再フェッチせずその場で絶対スクロール（architecture/01）
                 ClickAction::Anchor(y) => {
                     self.scroll = y.clamp(0.0, self.max_scroll());
@@ -1238,15 +1248,16 @@ impl App {
                 }
             }
             self.request_redraw();
-        } else if let Some(node) = self
+        } else if let Some(at) = self
             .page
             .as_ref()
             .and_then(|p| p.control_at(x, page_y))
-            .map(|c| c.node)
+            .map(|c| c.target())
         {
-            // フォーム部品（architecture/01 §4 forms-get）: 判定と状態の変化は worker の engine
+            // フォーム部品（architecture/01 §4 forms-get）: 判定と状態の変化は worker の engine。
+            // 指し先は文書の通し番号つき＝読込中に文書が替わっていれば worker 側で効かない
             self.dispatch(Request::ActivateControl {
-                node,
+                at,
                 width: self.css_width(),
                 scale: self.scale(),
             });
@@ -1415,6 +1426,11 @@ impl App {
             self.request_redraw();
             return;
         }
+        // Cmd の操作（戻る・進む・リロードなど）は入力を終える。文書が替わり得るので
+        // 古い欄へ文字を送り続けない（送っても ControlRef が効かないが、UI も揃える）
+        if cmd {
+            self.editing = None;
+        }
         match key {
             Key::Named(NamedKey::Enter) => self.go(),
             Key::Named(NamedKey::Backspace) => {
@@ -1510,14 +1526,14 @@ impl App {
 
     /// 入力中の欄の値を worker へ渡す（`submit` なら form を送る）
     fn field_send(&mut self, submit: bool) {
-        let Some((node, value)) = self.editing.clone() else {
+        let Some((at, value)) = self.editing.clone() else {
             return;
         };
         if submit {
             self.loading = true;
         }
         self.dispatch(Request::SetControlValue {
-            node,
+            at,
             value,
             submit,
             width: self.css_width(),
@@ -1680,8 +1696,11 @@ impl ApplicationHandler<UserEvent> for App {
                 std::process::exit(1);
             }
             UserEvent::AutoTick => self.auto_step(el),
-            UserEvent::EditControl { node, value } => {
-                self.editing = Some((node, value));
+            UserEvent::EditControl { at, value } => {
+                // 表示中の文書の欄のときだけ入る（読込中に届いた古い文書の欄は無視）
+                if self.page.as_ref().is_some_and(|p| p.doc == at.doc) && !self.loading {
+                    self.editing = Some((at, value));
+                }
                 self.request_redraw();
             }
         }
