@@ -108,6 +108,8 @@ pub struct Session {
     block_subject: Option<pagemin::BlockSubject>,
     /// フォームの結果の文字（入力の初期値か送信の URL）。`control_payload` で Java が読む
     control_payload: String,
+    /// 表示中のエラーページの文書の通し番号（その上のリンクには参照元を付けない）
+    error_serial: Option<u32>,
 }
 
 impl Session {
@@ -135,6 +137,7 @@ impl Session {
             clock,
             block_subject: None,
             control_payload: String::new(),
+            error_serial: None,
         })
     }
 
@@ -189,14 +192,23 @@ impl Session {
         self.navigate_common(url, css_width, scale, false, None)
     }
 
-    /// ページの中のリンク・フォームからの移動（履歴に記録する）。今の文書の最終 URL を参照元に
-    /// する（Referer・roadmap/27 §3。送るかと何を送るかは Net の規則）。同意ページの上からは
-    /// 参照元を付けない
-    pub fn navigate_from_page(&mut self, url: &str, css_width: u32, scale: f32) -> i32 {
+    /// 表示中の文書の通し番号（タップしたときに控え、リンク・部品の操作と組にして返す）。
+    /// 文書が無ければ 0（通し番号は 1 から）
+    pub fn doc_serial(&self) -> u32 {
+        self.doc.as_ref().map_or(0, |d| d.serial)
+    }
+
+    /// ページの中のリンク・フォームからの移動（履歴に記録する）。`from_doc`（タップしたときの
+    /// 文書）が今も表示中なら、その最終 URL を参照元にする（Referer・roadmap/27 §3。送るかと
+    /// 何を送るかは Net の規則）。同意ページ・エラーページの上、文書が替わった後は付けない
+    pub fn navigate_from_page(&mut self, url: &str, from_doc: u32, css_width: u32, scale: f32) -> i32 {
         let referrer = if self.egress_shown {
             None
         } else {
-            self.doc.as_ref().map(|d| d.final_url.clone())
+            self.doc
+                .as_ref()
+                .filter(|d| d.serial == from_doc && Some(d.serial) != self.error_serial)
+                .map(|d| d.final_url.clone())
         };
         self.navigate_common(url, css_width, scale, true, referrer.as_deref())
     }
@@ -447,6 +459,7 @@ impl Session {
                 let html =
                     pagemin::error_page_html(url, &error_message(&e), Some(pagemin::HINT_TOUCH));
                 let doc = self.engine.parse_html(html.as_bytes(), url);
+                self.error_serial = Some(doc.serial);
                 self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
                 self.doc = Some(doc);
                 self.refresh_manifest();
@@ -641,7 +654,8 @@ impl Session {
         self.page.as_ref()?.image_at(page_x, page_y)
     }
 
-    /// ページ座標のフォーム部品の node（無ければ None）。当たり判定は `Page::control_at`（host と同じ）
+    /// ページ座標のフォーム部品の node（無ければ None）。当たり判定は `Page::control_at`（host と同じ）。
+    /// 文書の通し番号は `doc_serial` で同じときに控える
     pub fn hit_control(&self, page_x: f32, page_y: f32) -> Option<usize> {
         self.page.as_ref()?.control_at(page_x, page_y).map(|c| c.node)
     }
@@ -651,63 +665,61 @@ impl Session {
         &self.control_payload
     }
 
-    /// フォーム部品を押した（architecture/01 §4 forms-get）。戻りは `FORM_*`。選択（select）は
-    /// 押すたびに次の選択肢へ進める（host と同じ簡略）。送信は URL を `control_payload` に置くだけで、
-    /// 移動は Java がリンクと同じ経路（履歴・egress の gate を含む）で行う
-    pub fn activate_control(&mut self, node: usize, css_width: u32, scale: f32) -> i32 {
+    /// フォーム部品を押した（architecture/01 §4 forms-get）。戻りは `FORM_*`。解釈は
+    /// `shellmin::press_control`（host と同じ）。`from_doc` はタップしたときの文書の通し番号で、
+    /// 文書が替わっていれば何もしない（`FORM_NONE`）。送信は URL を `control_payload` に置くだけで、
+    /// 移動は Java がリンクと同じ経路（履歴・egress の gate・参照元を含む）で行う
+    pub fn activate_control(&mut self, from_doc: u32, node: usize, css_width: u32, scale: f32) -> i32 {
+        let at = engine::ControlRef { doc: from_doc, node };
         let Some(mut doc) = self.doc.take() else {
             return CODE_INTERNAL;
         };
-        let r = match self.engine.activate_control(&mut doc, node) {
-            engine::ControlAction::EditText { value, password } => {
-                self.control_payload = value;
-                if password { FORM_EDIT_PASSWORD } else { FORM_EDIT }
-            }
-            engine::ControlAction::Choose { options, selected } => {
-                self.engine.select_option(&mut doc, node, (selected + 1) % options.len().max(1));
-                FORM_CHANGED
-            }
-            engine::ControlAction::Changed => FORM_CHANGED,
-            engine::ControlAction::Navigate(url) => {
-                self.control_payload = url;
-                FORM_NAVIGATE
-            }
-            engine::ControlAction::Unsupported => FORM_UNSUPPORTED,
-            engine::ControlAction::None => FORM_NONE,
-        };
-        if r == FORM_CHANGED {
-            self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
-        }
-        self.doc = Some(doc);
-        r
+        let step = shellmin::press_control(&self.engine, &mut doc, at);
+        self.finish_form(doc, step, css_width, scale)
     }
 
     /// 文字入力の値を変え（再 render）、`submit` なら form を送る URL を `control_payload` に置く。
-    /// 戻りは `FORM_CHANGED`・`FORM_NAVIGATE`・`FORM_UNSUPPORTED`
+    /// 解釈は `shellmin::commit_text`（host と同じ）
     pub fn set_control_value(
         &mut self,
+        from_doc: u32,
         node: usize,
         value: &str,
         submit: bool,
         css_width: u32,
         scale: f32,
     ) -> i32 {
+        let at = engine::ControlRef { doc: from_doc, node };
         let Some(mut doc) = self.doc.take() else {
             return CODE_INTERNAL;
         };
-        self.engine.set_control_value(&mut doc, node, value);
-        self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
-        let r = if submit {
-            match self.engine.submit_form(&doc, node) {
-                engine::ControlAction::Navigate(url) => {
-                    self.control_payload = url;
-                    FORM_NAVIGATE
-                }
-                engine::ControlAction::Unsupported => FORM_UNSUPPORTED,
-                _ => FORM_CHANGED,
+        let step = shellmin::commit_text(&self.engine, &mut doc, at, value, submit);
+        self.finish_form(doc, step, css_width, scale)
+    }
+
+    /// `FormStep` を `FORM_*` に写し、描き直しが要れば layout する
+    fn finish_form(
+        &mut self,
+        doc: Document,
+        step: shellmin::FormStep,
+        css_width: u32,
+        scale: f32,
+    ) -> i32 {
+        let r = match step {
+            shellmin::FormStep::Edit { value, password } => {
+                self.control_payload = value;
+                if password { FORM_EDIT_PASSWORD } else { FORM_EDIT }
             }
-        } else {
-            FORM_CHANGED
+            shellmin::FormStep::Rerender => {
+                self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
+                FORM_CHANGED
+            }
+            shellmin::FormStep::Navigate(url) => {
+                self.control_payload = url;
+                FORM_NAVIGATE
+            }
+            shellmin::FormStep::Unsupported => FORM_UNSUPPORTED,
+            shellmin::FormStep::Nothing => FORM_NONE,
         };
         self.doc = Some(doc);
         r
@@ -1554,15 +1566,24 @@ mod tests {
         });
         let mut s = session(&font, net);
         assert_eq!(s.navigate("http://e/a", 320, 1.0), CODE_OK);
-        assert_eq!(s.navigate_from_page("http://e/b", 320, 1.0), CODE_OK);
+        let from_a = s.doc_serial();
+        assert_eq!(s.navigate_from_page("http://e/b", from_a, 320, 1.0), CODE_OK);
         let img = s.manifest[0].node;
         s.load_image(img, 320, 1.0);
+        // 古い文書（a）の通し番号での移動・エラーページの上からの移動は参照元なし
+        assert_eq!(s.navigate_from_page("http://e/a", from_a, 320, 1.0), CODE_OK);
+        assert!(s.navigate("http://e/missing", 320, 1.0) < 0);
+        let on_error = s.doc_serial();
+        assert_eq!(s.navigate_from_page("http://e/a", on_error, 320, 1.0), CODE_OK);
         assert_eq!(
             *seen.borrow(),
             vec![
                 (String::from("http://e/a"), None),
                 (String::from("http://e/b"), Some(String::from("http://e/a"))),
                 (String::from("http://e/i.png"), Some(String::from("http://e/b"))),
+                (String::from("http://e/a"), None),
+                (String::from("http://e/missing"), None),
+                (String::from("http://e/a"), None),
             ]
         );
     }
@@ -2339,13 +2360,19 @@ mod tests {
         let (q, c, go) = (controls[0].node, controls[1].node, controls[2].node);
         let r = controls[0].rect;
         assert_eq!(s.hit_control(r.x + 1.0, r.y + 1.0), Some(q));
-        assert_eq!(s.activate_control(q, 320, 1.0), FORM_EDIT);
+        let d = s.doc_serial();
+        assert_eq!(s.activate_control(d, q, 320, 1.0), FORM_EDIT);
         assert_eq!(s.control_payload(), "a");
-        assert_eq!(s.activate_control(c, 320, 1.0), FORM_CHANGED);
-        assert_eq!(s.set_control_value(q, "日本 語", true, 320, 1.0), FORM_NAVIGATE);
+        assert_eq!(s.activate_control(d, c, 320, 1.0), FORM_CHANGED);
+        assert_eq!(s.set_control_value(d, q, "日本 語", true, 320, 1.0), FORM_NAVIGATE);
         assert_eq!(s.control_payload(), "http://e/s?q=%E6%97%A5%E6%9C%AC+%E8%AA%9E&c=on");
-        assert_eq!(s.activate_control(go, 320, 1.0), FORM_NAVIGATE);
-        assert_eq!(s.activate_control(999_999, 320, 1.0), FORM_NONE);
+        assert_eq!(s.activate_control(d, go, 320, 1.0), FORM_NAVIGATE);
+        assert_eq!(s.activate_control(d, 999_999, 320, 1.0), FORM_NONE);
+        // 文書が替わった後（同じ URL を読み直した＝同じ形の文書）の古い指し先は効かない（レビュー M-2）
+        assert_eq!(s.navigate("http://e/f", 320, 1.0), CODE_OK);
+        assert_ne!(s.doc_serial(), d);
+        assert_eq!(s.activate_control(d, go, 320, 1.0), FORM_NONE);
+        assert_eq!(s.set_control_value(d, q, "x", true, 320, 1.0), FORM_NONE);
     }
 
     /// パネルの「全取得」（`load_images`）は blacklist を守り、1 枚のタップ取得（`load_image`）は

@@ -222,14 +222,16 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_navigate(
     session.navigate(url, css_width_u32(css_width), scale)
 }
 
-/// `int navigateFromPage(long h, byte[] urlUtf8, int cssWidth, float scale)` — navigate と同じだが
-/// ページの中のリンク・フォームからの移動＝今の文書を参照元にする（Referer・roadmap/27 §3）。
+/// `int navigateFromPage(long h, byte[] urlUtf8, int fromDoc, int cssWidth, float scale)` — navigate と
+/// 同じだがページの中のリンク・フォームからの移動。`fromDoc`（タップしたときの `docSerial`）の文書が
+/// 今も表示中なら参照元にする（Referer・roadmap/27 §3）。
 #[no_mangle]
 pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_navigateFromPage(
     env: *mut JNIEnv,
     _class: jclass,
     h: jlong,
     url_utf8: jbyteArray,
+    from_doc: jint,
     css_width: jint,
     scale: jfloat,
 ) -> jint {
@@ -246,7 +248,22 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_navigateFromPage(
         log::error!("navigateFromPage: URL が非 UTF-8");
         return CODE_INVALID_URL;
     };
-    session.navigate_from_page(url, css_width_u32(css_width), scale)
+    session.navigate_from_page(url, from_doc as u32, css_width_u32(css_width), scale)
+}
+
+/// `int docSerial(long h)` — 表示中の文書の通し番号（タップの時点で控え、リンク・部品の操作と
+/// 組にして返す。u32 のビットをそのまま int に入れる）。無効ハンドル・文書無しは 0。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_docSerial(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+) -> jint {
+    // SAFETY: 単一スレッド契約。読み取りのみ＝session_ref。
+    match unsafe { session_ref(h) } {
+        Some(s) => s.doc_serial() as jint,
+        None => 0,
+    }
 }
 
 /// `int navigateRestore(long h, byte[] urlUtf8, int cssWidth, float scale)` — navigate と同じだが
@@ -552,13 +569,15 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_hitControl(
     }
 }
 
-/// `int activateControl(long h, int node, int cssWidth, float scale)` — フォーム部品を押した。
+/// `int activateControl(long h, int fromDoc, int node, int cssWidth, float scale)` — フォーム部品を
+/// 押した。`fromDoc` はタップしたときの `docSerial`（文書が替わっていれば何もしない）。
 /// 戻りは `FORM_*`（`session.rs`）か負のエラーコード。負の node は何もしない（`FORM_NONE`）。
 #[no_mangle]
 pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_activateControl(
     _env: *mut JNIEnv,
     _class: jclass,
     h: jlong,
+    from_doc: jint,
     node: jint,
     css_width: jint,
     scale: jfloat,
@@ -568,18 +587,20 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_activateControl(
         return CODE_INTERNAL;
     };
     match usize::try_from(node) {
-        Ok(n) => session.activate_control(n, css_width_u32(css_width), scale),
+        Ok(n) => session.activate_control(from_doc as u32, n, css_width_u32(css_width), scale),
         Err(_) => crate::session::FORM_NONE,
     }
 }
 
-/// `int setControlValue(long h, int node, byte[] valueUtf8, boolean submit, int cssWidth, float scale)`
-/// — 文字入力の値を変え、`submit` なら送る URL を用意する。戻りは `FORM_*` か負のエラーコード。
+/// `int setControlValue(long h, int fromDoc, int node, byte[] valueUtf8, boolean submit, int cssWidth,
+/// float scale)` — 文字入力の値を変え、`submit` なら送る URL を用意する。`fromDoc` は
+/// `activateControl` と同じ。戻りは `FORM_*` か負のエラーコード。
 #[no_mangle]
 pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_setControlValue(
     env: *mut JNIEnv,
     _class: jclass,
     h: jlong,
+    from_doc: jint,
     node: jint,
     value: jbyteArray,
     submit: jboolean,
@@ -596,7 +617,7 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_setControlValue(
     // SAFETY: env/value は JVM が渡す有効値か null。
     let bytes = unsafe { read_byte_array(env, value) }.unwrap_or_default();
     let v = alloc::string::String::from_utf8_lossy(&bytes);
-    session.set_control_value(n, &v, submit, css_width_u32(css_width), scale)
+    session.set_control_value(from_doc as u32, n, &v, submit, css_width_u32(css_width), scale)
 }
 
 /// `byte[] controlPayloadUtf8(long h)` — フォームの結果の文字（入力の初期値か送信の URL）。

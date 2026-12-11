@@ -38,8 +38,14 @@ final class NativeEngine {
      * navigate と同じだが <b>閲覧履歴に記録しない</b>（BACK／egress cancel 後の復帰＝
      * 新しい訪問ではない。host shell の back()/forward() と同じ意味論・implement/37 §2.2）。
      */
-    /** ページの中のリンク・フォームからの移動（今の文書を参照元に＝Referer・roadmap/27 §3）。 */
-    static native int navigateFromPage(long h, byte[] urlUtf8, int cssWidth, float scale);
+    /**
+     * ページの中のリンク・フォームからの移動。fromDoc＝タップしたときの {@link #docSerial}
+     * （その文書が今も表示中なら参照元にする＝Referer・roadmap/27 §3）。
+     */
+    static native int navigateFromPage(long h, byte[] urlUtf8, int fromDoc, int cssWidth, float scale);
+
+    /** 表示中の文書の通し番号（タップの時点で控え、リンク・部品の操作と組にして返す。無しは 0）。 */
+    static native int docSerial(long h);
 
     static native int navigateRestore(long h, byte[] urlUtf8, int cssWidth, float scale);
 
@@ -80,10 +86,10 @@ final class NativeEngine {
     static native int hitControl(long h, int pageX, int pageY);
 
     /** フォーム部品を押した。戻りは FORM_*（下）か負のエラーコード。 */
-    static native int activateControl(long h, int node, int cssWidth, float scale);
+    static native int activateControl(long h, int fromDoc, int node, int cssWidth, float scale);
 
     /** 文字入力の値を変え、submit なら送る URL を用意する。戻りは FORM_* か負のエラーコード。 */
-    static native int setControlValue(long h, int node, byte[] valueUtf8, boolean submit,
+    static native int setControlValue(long h, int fromDoc, int node, byte[] valueUtf8, boolean submit,
             int cssWidth, float scale);
 
     /** フォームの結果の文字（入力の初期値か送信の URL・UTF-8）。 */

@@ -44,14 +44,15 @@ final class EngineThread {
          * を解決する。座標を 1 往復でエコーバックし共有フィールド退避を避ける（連続タップ取り違え/scrollY
          * 二重出所を排除）。
          */
-        void onLink(String href, int anchorY, int imageNode, int controlNode, int pageX, int pageY);
+        void onLink(String href, int anchorY, int imageNode, int controlNode, int docSerial,
+                int pageX, int pageY);
         /**
          * フォームの文字入力を押した（architecture/01 §4 forms-get）。UI が入力ダイアログを出し、
          * 結果を {@link #setControlValue} で返す。
          */
-        void onEditControl(int node, String value, boolean password);
+        void onEditControl(int docSerial, int node, String value, boolean password);
         /** フォームの送信先 URL（GET）。UI はリンクと同じ経路で移動する。 */
-        void onFormNavigate(String url);
+        void onFormNavigate(String url, int docSerial);
         /** 送信できないフォーム（POST など未対応）。UI は伝えるだけ。 */
         void onFormUnsupported();
         /**
@@ -165,7 +166,7 @@ final class EngineThread {
 
     /** load＋render（失敗でもエラーページを描画）。完了後に blit＋onNavigated を通知。 */
     void navigate(final String url, final int cssWidth, final float scale) {
-        postNavigate(url, cssWidth, scale, NAV_VISIT);
+        postNavigate(url, cssWidth, scale, NAV_VISIT, 0);
     }
 
     /**
@@ -173,20 +174,20 @@ final class EngineThread {
      * push 性から**発火側で確定**して native へ渡す（implement/37 §2.2）。
      */
     void navigateRestore(final String url, final int cssWidth, final float scale) {
-        postNavigate(url, cssWidth, scale, NAV_RESTORE);
+        postNavigate(url, cssWidth, scale, NAV_RESTORE, 0);
     }
 
     /** リロード（HTTP キャッシュを強制検証して再取得・architecture/02 §5.6）。 */
     void reload(final String url, final int cssWidth, final float scale) {
-        postNavigate(url, cssWidth, scale, NAV_RELOAD);
+        postNavigate(url, cssWidth, scale, NAV_RELOAD, 0);
     }
 
     /**
      * ページの中のリンク・フォームからの新しい訪問（履歴に記録し、今の文書を参照元にする＝
      * Referer・roadmap/27 §3）。
      */
-    void navigateFromPage(final String url, final int cssWidth, final float scale) {
-        postNavigate(url, cssWidth, scale, NAV_FROM_PAGE);
+    void navigateFromPage(final String url, final int fromDoc, final int cssWidth, final float scale) {
+        postNavigate(url, cssWidth, scale, NAV_FROM_PAGE, fromDoc);
     }
 
     /** 新しい訪問（履歴に記録する）。 */
@@ -200,7 +201,8 @@ final class EngineThread {
 
     /** navigate/reload/restore の共通本体（差は native 呼び先だけ＝分岐を 1 箇所に閉じる）。 */
     private void postNavigate(
-            final String url, final int cssWidth, final float scale, final int kind) {
+            final String url, final int cssWidth, final float scale, final int kind,
+            final int fromDoc) {
         engineHandler.post(() -> {
             if (handle == 0) {
                 notifyEngineUnavailable();
@@ -216,14 +218,14 @@ final class EngineThread {
                 code = NativeEngine.navigateRestore(handle, u, cssWidth, scale);
                 what = "navigateRestore";
             } else if (kind == NAV_FROM_PAGE) {
-                code = NativeEngine.navigateFromPage(handle, u, cssWidth, scale);
+                code = NativeEngine.navigateFromPage(handle, u, fromDoc, cssWidth, scale);
                 what = "navigateFromPage";
             } else {
                 code = NativeEngine.navigate(handle, u, cssWidth, scale);
                 what = "navigate";
             }
             if (code < 0) {
-                Log.e(TAG, what + " code=" + code + " url=" + url);
+                Log.e(TAG, what + " code=" + code + " url=" + redactQuery(url));
             }
             scrollY = 0;
             refreshBitmap();
@@ -291,12 +293,16 @@ final class EngineThread {
             final int anchorY = NativeEngine.hitAnchor(handle, pageX, pageY);
             final int imageNode = NativeEngine.hitImage(handle, pageX, pageY);
             final int controlNode = NativeEngine.hitControl(handle, pageX, pageY);
+            // タップした時点の文書の通し番号（リンク・部品の操作と組にして返す＝その間に文書が
+            // 替わっていれば native 側で効かない・参照元も付かない）
+            final int docSerial = NativeEngine.docSerial(handle);
             final String s = (href == null) ? null : new String(href, StandardCharsets.UTF_8);
             final Listener l = listener;
             if (l != null) {
                 // 座標＋アンカー Y＋画像ノード＋フォーム部品をエコーバック（UI が link→anchor→control→
                 // video→image の順で解決）。
-                mainHandler.post(() -> l.onLink(s, anchorY, imageNode, controlNode, pageX, pageY));
+                mainHandler.post(() -> l.onLink(s, anchorY, imageNode, controlNode, docSerial,
+                        pageX, pageY));
             }
         });
     }
@@ -305,18 +311,19 @@ final class EngineThread {
      * フォーム部品を押した（architecture/01 §4 forms-get）。判定は native（engine）で、ここは結果に
      * 従うだけ: 状態の変化は再 blit・文字入力は UI にダイアログを頼む・送信は UI に URL を渡す。
      */
-    void activateControl(final int node, final int cssWidth, final float scale) {
+    void activateControl(final int docSerial, final int node, final int cssWidth, final float scale) {
         engineHandler.post(() -> {
             if (handle == 0) {
                 notifyEngineUnavailable();
                 return;
             }
-            handleFormResult(node, NativeEngine.activateControl(handle, node, cssWidth, scale));
+            handleFormResult(docSerial, node,
+                    NativeEngine.activateControl(handle, docSerial, node, cssWidth, scale));
         });
     }
 
     /** 入力ダイアログの結果を返す（submit＝送信ボタンで閉じた）。 */
-    void setControlValue(final int node, final String value, final boolean submit,
+    void setControlValue(final int docSerial, final int node, final String value, final boolean submit,
             final int cssWidth, final float scale) {
         engineHandler.post(() -> {
             if (handle == 0) {
@@ -324,12 +331,25 @@ final class EngineThread {
                 return;
             }
             byte[] v = value.getBytes(StandardCharsets.UTF_8);
-            handleFormResult(node, NativeEngine.setControlValue(handle, node, v, submit, cssWidth, scale));
+            handleFormResult(docSerial, node,
+                    NativeEngine.setControlValue(handle, docSerial, node, v, submit, cssWidth, scale));
         });
     }
 
+    /**
+     * ログに出す URL から query 以降を落とす（フォームの入力値・token を logcat に出さない。
+     * native の AndroidNet の redact_query と同じ扱い）。
+     */
+    static String redactQuery(String url) {
+        if (url == null) {
+            return null;
+        }
+        int i = url.indexOf('?');
+        return i < 0 ? url : url.substring(0, i) + "?…";
+    }
+
     /** engine thread 上。FORM_* に従う（負はエラーとしてログだけ）。 */
-    private void handleFormResult(final int node, final int code) {
+    private void handleFormResult(final int docSerial, final int node, final int code) {
         final Listener l = listener;
         if (code < 0) {
             Log.e(TAG, "form code=" + code + " node=" + node);
@@ -347,14 +367,14 @@ final class EngineThread {
             case NativeEngine.FORM_EDIT_PASSWORD:
                 if (l != null) {
                     final boolean pw = code == NativeEngine.FORM_EDIT_PASSWORD;
-                    mainHandler.post(() -> l.onEditControl(node, payload, pw));
+                    mainHandler.post(() -> l.onEditControl(docSerial, node, payload, pw));
                 }
                 break;
             case NativeEngine.FORM_NAVIGATE:
                 refreshBitmap();
                 blit();
                 if (l != null) {
-                    mainHandler.post(() -> l.onFormNavigate(payload));
+                    mainHandler.post(() -> l.onFormNavigate(payload, docSerial));
                 }
                 break;
             case NativeEngine.FORM_UNSUPPORTED:

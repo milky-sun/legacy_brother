@@ -211,14 +211,15 @@ public final class BrowserActivity extends Activity
      * アドレスバー等の UI を更新する（ロードしていない URL を表示しない）。
      */
     private boolean loadUrl(String url, boolean pushHistory) {
-        return loadUrl(url, pushHistory, false);
+        return loadUrl(url, pushHistory, 0);
     }
 
     /**
-     * fromPage＝ページの中のリンク・フォームからの移動（今の文書を参照元にする＝Referer・
-     * roadmap/27 §3）。入力・ブックマーク・戻るは false（参照元なし）。
+     * fromDoc＝ページの中のリンク・フォームからの移動で、タップしたときの文書の通し番号（その
+     * 文書が今も表示中なら native が参照元にする＝Referer・roadmap/27 §3）。入力・ブックマーク・
+     * 戻るは 0（参照元なし）。
      */
-    private boolean loadUrl(String url, boolean pushHistory, boolean fromPage) {
+    private boolean loadUrl(String url, boolean pushHistory, int fromDoc) {
         if (navInFlight) {
             return false; // ロード中の二重発行は無視（重複 push・二重初回ロード防止）
         }
@@ -227,8 +228,8 @@ public final class BrowserActivity extends Activity
         // 幽霊エントリを残さないよう、push は onNavigated へ遅延する。
         app.setPendingPush(pushHistory);
         navInFlight = true;
-        if (pushHistory && fromPage) {
-            engine.navigateFromPage(url, cssWidth, scale);
+        if (pushHistory && fromDoc != 0) {
+            engine.navigateFromPage(url, fromDoc, cssWidth, scale);
         } else if (pushHistory) {
             engine.navigate(url, cssWidth, scale);
         } else {
@@ -420,7 +421,7 @@ public final class BrowserActivity extends Activity
         }
         setTitle(shown);
         if (code < 0) {
-            Log.e(TAG, "navigate error code=" + code + " url=" + url);
+            Log.e(TAG, "navigate error code=" + code + " url=" + EngineThread.redactQuery(url));
         }
     }
 
@@ -460,7 +461,8 @@ public final class BrowserActivity extends Activity
     }
 
     @Override
-    public void onLink(String href, int anchorY, int imageNode, int controlNode, int pageX, int pageY) {
+    public void onLink(String href, int anchorY, int imageNode, int controlNode, int docSerial,
+            int pageX, int pageY) {
         if (destroyed) {
             return; // 破棄後に届いた遅延 hitLink post は無視（onVideos/onScroll と対称・Nit）
         }
@@ -472,7 +474,7 @@ public final class BrowserActivity extends Activity
             // ナビが gate された後の着地で余計な履歴が増える＝コードレビュー MI-2）。
             // 再 gate されても BLOCKED 枝が同じ値を gatePush へ書き戻すので連鎖しても保たれる。
             boolean push = app.isEgressShown() ? app.isGatePush() : true;
-            loadUrl(href, push, true); // link 優先（link 内動画/画像はここで遷移＝取得/トグルしない）
+            loadUrl(href, push, docSerial); // link 優先（link 内動画/画像はここで遷移＝取得/トグルしない）
             return;
         }
         // 同一ページアンカー（#foo）＝絶対スクロール（navigate しない＝reload 退行防止・roadmap/13）。
@@ -482,7 +484,10 @@ public final class BrowserActivity extends Activity
         }
         // フォーム部品（architecture/01 §4 forms-get）。判定は engine（host と同じ）。
         if (controlNode >= 0) {
-            engine.activateControl(controlNode, cssWidth, scale);
+            if (navInFlight) {
+                return; // 読込中は部品を操作しない（native も文書の通し番号で弾く・二重の守り）
+            }
+            engine.activateControl(docSerial, controlNode, cssWidth, scale);
             return;
         }
         // 裸動画（link 矩形なし）のタップ＝play/pause トグル（roadmap/03 §9.2）。ヒットしたら消費。
@@ -500,8 +505,8 @@ public final class BrowserActivity extends Activity
      * 入れる（IME の確定キーも送信）。判定と URL は engine。
      */
     @Override
-    public void onEditControl(final int node, String value, boolean password) {
-        if (destroyed) {
+    public void onEditControl(final int docSerial, final int node, String value, boolean password) {
+        if (destroyed || navInFlight) {
             return;
         }
         final EditText field = new EditText(this);
@@ -515,14 +520,14 @@ public final class BrowserActivity extends Activity
         final android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
                 .setView(field)
                 .setPositiveButton("送信", (d, w) ->
-                        engine.setControlValue(node, field.getText().toString(), true, cssWidth, scale))
+                        engine.setControlValue(docSerial, node, field.getText().toString(), true, cssWidth, scale))
                 .setNeutralButton("OK", (d, w) ->
-                        engine.setControlValue(node, field.getText().toString(), false, cssWidth, scale))
+                        engine.setControlValue(docSerial, node, field.getText().toString(), false, cssWidth, scale))
                 .setNegativeButton("取消", null)
                 .create();
         field.setOnEditorActionListener((v, actionId, ev) -> {
             if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
-                engine.setControlValue(node, field.getText().toString(), true, cssWidth, scale);
+                engine.setControlValue(docSerial, node, field.getText().toString(), true, cssWidth, scale);
                 dialog.dismiss();
                 return true;
             }
@@ -534,11 +539,11 @@ public final class BrowserActivity extends Activity
     }
 
     @Override
-    public void onFormNavigate(String url) {
+    public void onFormNavigate(String url, int docSerial) {
         if (destroyed) {
             return;
         }
-        loadUrl(url, true, true); // リンクと同じ経路（履歴・egress の gate・参照元を含む）
+        loadUrl(url, true, docSerial); // リンクと同じ経路（履歴・egress の gate・参照元を含む）
     }
 
     @Override
