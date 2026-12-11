@@ -12,3 +12,4 @@ tools/conformance/.data
 
 # 実機動画再生の検証専用素材（外部由来 CC0・追跡しない）
 tests/sample.mp4
+tools/fontdue_compare/target

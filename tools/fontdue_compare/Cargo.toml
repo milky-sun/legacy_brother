@@ -1,0 +1,16 @@
+[package]
+name = "fontdue_compare"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# vendor/fontdue（遅延版）が crates.io の fontdue 0.9.3（上流）と同じ Metrics と画素を出すかを
+# 文字ごとに比べる道具（docs/Task.md T-29・vendor/fontdue/LEGACY_BROTHER.md）。
+# 本体 workspace の外。vendor を更新したら、手元のフォントで回して一致を確かめる。
+
+[dependencies]
+fontdue_upstream = { package = "fontdue", version = "=0.9.3", default-features = false, features = ["hashbrown"] }
+fontdue_lazy = { package = "fontdue", path = "../../vendor/fontdue", default-features = false, features = ["hashbrown"] }
+
+[workspace]
