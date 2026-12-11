@@ -65,6 +65,23 @@
 
   redirect の各 hop で、その hop の URL に対して判定し直す。起票時の推奨（同じサイトには URL 全体）は、同じサイトの別 origin へ既定のブラウザより多く渡すので採らなかった。直リンク防止はふつう Referer のホストを見るので origin で足りる。ページの `Referrer-Policy`・`<meta name=referrer>` は当面読まない（読むなら「より絞る」向きだけを効かせる）。
 
+### 3.1 forms-post の裁定と根拠（2026-12-12・user が T-28-4 の A を裁定）
+
+user 指示「ブラウザーの標準を守る。セキュリティ面は既存のブラウザ（Chromium・Ladybird）を参考にしてよい。軽量かつセキュリティ機能を備えたブラウザに」。調べた標準と実装（2026-12-12 時点の原文）:
+
+| 項目 | 標準・実装 | この browser の形 |
+|---|---|---|
+| 送る形 | HTML §4.10.22.3 の form submission: http(s)×POST は "Submit as entity body"、urlencoded は UTF-8 で符号化し MIME は `application/x-www-form-urlencoded`（charset なし） | 同じ。`multipart/form-data`・`text/plain`・ファイルは入れない（`enctype` がそれなら `Unsupported`） |
+| redirect | Fetch §4.5 step 12: 301/302 で POST、または 303 で GET/HEAD 以外なら method を GET・body を null にし、request-body-header（Content-Encoding・Content-Language・Content-Location・Content-Type）を外す。307/308 は保つ | 同じ（Content-Length も外れる＝body が無い） |
+| Origin | Fetch §3.2: GET/HEAD 以外なら各 hop で `Origin` を付ける。値は要求を起こした文書の origin で、referrer policy が strict-origin-when-cross-origin なら https→非 https で `null` | 同じ（policy は固定で strict-origin-when-cross-origin 相当。参照元の文書が無い・http(s) でないときも `null`） |
+| SameSite の受け取り | RFC 6265bis-22 §5.7 step 17: 属性が無い・未知の値は "Default"（§4.1.2.7: Lax 相当）。step 19: `None` は Secure でなければ cookie ごと捨てる | 同じ |
+| SameSite の送出 | RFC 6265bis §5.8.3: 別サイトの要求なら、Strict は送らない。Lax・Default は「安全な method（GET/HEAD）」かつ「トップレベルの移動」のときだけ送る。Ladybird の `cookie_matches_url`（LibHTTP/Cookie/Cookie.cpp）も同じ形 | 同じ |
+| 同じサイトの判定 | RFC 6265bis §5.2: 要求の URL の origin が client の site for cookies と same-site か。Fetch §3.1.3: 移動を起こした文書が別サイトなら別サイト・redirect の途中で別サイトを通ったら（redirect-taint）以後も別サイト | 要求を起こした文書（`initiator`）と各 hop の URL で判定し、一度別サイトを通ったら以後は別サイト。アドレスバーの入力・ブックマークなど文書の無い移動は同じサイト扱い（一般のブラウザと同じ）。same-site の判定は PSL を持たない近似（`Url::same_site`） |
+| Lax+POST | Chromium の 2 分以内の Cookie を別サイトの POST に送る緩和は、RFC 6265bis §5.6.7.2・§8.8.6 が「一時的な移行措置」とし、Chromium も "temporary" と書く | **入れない**（より厳しい側） |
+| 戻る・再読み込み | HTML §7.4.5: 再送は allowPOST のときだけで、確認の UI は規定しない | POST の結果へ戻る・再読み込みするときは再送せず、「フォームの送信の結果」を出す。host は Document を履歴に保持するので戻るは描き直すだけ |
+| キャッシュ | RFC 9111 §4.4: 安全でない method の成功応答は、その URL の保存を無効にする | POST はキャッシュを引かず・保存せず、その URL の項目を消す |
+| 残さない | — | body は `RequestSpec` に入れない（`about:network` には Content-Length だけ）。logcat・キャッシュ・再送（request-spec の forward は POST を再送しない）にも残さない |
+
 ## 4. 検証の方針 [2026-12-5-forms-referer]
 
 - `forms-get`: 部品の描画（reftest 風の画素テスト）・query の組み立て（文字コード・空白は `+`・改行は CRLF）・host と実機で検索窓から検索結果へ着地。

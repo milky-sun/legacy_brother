@@ -126,7 +126,8 @@
 - order: 23
 - 判断 2026-12-12（Claude・T-28-1 を閉じた）: **A＝GET で送るフォームを先に入れ、POST は SameSite の判定とまとめて次の段で。** GET の送信は HTML Standard の form submission で「action の URL の query を書き換えて navigate する」だけで、`hal::Net` の trait も CSRF の面も変えない。POST は architecture/02 §5.5 の再訪（SameSite・third-party）と「戻る・再読み込みで再送しない」をまとめて入れる必要があり、段を分けた方が検証しやすい
 - 判断 2026-12-12（Claude・T-28-2 を閉じた）: **起票時の選択肢のどれでもなく「一般のブラウザの既定（`strict-origin-when-cross-origin`）より常に少なく送る」規則にする**: 同じ origin には URL（fragment と userinfo を除く）・同じサイトの別 origin には origin だけ・別サイトには送らない・https から http へは送らない。redirect の各 hop で、その hop の URL に対して判定し直す。根拠: Referrer Policy の既定は `strict-origin-when-cross-origin`（W3C Referrer Policy §3・Fetch main fetch）。推奨だった A は「同じサイトの別 origin に URL 全体」を送り、既定のブラウザより**多く**渡す場合がある（例: `www.example.jp/news/1?q=…` の path と query が `img.example.jp` へ）。直リンク防止はふつう Referer のホストを見るので origin で足り、自サイトの CSRF 検査も同じ origin の送信なら URL 全体が届く。別サイトに何も渡さないのは「最小送出」（DEVELOPMENT §1.2）どおりで、既定のブラウザより少ない。ページの `Referrer-Policy`・`<meta name=referrer>` は当面読まない（読むなら「より絞る」向きだけを効かせる）
-- pending: [`pending-decision/T-28-3.md`](../pending-decision/T-28-3.md)（`hal::Net::fetch_from` の追加の事後承認と、forms-get・referer の architecture への昇格）・[`pending-decision/T-28-4.md`](../pending-decision/T-28-4.md)（forms-post に進むか・形）
+- 承認 2026-12-12（user・T-28-3 を閉じた）: **A＝`hal::Net::fetch_from` の追加を事後承認し、forms-get・referer を architecture へ昇格する**（「推奨で進んでください」）
+- 裁定 2026-12-12（user・T-28-4 を閉じた）: **A＝forms-post に推奨の形で進む**。あわせて user 指示「ブラウザーの標準を守ってください。セキュリティ面は、ネットの既存 Project（Chromium・Ladybird）を参考して良い。軽量且つセキュリティー機能を備えているブラウザーにしましょう」。形: `hal::Net` に既定の実装つきの `fetch_request`（未対応の実装は POST を送らない）・`application/x-www-form-urlencoded` だけ（UTF-8）・POST の結果は戻る・再読み込みで再送しない・Cookie の SameSite を RFC 6265bis §5.8.3 どおりに効かせる（属性無しは Lax 相当・None は Secure 必須・Chromium の Lax+POST は §8.8.6 が一時措置とするので入れない）・Origin を Fetch §3.2 どおり GET/HEAD 以外に付ける・redirect の method は Fetch §4.5（301/302 の POST と 303 は GET へ・307/308 は保つ）・body は通信ログ・logcat・キャッシュ・再送に残さない。根拠の調査（Fetch・RFC 6265bis・HTML・Ladybird・Chromium の該当節）は roadmap/27 §3
 - 本文: T-12 から分けた。フォーム部品・GET の送信・POST（`hal::Net` の trait の変更と SameSite の判定）・Referer の送出。設計の枠は [`roadmap/27`](design/roadmap/27_forms_referer.md)。
 - 受入: 裁定に沿って roadmap/27 の closure ごとに書く
 - SoT: roadmap/27・architecture/02 §5.5・§6
@@ -158,7 +159,7 @@
 - status: `done`（2026-12-05）
 - blockedBy: `—`
 - order: 9
-- pending: [`pending-decision/T-14-1.md`](../pending-decision/T-14-1.md)（architecture への昇格の事後承認・DEVELOPMENT §5.1）
+- 承認 2026-12-12（user・T-14-1 を閉じた）: **A＝昇格を承認する**（「推奨で進んでください」）。architecture の 00・01・02 の変更はそのまま確定
 - 本文: roadmap/21・22・23 の状態行は「設2（設計＋設計レビューまで）」のままだが、§7 の phasing は大半が実装・検証済（GLOSSARY の closure 台帳と実コード）。06 は実3・20 は設3=実3 で昇格待ち。DEVELOPMENT §2.5 の「状態は Repo で判定」に沿って状態行を更新し、検証済み部分は §2.5.1 の昇格チェックリストで architecture/00・01・02 へ吸収する（handoff 2026-08-29「site-policy 系（21/22/23）は検証後に architecture/00・02 へ吸収予定」）。未実装の残（22 の blacklist 作成 UI＝T-11 など）は roadmap に残す。architecture は人間監修の層なので、変更点は完了報告で列挙する。
 - 受入: ①各 doc の状態行が Repo の実装と一致 ②昇格した節が architecture にあり roadmap 側の節は撤去 ③GLOSSARY の在処が更新 ④相対リンク切れ 0
 - SoT: architecture/00〜02・roadmap/README・GLOSSARY
