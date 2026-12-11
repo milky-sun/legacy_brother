@@ -31,9 +31,8 @@
 ## 1. 次の一手（この順）
 
 1. **台帳の掃除**: done の T-12・T-29・T-31・T-30・T-27・T-11・T-32・T-13・T-20 を Task-Archive.md へ移す（T-13・T-20 は裁定が決まったので「判断待ち」節からも外れる）。
-2. **T-14-1 の承認待ち**（architecture への昇格・人間の層）。返事があれば本文に書いて file と `pending:` 欄を消す。
-3. **T-28 の残り**: `forms-post`（`hal::Net` に method と body・SameSite の判定・302/303 で GET へ・戻るで再送しない。roadmap/27 §2.2）。フォームの残り（04_backlog の「フォームの残り」①〜⑧）。
-4. `forms-get`・`referer` を architecture/01 §4・§8・02 §6 へ昇格する案を作る（`hal::Net::fetch_from` は HAL の契約の追加＝人間の承認が要る層）。
+2. **承認待ち 3 件**（`pending-decision/`・人間の層）: T-14-1（architecture への昇格）・T-28-3（`hal::Net::fetch_from` の事後承認と forms-get・referer の昇格）・T-28-4（forms-post に進むか・形）。返事があれば本文に書いて file と `pending:` 欄を消す。
+3. **T-28 の残り**: T-28-4 が A なら `forms-post`。T-28-3 が A なら architecture への昇格を書く。フォームの残り（04_backlog の「フォームの残り」①〜⑨）は承認を待たずに進めてよい。
 
 ## 2. 知っておくこと
 
