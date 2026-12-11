@@ -5,10 +5,10 @@ metadata:
   node_type: memory
   type: reference
   originSessionId: d286a8d7-171e-4a06-bb55-22ca9e5a5dd4
-  modified: 2026-07-21T06:13:55.281Z
+  modified: 2026-12-12
 ---
 
-この端末（darwin）で Android 側をビルドするための道具の所在。実機は保留だが**ビルド検証は可能**。
+この端末（darwin）で Android 側をビルドするための道具の所在と、実機（KYV43）での確かめ方。
 
 - **NDK r25**（API19 対応最終世代）: `~/Library/Android/sdk/ndk/25.2.9519653/`。armv7 リンカ/CC=
   `toolchains/llvm/prebuilt/darwin-x86_64/bin/armv7a-linux-androideabi19-clang`、AR=同 `llvm-ar`、
@@ -22,7 +22,7 @@ metadata:
 - **Gradle は未インストール**（`which gradle`=無）。APK は **hand-roll**（javac→d8→aapt2 link→zip に .so/dex 同梱
   →zipalign→apksigner・debug keystore は keytool 生成）で組む。`adb` も PATH 外（`platform-tools/adb` は在る）。
 
-cargo は PATH 外→`export PATH="$HOME/.cargo/bin:$PATH"`。関連: [[MEMORY]] の handoff・implement/18。
+cargo は PATH 外→`export PATH="$HOME/.cargo/bin:$PATH"`。関連: implement/18。
 
 ## 実機テストの型（2026-07-21・実機接続後に確立）
 
@@ -67,3 +67,11 @@ target 下限 Android 4.4/API19 の**エミュレータ検証は、この端末�
 - `run-as` は使えない（APK に `android:debuggable` を付けていない＝**browser に debuggable は付けない**判断）。
   ∴ app private dir の中身を直接覗く検証は不可。代替は logcat（`AndroidStorage:`・`net ... disp=...
   egress_strip=N`）と、上記 echo サーバ。
+
+## 接続まわりの落とし穴（2026-12-05・T-09 の実機確認で判明。詳細は Task-Archive の T-09）
+
+- ネットワーク ADB（`10.88.115.107:5555`）は時間切れで繋がらないことがある→**USB 接続**で行う。
+- 端末に Wi-Fi が無いときは **gnirehtet**（`brew install gnirehtet`・ADB 経由の逆テザリング）で Mac のネットを共有。初回の VPN 許可は**指で**押す（adb の tap は効かない）。検証用サーバだけなら `adb reverse tcp:8099 tcp:8099` で足りる。
+- 端末の APK と `android/debug.keystore` の署名が違うと `INSTALL_FAILED_UPDATE_INCOMPATIBLE`。uninstall すると端末内の state が消えるので **user に了承を取ってから**。
+- 画面が 15 秒で消灯し、消灯中の tap は黙って落ちる→検証中は `screen_off_timeout` を延ばす。
+- `adb shell input text` は日本語 IME（iWnn）が変換してしまう→ URL は VIEW インテント、about: ページは ≡ パネルから開く。
