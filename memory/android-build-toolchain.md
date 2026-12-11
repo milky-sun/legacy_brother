@@ -70,7 +70,9 @@ target 下限 Android 4.4/API19 の**エミュレータ検証は、この端末�
 
 ## 接続まわりの落とし穴（2026-12-05・T-09 の実機確認で判明。詳細は Task-Archive の T-09）
 
-- ネットワーク ADB（`10.88.115.107:5555`）は時間切れで繋がらないことがある→**USB 接続**で行う。
+- ネットワーク ADB: 2026-12-12 時点で KYV43 は Mac と同じ Wi-Fi にいて `adb connect 192.168.8.201:5555` で繋がる（user 2026-12-12。以前の `10.88.115.107` は時間切れだった）。DHCP なので変わりうる。
+  - ⚠️ネットワーク ADB だと `adb reverse` が「more than one device/emulator」で通らない（`-s`・`-t` でも同じ）。端末から **Mac の LAN の IP**（2026-12-12 は `192.168.8.135`）へ直接繋ぐ。`tools/device_verify_server.py` は 0.0.0.0 で待つのでそのまま使える。
+  - 繋がらないときは USB で行う。
 - 端末に Wi-Fi が無いときは **gnirehtet**（`brew install gnirehtet`・ADB 経由の逆テザリング）で Mac のネットを共有。初回の VPN 許可は**指で**押す（adb の tap は効かない）。検証用サーバだけなら `adb reverse tcp:8099 tcp:8099` で足りる。
 - 端末の APK と `android/debug.keystore` の署名が違うと `INSTALL_FAILED_UPDATE_INCOMPATIBLE`。uninstall すると端末内の state が消えるので **user に了承を取ってから**。
 - 画面が 15 秒で消灯し、消灯中の tap は黙って落ちる→検証中は `screen_off_timeout` を延ばす。
