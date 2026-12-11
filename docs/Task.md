@@ -132,6 +132,7 @@
 - 結果 2026-12-12（`forms-get`）: engine・両 shell に GET のフォームを入れた。中身は roadmap/27 §2.1 の as-built。コード `0ebf5a4`（engine）・`f35f6aa`（host）・`b9c9862`（Android）。あわせて urlmin の `javascript:` などを相対パスとして解決する既存の不具合を直した（`73dea19`）
 - 結果 2026-12-12（`referer`）: roadmap/27 §3 の規則で Referer を送る（hop ごと・ページの中のリンク・フォーム・文書の CSS・画像だけ）。中身は roadmap/27 §2.3 の as-built。コード `6d57c2d`（httpmin・fetchmin）・`303a5d4`（hal・engine・両 shell）
 - 実機 2026-12-12（KYV43・Sonnet）: フォーム＝文字入力のダイアログから送信（`GET /search?q=abc&lang=ja&src=form`）・チェックと選択を変えてボタンで送信（`…&exact=on&lang=en&src=form&btn=2`）。Referer＝同じ origin のリンク・画像・フォームは URL 全体、VIEW インテントで開いたページは無し。T-11 の「全取得」がブロックした画像を取らず、単発のタップでは取ることもあわせて確認（ブロックは後で外した）。日本語 IME の初期がかな入力で `input text abc` が「あbc」になったのは端末側の都合
+- レビュー 2026-12-12（独立・3 回）: 1 回目 REQUEST_CHANGES（M-1 Enter の送信が既定ボタンを無視＝POST のログインで Enter するとパスワードが URL に乗る・M-2 部品の node が読込中・戻った後に別の文書へ届く・minor 9）→ 回収（`1d6f4cf`〜`33735bc`）。2 回目 REQUEST_CHANGES（R-1 送れなかったときに host の「読込中」が戻らない回帰）→ 回収（`6d5aa98`・修正を戻すと `tools/autoshot/t28_postform.txt` が止まることを確認）。3 回目 APPROVE（nit 1 は 04_backlog「フォームの残り」⑨）。修正後の APK も KYV43 でフォーム・Referer の 5 項目を再確認（PASS）
 - 残り: `forms-post`（SameSite とまとめて）・フォームの残り（04_backlog）
 
 ## 判断待ち
