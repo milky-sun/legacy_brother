@@ -25,6 +25,10 @@ use hal::{FontProvider, Net, NetError};
 use layout::Rect;
 use urlmin::Url;
 
+mod forms;
+pub use forms::{form_urlencode, ControlAction};
+pub use layout::ControlKind;
+
 /// 1 ページの画像取得試行の上限（**ユニーク URL 数**。architecture/01 §9 で遅延読込へ
 /// 移行後も URL 単位で会計＝同一 URL 複数ノードは 1 試行に dedup。失敗 URL も
 /// 計上する＝大量の失敗 URL による帯域濫用を抑える。architecture/01 §取得とガード）
@@ -130,6 +134,9 @@ pub struct Page {
     pub links: Vec<LinkArea>,
     pub videos: Vec<VideoArea>,
     pub image_areas: Vec<ImageArea>,
+    /// フォーム部品の当たり判定（ページ座標・物理 px・architecture/01 §4 forms-get）。
+    /// shell はクリック／タップで [`Engine::activate_control`] を呼ぶ
+    pub controls: Vec<ControlArea>,
     /// レイアウトの高さの上限で切ったか
     pub truncated: bool,
     /// 作ったときの画像ストアの写し（`Arc` の複製だけで画素は複写しない）。帯の描画は
@@ -142,6 +149,21 @@ impl Page {
     pub fn image_at(&self, x: f32, y: f32) -> Option<usize> {
         image_area_at(&self.image_areas, x, y)
     }
+
+    /// ページ座標 `(x, y)` にあるフォーム部品（無ければ `None`）。両 shell の当たり判定の
+    /// 唯一の定義
+    pub fn control_at(&self, x: f32, y: f32) -> Option<&ControlArea> {
+        self.controls.iter().find(|c| c.rect.contains(x, y))
+    }
+}
+
+/// フォーム部品の当たり判定（architecture/01 §4 forms-get）。
+#[derive(Debug, Clone)]
+pub struct ControlArea {
+    pub rect: Rect,
+    /// 部品の dom arena index（[`Engine::activate_control`] などに渡す）
+    pub node: usize,
+    pub kind: layout::ControlKind,
 }
 
 /// 未取得画像プレースホルダの hit 領域（architecture/01 §9）。
@@ -372,6 +394,15 @@ impl Engine {
                 node: i.node,
             })
             .collect();
+        let mut controls: Vec<ControlArea> = tree
+            .controls
+            .iter()
+            .map(|c| ControlArea {
+                rect: c.rect,
+                node: c.node,
+                kind: c.kind,
+            })
+            .collect();
         if scale != 1.0 {
             for l in &mut links {
                 l.rect = scale_rect(l.rect, scale);
@@ -386,6 +417,9 @@ impl Engine {
             for a in &mut image_areas {
                 a.rect = scale_rect(a.rect, scale);
             }
+            for c in &mut controls {
+                c.rect = scale_rect(c.rect, scale);
+            }
         }
         Page {
             list,
@@ -394,6 +428,7 @@ impl Engine {
             links,
             videos,
             image_areas,
+            controls,
             truncated: wanted > MAX_LAYOUT_HEIGHT_PX,
             images: doc.images.clone(),
         }
@@ -1473,19 +1508,16 @@ mod tests {
             <li><a href="/abs">a</a></li>
             <li><a href="rel">b</a></li>
             <li><a href="about:egress/allow">c</a></li>
+            <li><a href="javascript:void(0)">d</a></li>
+            <li><a href="mailto:x@ex.jp">e</a></li>
             </ul></body>"#;
         let doc = e.parse_html(html, "https://ex.jp/dir/page");
         let frame = e.render(&doc, 320, 1.0);
         let hrefs: Vec<&str> = frame.links.iter().map(|l| l.href.as_str()).collect();
-        assert_eq!(
-            hrefs,
-            [
-                "https://ex.jp/abs",
-                "https://ex.jp/dir/rel",
-                // 基底があるので about: も相対パスとして解決される（従来挙動＝非退行）
-                "https://ex.jp/dir/about:egress/allow"
-            ]
-        );
+        // 実ページの about:（決定リンク）・javascript:・mailto: はリンクにならない。
+        // 2026-12-12 以前は urlmin が scheme のある参照を相対パスとして解決し、
+        // `https://ex.jp/dir/about:egress/allow` などの 404 へのリンクになっていた
+        assert_eq!(hrefs, ["https://ex.jp/abs", "https://ex.jp/dir/rel"]);
     }
 
     #[test]

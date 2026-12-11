@@ -1,0 +1,539 @@
+//! フォーム（GET で送るもの・architecture/01 §4 forms-get・roadmap/27 §2.1）。
+//!
+//! 値は DOM の属性に持つ（文字入力＝`value`・チェック／ラジオ＝`checked`・選択＝`option` の
+//! `selected`）。engine は script を持たないので、属性を「今の値」として扱って差し支えない。
+//! 送信は HTML Standard の form submission のうち、`method=get` の「action の URL の query を
+//! 書き換えて navigate する」だけを持つ。POST（`forms-post`）は次の段（T-28）。
+//!
+//! 文字コード: 送る文字は UTF-8 で符号化する。HTML Standard は文書の文字コード（Shift_JIS の
+//! ページなら Shift_JIS）で送るが、engine は符号化器を持たない（charsetmin は復号だけ）。
+//! Shift_JIS・EUC-JP のページの検索は文字化けし得る（04_backlog に残す）。
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use dom::{Dom, NodeId, NodeKind};
+use urlmin::Url;
+
+use crate::{Document, Engine};
+
+/// [`Engine::activate_control`] の結果＝shell がすること。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControlAction {
+    /// 何もしない（押しても動かないボタン・範囲外の node・無効な部品）
+    None,
+    /// 文字入力: shell が値を受け取る（host はキー入力・Android は入力ダイアログ）。
+    /// 受け取ったら [`Engine::set_control_value`]、確定（Enter）なら続けて
+    /// [`Engine::submit_form`]
+    EditText { value: String, password: bool },
+    /// 選択: shell が選択肢から 1 つ選ばせ、[`Engine::select_option`] を呼ぶ
+    Choose { options: Vec<String>, selected: usize },
+    /// 状態が変わった（チェック・ラジオ）。shell は再 render する
+    Changed,
+    /// この URL へ navigate する（GET の送信）
+    Navigate(String),
+    /// 送信できない（`method=post` など未対応・action が http(s) でない）。shell は伝えるだけ
+    Unsupported,
+}
+
+fn element_name(dom: &Dom, id: NodeId) -> Option<&str> {
+    match &dom.node(id).kind {
+        NodeKind::Element(e) => Some(e.name.as_str()),
+        _ => None,
+    }
+}
+
+fn attr<'a>(dom: &'a Dom, id: NodeId, name: &str) -> Option<&'a str> {
+    match &dom.node(id).kind {
+        NodeKind::Element(e) => e.attr(name),
+        _ => None,
+    }
+}
+
+fn input_type(dom: &Dom, id: NodeId) -> String {
+    attr(dom, id, "type")
+        .map(|t| t.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| String::from("text"))
+}
+
+/// 文字入力の type か（未知の type も text 扱い＝HTML Standard の既定）
+fn is_text_like(ty: &str) -> bool {
+    !matches!(
+        ty,
+        "hidden" | "submit" | "reset" | "button" | "image" | "file" | "checkbox" | "radio"
+    )
+}
+
+/// 送信ボタンか（`input type=submit`・`button` の type 既定／submit）
+fn is_submit_button(dom: &Dom, id: NodeId) -> bool {
+    match element_name(dom, id) {
+        Some("input") => input_type(dom, id) == "submit",
+        Some("button") => !matches!(
+            attr(dom, id, "type").map(|t| t.trim().to_ascii_lowercase()).as_deref(),
+            Some("button") | Some("reset")
+        ),
+        _ => false,
+    }
+}
+
+/// 自分か祖先の `fieldset` に `disabled` があるか（HTML Standard の「disabled な部品」の近似）
+fn is_disabled(dom: &Dom, id: NodeId) -> bool {
+    if attr(dom, id, "disabled").is_some() {
+        return true;
+    }
+    let mut cur = dom.node(id).parent;
+    while let Some(p) = cur {
+        if element_name(dom, p) == Some("fieldset") && attr(dom, p, "disabled").is_some() {
+            return true;
+        }
+        cur = dom.node(p).parent;
+    }
+    false
+}
+
+/// いちばん近い祖先の `form`
+fn form_of(dom: &Dom, id: NodeId) -> Option<NodeId> {
+    let mut cur = dom.node(id).parent;
+    while let Some(p) = cur {
+        if element_name(dom, p) == Some("form") {
+            return Some(p);
+        }
+        cur = dom.node(p).parent;
+    }
+    None
+}
+
+/// `form` の下の要素（文書順）
+fn descendants(dom: &Dom, root: NodeId) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    let mut stack: Vec<NodeId> = dom.children(root).iter().rev().copied().collect();
+    while let Some(id) = stack.pop() {
+        if matches!(dom.node(id).kind, NodeKind::Element(_)) {
+            out.push(id);
+        }
+        stack.extend(dom.children(id).iter().rev().copied());
+    }
+    out
+}
+
+/// 改行を CRLF に揃える（HTML Standard の「entry list の改行の正規化」）
+fn normalize_newlines(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push_str("\r\n");
+            }
+            '\n' => out.push_str("\r\n"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// `application/x-www-form-urlencoded` の直列化（URL Standard。UTF-8・空白は `+`・
+/// `*-._` と英数字のほかは `%XX`〔大文字〕）。
+pub fn form_urlencode(entries: &[(String, String)]) -> String {
+    fn enc(out: &mut String, s: &str) {
+        for b in normalize_newlines(s).bytes() {
+            match b {
+                b' ' => out.push('+'),
+                b'*' | b'-' | b'.' | b'_' | b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' => {
+                    out.push(b as char)
+                }
+                _ => {
+                    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                    out.push('%');
+                    out.push(HEX[(b >> 4) as usize] as char);
+                    out.push(HEX[(b & 0xF) as usize] as char);
+                }
+            }
+        }
+    }
+    let mut out = String::new();
+    for (i, (n, v)) in entries.iter().enumerate() {
+        if i > 0 {
+            out.push('&');
+        }
+        enc(&mut out, n);
+        out.push('=');
+        enc(&mut out, v);
+    }
+    out
+}
+
+/// form の entry list（HTML Standard「constructing the entry list」のうち GET で要る部分）。
+/// `submitter` は押された送信ボタン（Enter での送信なら None）。
+fn entry_list(dom: &Dom, form: NodeId, submitter: Option<NodeId>) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for id in descendants(dom, form) {
+        let Some(name_el) = element_name(dom, id) else {
+            continue;
+        };
+        if !matches!(name_el, "input" | "button" | "select" | "textarea") || is_disabled(dom, id) {
+            continue;
+        }
+        // 入れ子の form の中の部品はその form のもの
+        if form_of(dom, id) != Some(form) {
+            continue;
+        }
+        let Some(name) = attr(dom, id, "name").filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        let name = String::from(name);
+        match name_el {
+            "input" => {
+                let ty = input_type(dom, id);
+                match ty.as_str() {
+                    "checkbox" | "radio" => {
+                        if attr(dom, id, "checked").is_some() {
+                            out.push((name, String::from(attr(dom, id, "value").unwrap_or("on"))));
+                        }
+                    }
+                    "submit" => {
+                        if submitter == Some(id) {
+                            out.push((name, String::from(attr(dom, id, "value").unwrap_or(""))));
+                        }
+                    }
+                    "image" | "file" | "reset" | "button" => {}
+                    _ => out.push((name, String::from(attr(dom, id, "value").unwrap_or("")))),
+                }
+            }
+            "button" => {
+                if submitter == Some(id) {
+                    out.push((name, String::from(attr(dom, id, "value").unwrap_or(""))));
+                }
+            }
+            "select" => {
+                if let Some(opt) = layout::selected_option(dom, id) {
+                    let v = match attr(dom, opt, "value") {
+                        Some(v) => String::from(v),
+                        None => collapse_ws(&dom.text_content(opt)),
+                    };
+                    out.push((name, v));
+                }
+            }
+            "textarea" => out.push((name, dom.text_content(id))),
+            _ => {}
+        }
+    }
+    out
+}
+
+pub(crate) fn collapse_ws(s: &str) -> String {
+    let mut out = String::new();
+    for w in s.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(w);
+    }
+    out
+}
+
+/// `s` が http・https 以外の scheme で始まるか（`scheme:` の形・RFC 3986 の文字）
+fn foreign_scheme(s: &str) -> bool {
+    let Some(colon) = s.find(':') else {
+        return false;
+    };
+    let scheme = &s[..colon];
+    let mut chars = scheme.chars();
+    let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    valid && !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https")
+}
+
+/// form を送る URL（GET）。`submitter` は押された送信ボタン（Enter なら None）。
+/// `method=post` など未対応は `Unsupported`。
+fn submission(doc: &Document, form: NodeId, submitter: Option<NodeId>) -> ControlAction {
+    let dom = &doc.dom;
+    // 送信ボタンの formmethod・formaction は form の属性に勝つ
+    let pick = |name: &str, over: &str| -> Option<String> {
+        submitter
+            .and_then(|s| attr(dom, s, over))
+            .or_else(|| attr(dom, form, name))
+            .map(String::from)
+    };
+    let method = pick("method", "formmethod")
+        .map(|m| m.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| String::from("get"));
+    if method != "get" {
+        return ControlAction::Unsupported;
+    }
+    let Some(base) = Url::parse(&doc.final_url) else {
+        return ControlAction::Unsupported;
+    };
+    let action = pick("action", "formaction").unwrap_or_default();
+    let action = action.trim();
+    // urlmin は未知の scheme（`javascript:` など）を相対パスとして解決するので、先に弾く
+    if foreign_scheme(action) {
+        return ControlAction::Unsupported;
+    }
+    let target = if action.is_empty() {
+        Some(base)
+    } else {
+        base.resolve(action)
+    };
+    let Some(mut target) = target else {
+        return ControlAction::Unsupported;
+    };
+    if target.scheme != "http" && target.scheme != "https" {
+        return ControlAction::Unsupported;
+    }
+    target.query = Some(form_urlencode(&entry_list(dom, form, submitter)));
+    ControlAction::Navigate(alloc::string::ToString::to_string(&target))
+}
+
+impl Engine {
+    /// フォーム部品を押した／タップした（`Page::control_at` の node）。shell は結果の
+    /// [`ControlAction`] に従う。チェック・ラジオはここで状態を変える（`Changed`）。
+    pub fn activate_control(&self, doc: &mut Document, node: usize) -> ControlAction {
+        let Some(id) = doc.dom.id(node) else {
+            return ControlAction::None;
+        };
+        if is_disabled(&doc.dom, id) {
+            return ControlAction::None;
+        }
+        match element_name(&doc.dom, id) {
+            Some("input") => {
+                let ty = input_type(&doc.dom, id);
+                match ty.as_str() {
+                    "submit" => match form_of(&doc.dom, id) {
+                        Some(f) => submission(doc, f, Some(id)),
+                        None => ControlAction::None,
+                    },
+                    "checkbox" => {
+                        if attr(&doc.dom, id, "checked").is_some() {
+                            doc.dom.remove_attr(id, "checked");
+                        } else {
+                            doc.dom.set_attr(id, "checked", "");
+                        }
+                        ControlAction::Changed
+                    }
+                    "radio" => {
+                        // 同じ form・同じ name のほかのラジオを外す
+                        let name = attr(&doc.dom, id, "name").map(String::from);
+                        if let Some(name) = name.filter(|n| !n.is_empty()) {
+                            let scope = form_of(&doc.dom, id).unwrap_or(doc.dom.root());
+                            for other in descendants(&doc.dom, scope) {
+                                if other != id
+                                    && element_name(&doc.dom, other) == Some("input")
+                                    && input_type(&doc.dom, other) == "radio"
+                                    && attr(&doc.dom, other, "name") == Some(name.as_str())
+                                    && form_of(&doc.dom, other) == form_of(&doc.dom, id)
+                                {
+                                    doc.dom.remove_attr(other, "checked");
+                                }
+                            }
+                        }
+                        doc.dom.set_attr(id, "checked", "");
+                        ControlAction::Changed
+                    }
+                    "hidden" | "image" | "file" | "reset" | "button" => ControlAction::None,
+                    _ => ControlAction::EditText {
+                        value: String::from(attr(&doc.dom, id, "value").unwrap_or("")),
+                        password: ty == "password",
+                    },
+                }
+            }
+            Some("button") if is_submit_button(&doc.dom, id) => match form_of(&doc.dom, id) {
+                Some(f) => submission(doc, f, Some(id)),
+                None => ControlAction::None,
+            },
+            Some("select") => {
+                let opts = layout::options_of(&doc.dom, id);
+                if opts.is_empty() {
+                    return ControlAction::None;
+                }
+                let sel = layout::selected_option(&doc.dom, id);
+                ControlAction::Choose {
+                    options: opts.iter().map(|&o| layout::option_label(&doc.dom, o)).collect(),
+                    selected: opts.iter().position(|&o| Some(o) == sel).unwrap_or(0),
+                }
+            }
+            _ => ControlAction::None,
+        }
+    }
+
+    /// 文字入力の値を変える（[`ControlAction::EditText`] の後）。文字入力でなければ false。
+    /// 改行は落とす（1 行の入力）
+    pub fn set_control_value(&self, doc: &mut Document, node: usize, value: &str) -> bool {
+        let Some(id) = doc.dom.id(node) else {
+            return false;
+        };
+        if element_name(&doc.dom, id) != Some("input") || !is_text_like(&input_type(&doc.dom, id)) {
+            return false;
+        }
+        let v: String = value.chars().filter(|&c| c != '\r' && c != '\n').collect();
+        doc.dom.set_attr(id, "value", &v);
+        true
+    }
+
+    /// `select` の選択肢を選ぶ（[`ControlAction::Choose`] の index）。範囲外なら false
+    pub fn select_option(&self, doc: &mut Document, node: usize, index: usize) -> bool {
+        let Some(id) = doc.dom.id(node) else {
+            return false;
+        };
+        if element_name(&doc.dom, id) != Some("select") {
+            return false;
+        }
+        let opts = layout::options_of(&doc.dom, id);
+        let Some(&chosen) = opts.get(index) else {
+            return false;
+        };
+        for o in opts {
+            doc.dom.remove_attr(o, "selected");
+        }
+        doc.dom.set_attr(chosen, "selected", "");
+        true
+    }
+
+    /// 文字入力で確定した（Enter）ときの送信（HTML Standard の implicit submission）。
+    /// 部品の form を送信ボタン無しで送る。form の外の部品・未対応の method は
+    /// `None`・`Unsupported`
+    pub fn submit_form(&self, doc: &Document, node: usize) -> ControlAction {
+        let Some(id) = doc.dom.id(node) else {
+            return ControlAction::None;
+        };
+        match form_of(&doc.dom, id) {
+            Some(f) => submission(doc, f, None),
+            None => ControlAction::None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::string::ToString;
+
+    fn doc(html: &str) -> (Engine, Document) {
+        let mut e = Engine::new();
+        let d = e.parse_html(html.as_bytes(), "https://ex.jp/dir/page?x=1#top");
+        (e, d)
+    }
+
+    fn find(d: &Document, pred: impl Fn(&dom::Element) -> bool) -> usize {
+        (0..d.dom.node_count())
+            .find(|&i| {
+                let id = d.dom.id(i).unwrap();
+                matches!(&d.dom.node(id).kind, NodeKind::Element(e) if pred(e))
+            })
+            .expect("要素が無い")
+    }
+
+    #[test]
+    fn urlencode_follows_url_standard() {
+        let e = [
+            (String::from("q"), String::from("a b&c=d/é日")),
+            (String::from("k*-._"), String::from("x\ny")),
+        ];
+        assert_eq!(
+            form_urlencode(&e),
+            "q=a+b%26c%3Dd%2F%C3%A9%E6%97%A5&k*-._=x%0D%0Ay"
+        );
+        assert_eq!(form_urlencode(&[]), "");
+    }
+
+    #[test]
+    fn search_box_submits_get_with_entries_in_tree_order() {
+        let (e, mut d) = doc(
+            r#"<form action="/search"><input type=hidden name=lang value=ja>
+               <input name=q value="">
+               <input type=checkbox name=c1 checked><input type=checkbox name=c2 value=v2>
+               <select name=s><option>あ</option><option value=b selected>い</option></select>
+               <input name=off value=z disabled>
+               <input type=submit name=go value="検索"><input type=submit name=other value=x></form>"#,
+        );
+        let q = find(&d, |el| el.attr("name") == Some("q"));
+        assert_eq!(
+            e.activate_control(&mut d, q),
+            ControlAction::EditText { value: String::new(), password: false }
+        );
+        assert!(e.set_control_value(&mut d, q, "rust 言語\n"));
+        let go = find(&d, |el| el.attr("name") == Some("go"));
+        let want = "https://ex.jp/search?lang=ja&q=rust+%E8%A8%80%E8%AA%9E&c1=on&s=b&go=%E6%A4%9C%E7%B4%A2";
+        assert_eq!(e.activate_control(&mut d, go), ControlAction::Navigate(want.to_string()));
+        // Enter での送信は送信ボタンの entry を含まない
+        assert_eq!(
+            e.submit_form(&d, q),
+            ControlAction::Navigate(String::from(
+                "https://ex.jp/search?lang=ja&q=rust+%E8%A8%80%E8%AA%9E&c1=on&s=b"
+            ))
+        );
+    }
+
+    #[test]
+    fn empty_action_uses_document_url_and_post_is_unsupported() {
+        let (e, d) = doc(r#"<form><input name=q value=a></form>"#);
+        let q = find(&d, |el| el.name == "input");
+        // query は置き換わる（元の ?x=1 は消える）。fragment は urlmin が持たない
+        assert_eq!(
+            e.submit_form(&d, q),
+            ControlAction::Navigate(String::from("https://ex.jp/dir/page?q=a"))
+        );
+        let (e, d) = doc(r#"<form method=POST action=/login><input name=u value=a></form>"#);
+        let u = find(&d, |el| el.name == "input");
+        assert_eq!(e.submit_form(&d, u), ControlAction::Unsupported);
+        // 送信ボタンの formmethod は form に勝つ
+        let (e, mut d) = doc(
+            r#"<form method=post action=/a><button formmethod=get formaction=/b name=n value=v>Go</button></form>"#,
+        );
+        let b = find(&d, |el| el.name == "button");
+        assert_eq!(
+            e.activate_control(&mut d, b),
+            ControlAction::Navigate(String::from("https://ex.jp/b?n=v"))
+        );
+        // javascript: の action は送らない
+        let (e, d) = doc(r#"<form action="javascript:alert(1)"><input name=q></form>"#);
+        let q = find(&d, |el| el.name == "input");
+        assert_eq!(e.submit_form(&d, q), ControlAction::Unsupported);
+    }
+
+    #[test]
+    fn checkbox_radio_and_select_change_state() {
+        let (e, mut d) = doc(
+            r#"<form action=/f><input type=checkbox name=c>
+               <input type=radio name=r value=1 checked><input type=radio name=r value=2>
+               <select name=s><option>a</option><optgroup><option value=bb>b</option></optgroup></select></form>"#,
+        );
+        let c = find(&d, |el| el.attr("type") == Some("checkbox"));
+        assert_eq!(e.activate_control(&mut d, c), ControlAction::Changed);
+        let r2 = find(&d, |el| el.attr("value") == Some("2"));
+        assert_eq!(e.activate_control(&mut d, r2), ControlAction::Changed);
+        let s = find(&d, |el| el.name == "select");
+        assert_eq!(
+            e.activate_control(&mut d, s),
+            ControlAction::Choose { options: alloc::vec![String::from("a"), String::from("b")], selected: 0 }
+        );
+        assert!(e.select_option(&mut d, s, 1));
+        assert!(!e.select_option(&mut d, s, 9));
+        assert_eq!(
+            e.submit_form(&d, c),
+            ControlAction::Navigate(String::from("https://ex.jp/f?c=on&r=2&s=bb"))
+        );
+        // もう一度押すと外れる
+        assert_eq!(e.activate_control(&mut d, c), ControlAction::Changed);
+        assert_eq!(
+            e.submit_form(&d, c),
+            ControlAction::Navigate(String::from("https://ex.jp/f?r=2&s=bb"))
+        );
+    }
+
+    #[test]
+    fn outside_form_and_disabled_do_nothing() {
+        let (e, mut d) = doc(
+            r#"<input type=submit><fieldset disabled><form><input name=q></form></fieldset>"#,
+        );
+        let s = find(&d, |el| el.attr("type") == Some("submit"));
+        assert_eq!(e.activate_control(&mut d, s), ControlAction::None);
+        let q = find(&d, |el| el.attr("name") == Some("q"));
+        assert_eq!(e.activate_control(&mut d, q), ControlAction::None);
+        assert!(!e.set_control_value(&mut d, s, "x"), "送信ボタンは文字入力でない");
+        assert_eq!(e.activate_control(&mut d, 999_999), ControlAction::None);
+    }
+}

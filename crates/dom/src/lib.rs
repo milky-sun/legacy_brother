@@ -107,6 +107,29 @@ impl Dom {
         self.nodes.len()
     }
 
+    /// arena index（shell が受け取った `usize`）から NodeId を作る。範囲外は None。
+    pub fn id(&self, index: usize) -> Option<NodeId> {
+        (index < self.nodes.len()).then_some(NodeId(index))
+    }
+
+    /// 要素の属性を設定する（同名が在れば最初の 1 つを書き換え・無ければ末尾に足す）。
+    /// 要素でなければ何もしない。フォーム部品の値の保持に使う（architecture/01 §4 forms-get）。
+    pub fn set_attr(&mut self, id: NodeId, name: &str, value: &str) {
+        if let NodeKind::Element(el) = &mut self.nodes[id.0].kind {
+            match el.attrs.iter_mut().find(|(n, _)| n == name) {
+                Some((_, v)) => *v = String::from(value),
+                None => el.attrs.push((String::from(name), String::from(value))),
+            }
+        }
+    }
+
+    /// 要素の属性を取り除く（同名はすべて）。要素でなければ何もしない。
+    pub fn remove_attr(&mut self, id: NodeId, name: &str) {
+        if let NodeKind::Element(el) = &mut self.nodes[id.0].kind {
+            el.attrs.retain(|(n, _)| n != name);
+        }
+    }
+
     /// 子孫の Text を文書順に連結（`<title>` の取り出し等）。
     /// 敵対的な深い入れ子でのスタックオーバーフローを避けるため
     /// 再帰でなく明示スタックで走査する。

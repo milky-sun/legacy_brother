@@ -13,6 +13,8 @@ extern crate alloc;
 
 mod inline;
 
+pub use inline::{option_label, options_of, selected_option};
+
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -116,6 +118,32 @@ pub struct TextRun {
     pub rect: Rect,
 }
 
+/// フォーム部品の種類（architecture/01 §4 forms-get）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlKind {
+    /// 1 行の文字入力（`input` の text・search・email・url・tel・number と未知の type）
+    Text,
+    /// 伏せ字の文字入力（`input type=password`）
+    Password,
+    /// 押すと送信する（`input type=submit`・`button`〔type 既定〕）
+    Submit,
+    /// 押しても何もしない（`input type=button|reset`・`button type=button|reset`）
+    Button,
+    Checkbox { checked: bool },
+    Radio { checked: bool },
+    /// 1 つ選ぶ（`select`）
+    Select,
+}
+
+/// 配置済みのフォーム部品（枠と文字は `blocks`・`runs` に積む。ここは当たり判定用）
+#[derive(Debug, Clone)]
+pub struct ControlBox {
+    /// dom arena index（input・button・select 要素）
+    pub node: usize,
+    pub kind: ControlKind,
+    pub rect: Rect,
+}
+
 #[derive(Debug, Default)]
 pub struct LayoutTree {
     /// 文書順（親が先）＝描画順
@@ -125,6 +153,8 @@ pub struct LayoutTree {
     pub images: Vec<ImageBox>,
     /// 配置済み動画（描画順は画像と同じ層＝背景・ボーダー→画像/動画→テキスト）
     pub videos: Vec<VideoBox>,
+    /// 配置済みのフォーム部品（当たり判定用。描画は blocks と runs）
+    pub controls: Vec<ControlBox>,
     /// コンテンツ全体の高さ
     pub height: f32,
 }
@@ -978,6 +1008,29 @@ mod tests {
             .find(|b| names.get(&b.node).map(|n| n.as_str()) == Some(name))
             .map(|b| b.border_rect)
             .unwrap_or_else(|| panic!("{name} の箱が無い"))
+    }
+
+    #[test]
+    fn form_controls_are_inline_boxes_with_hit_areas() {
+        // 文字入力（size=10 → 10×5+10 = 60 幅）・送信ボタン・hidden（出ない）・button の中身は流さない
+        let (_, t) = lay(
+            "<body><p>検<input name=q size=10 value=abc><input type=hidden name=h value=x>\
+             <input type=submit value=Go><button>押す<b>X</b></button></p></body>",
+            FLAT,
+            400.0,
+        );
+        assert_eq!(t.controls.len(), 3, "{:?}", t.controls);
+        assert_eq!(t.controls[0].kind, ControlKind::Text);
+        assert!(close(t.controls[0].rect.w, 60.0), "{:?}", t.controls[0].rect);
+        assert!(close(t.controls[0].rect.h, 10.0 * 1.2 + 6.0));
+        assert_eq!(t.controls[1].kind, ControlKind::Submit);
+        assert_eq!(t.controls[2].kind, ControlKind::Submit, "button の type 既定は submit");
+        // 値・文言は箱の中の run として出る。button の中身（X）は別の run にならない
+        let texts: Vec<&str> = t.runs.iter().map(|r| r.text.as_str()).collect();
+        assert!(texts.contains(&"abc") && texts.contains(&"Go") && texts.contains(&"押すX"), "{texts:?}");
+        // 横に並ぶ（同じ行）
+        assert!(t.controls[1].rect.x > t.controls[0].rect.x + 59.0);
+        assert!(close(t.controls[0].rect.y, t.controls[1].rect.y));
     }
 
     #[test]

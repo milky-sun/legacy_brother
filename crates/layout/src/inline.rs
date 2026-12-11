@@ -9,9 +9,11 @@ use alloc::vec::Vec;
 use dom::{Element, NodeId, NodeKind};
 
 use crate::{
-    is_cjk, is_no_end_char, is_no_start_char, Ctx, ImageBox, ImageRef, LayoutTree, Rect, TextRun,
-    VideoBox, DEFAULT_IMG_H, DEFAULT_IMG_W, DEFAULT_VIDEO_H, DEFAULT_VIDEO_W,
+    is_cjk, is_no_end_char, is_no_start_char, BlockBox, ControlBox, ControlKind, Ctx, ImageBox,
+    ImageRef, LayoutTree, Rect, TextRun, VideoBox, DEFAULT_IMG_H, DEFAULT_IMG_W, DEFAULT_VIDEO_H,
+    DEFAULT_VIDEO_W,
 };
+use style::{Color, Edges};
 
 /// 折り返し単位
 struct Unit {
@@ -35,6 +37,141 @@ enum UnitKind {
     /// poster ＝静止画ストア index（無ければ None）。表示寸法は属性・既定
     /// 300×150 から決定済み（intrinsic は持たない）。
     Video { poster: Option<usize>, w: f32, h: f32 },
+    /// フォーム部品（置換インライン・architecture/01 §4 forms-get）。`Unit.text` は箱の中に
+    /// 出す文字（値・ボタンの文言・選んだ選択肢）。`cols` は文字入力の幅（`size` 属性・文字数）。
+    /// `placeholder`＝値が空で `placeholder` 属性を灰色で出す
+    Control { kind: ControlKind, cols: f32, placeholder: bool },
+}
+
+/// フォーム部品の枠と内側の余白（CSS px。ブラウザの既定に近い値）
+const CONTROL_BORDER: f32 = 1.0;
+const CONTROL_PAD_X: f32 = 4.0;
+const CONTROL_PAD_Y: f32 = 2.0;
+/// 文字入力の既定の幅（`size` 属性が無いとき・HTML の既定 20 文字）
+const DEFAULT_INPUT_COLS: f32 = 20.0;
+/// 文字入力の幅の上限（敵対的な `size` 属性）
+const MAX_INPUT_COLS: f32 = 200.0;
+
+/// `input` の type（小文字・既定 text）
+fn input_type(el: &Element) -> String {
+    el.attr("type")
+        .map(|t| t.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| String::from("text"))
+}
+
+/// 空白を 1 つに詰めて前後を落とす（ボタン・選択肢の文言）
+fn collapse_ws(s: &str) -> String {
+    let mut out = String::new();
+    for w in s.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(w);
+    }
+    out
+}
+
+/// `select` で選ばれている `option`（`selected` 属性の最初・無ければ最初の option）
+pub fn selected_option(dom: &dom::Dom, select: NodeId) -> Option<NodeId> {
+    let opts = options_of(dom, select);
+    opts.iter()
+        .copied()
+        .find(|&o| matches!(&dom.node(o).kind, NodeKind::Element(e) if e.attr("selected").is_some()))
+        .or_else(|| opts.first().copied())
+}
+
+/// `select` の下の `option`（`optgroup` の中も・文書順）
+pub fn options_of(dom: &dom::Dom, select: NodeId) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    let mut stack: Vec<NodeId> = dom.children(select).iter().rev().copied().collect();
+    while let Some(id) = stack.pop() {
+        if let NodeKind::Element(e) = &dom.node(id).kind {
+            match e.name.as_str() {
+                "option" => out.push(id),
+                "optgroup" => stack.extend(dom.children(id).iter().rev().copied()),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// `option` の表示文字（`label` 属性・無ければ中身の文字）
+pub fn option_label(dom: &dom::Dom, opt: NodeId) -> String {
+    match &dom.node(opt).kind {
+        NodeKind::Element(e) => match e.attr("label") {
+            Some(l) => String::from(l),
+            None => collapse_ws(&dom.text_content(opt)),
+        },
+        _ => String::new(),
+    }
+}
+
+/// フォーム部品の単位（無ければ None＝版面に出さない）。`input type=hidden`・`image`・`file`
+/// は出さない（image と file は未対応）
+fn control_unit(ctx: &Ctx, id: NodeId, el: &Element) -> Option<(ControlKind, String, f32, bool)> {
+    match el.name.as_str() {
+        "input" => {
+            let ty = input_type(el);
+            let value = el.attr("value").unwrap_or("");
+            match ty.as_str() {
+                "hidden" | "image" | "file" => None,
+                "submit" => Some((
+                    ControlKind::Submit,
+                    String::from(if value.is_empty() { "送信" } else { value }),
+                    0.0,
+                    false,
+                )),
+                "reset" | "button" => Some((
+                    ControlKind::Button,
+                    String::from(if value.is_empty() && ty == "reset" { "リセット" } else { value }),
+                    0.0,
+                    false,
+                )),
+                "checkbox" => {
+                    let checked = el.attr("checked").is_some();
+                    Some((ControlKind::Checkbox { checked }, String::from(if checked { "✓" } else { "" }), 0.0, false))
+                }
+                "radio" => {
+                    let checked = el.attr("checked").is_some();
+                    Some((ControlKind::Radio { checked }, String::from(if checked { "●" } else { "" }), 0.0, false))
+                }
+                _ => {
+                    let cols = el
+                        .attr("size")
+                        .and_then(|s| s.trim().parse::<u32>().ok())
+                        .filter(|&n| n > 0)
+                        .map(|n| (n as f32).min(MAX_INPUT_COLS))
+                        .unwrap_or(DEFAULT_INPUT_COLS);
+                    let password = ty == "password";
+                    let kind = if password { ControlKind::Password } else { ControlKind::Text };
+                    if value.is_empty() {
+                        let ph = el.attr("placeholder").unwrap_or("");
+                        Some((kind, collapse_ws(ph), cols, true))
+                    } else if password {
+                        Some((kind, value.chars().map(|_| '•').collect(), cols, false))
+                    } else {
+                        Some((kind, String::from(value), cols, false))
+                    }
+                }
+            }
+        }
+        "button" => {
+            let ty = el.attr("type").map(|t| t.trim().to_ascii_lowercase());
+            let kind = match ty.as_deref() {
+                Some("button") | Some("reset") => ControlKind::Button,
+                _ => ControlKind::Submit,
+            };
+            Some((kind, collapse_ws(&ctx.dom.text_content(id)), 0.0, false))
+        }
+        "select" => {
+            let label = selected_option(ctx.dom, id)
+                .map(|o| option_label(ctx.dom, o))
+                .unwrap_or_default();
+            Some((ControlKind::Select, label, 0.0, false))
+        }
+        _ => None,
+    }
 }
 
 /// 寸法属性（`width`/`height`）を CSS px に解決（正の整数のみ・0/不正は None）。
@@ -253,6 +390,18 @@ fn collect_units(ctx: &Ctx, group: &[NodeId]) -> Vec<Unit> {
                             }
                         }
                     }
+                    "input" | "button" | "select" => {
+                        // フォーム部品は葉（button の中身・select の option は版面に流さない）
+                        if let Some((kind, text, cols, placeholder)) = control_unit(ctx, id, el) {
+                            finish_word!();
+                            units.push(Unit {
+                                text,
+                                style: id.index(),
+                                link,
+                                kind: UnitKind::Control { kind, cols, placeholder },
+                            });
+                        }
+                    }
                     "video" => {
                         // 置換インライン（プラットフォームオーバーレイ矩形
                         // ——roadmap/03）。子（<source>/<track>/フォールバック
@@ -311,6 +460,8 @@ fn place_lines(
         /// (画像ストア index or None=placeholder, 表示高)
         image: Option<(Option<usize>, f32)>,
         video: Option<(Option<usize>, f32)>,
+        /// フォーム部品 (種類, 表示高, placeholder か)。文字は `text`
+        control: Option<(ControlKind, f32, bool)>,
     }
 
     // 行末追い出し（禁則・architecture/01 §2.2）: 末尾空白をスキップした実効行末から連続する
@@ -327,7 +478,11 @@ fn place_lines(
         let mut start = end;
         while start > 0 {
             let p = &line[start - 1];
-            let single_no_end = p.image.is_none() && p.video.is_none() && !p.is_space && {
+            let single_no_end = p.image.is_none()
+                && p.video.is_none()
+                && p.control.is_none()
+                && !p.is_space
+                && {
                 let mut it = p.text.chars();
                 matches!((it.next(), it.next()), (Some(c), None) if is_no_end_char(c))
             };
@@ -379,6 +534,7 @@ fn place_lines(
                         p.image
                             .map(|(_, h)| h)
                             .or_else(|| p.video.map(|(_, h)| h))
+                            .or_else(|| p.control.map(|(_, h, _)| h))
                     })
                     .fold(0.0f32, f32::max);
                 let ascent = text_ascent.max(max_replaced_h);
@@ -423,6 +579,14 @@ fn place_lines(
                         i += 1;
                         continue;
                     }
+                    if let Some((kind, ch, placeholder)) = line[i].control {
+                        let p = &line[i];
+                        let rect = Rect { x: cx, y: baseline - ch, w: p.w, h: ch };
+                        push_control(ctx, tree, p.style, kind, rect, &p.text, placeholder);
+                        cx += p.w;
+                        i += 1;
+                        continue;
+                    }
                     let (s, l) = (line[i].style, line[i].link);
                     let mut text = String::new();
                     let mut w = 0.0f32;
@@ -431,6 +595,7 @@ fn place_lines(
                         && line[i].link == l
                         && line[i].image.is_none()
                         && line[i].video.is_none()
+                        && line[i].control.is_none()
                     {
                         text.push_str(&line[i].text);
                         w += line[i].w;
@@ -484,6 +649,7 @@ fn place_lines(
                     is_space: true,
                     image: None,
                     video: None,
+                    control: None,
                 });
                 line_w += w;
             }
@@ -514,6 +680,7 @@ fn place_lines(
                     is_space: false,
                     image: Some((store, dh)),
                     video: None,
+                    control: None,
                 });
                 line_w += dw;
             }
@@ -543,6 +710,32 @@ fn place_lines(
                     is_space: false,
                     image: None,
                     video: Some((poster, dh)),
+                    control: None,
+                });
+                line_w += dw;
+            }
+            UnitKind::Control { kind, cols, placeholder } => {
+                let (mut dw, dh) = control_size(ctx, kind, cols, &u.text, fs);
+                if width > 0.0 && dw > width {
+                    dw = width;
+                }
+                if line_w + dw > width && !line.is_empty() {
+                    let carry = pop_trailing_no_end(&mut line);
+                    flush_line!(fs);
+                    for p in carry {
+                        line_w += p.w;
+                        line.push(p);
+                    }
+                }
+                line.push(Placed {
+                    text: u.text.clone(),
+                    style: u.style,
+                    link: u.link,
+                    w: dw,
+                    is_space: false,
+                    image: None,
+                    video: None,
+                    control: Some((kind, dh, placeholder)),
                 });
                 line_w += dw;
             }
@@ -575,6 +768,7 @@ fn place_lines(
                         is_space: false,
                         image: None,
                         video: None,
+                        control: None,
                     });
                 } else {
                     // 行幅超過の巨大単語: 文字単位で強制分割（無限ループ防止）
@@ -591,6 +785,7 @@ fn place_lines(
                                 is_space: false,
                                 image: None,
                                 video: None,
+                                control: None,
                             });
                             line_w += part_w;
                             part_w = 0.0;
@@ -608,6 +803,7 @@ fn place_lines(
                             is_space: false,
                             image: None,
                             video: None,
+                            control: None,
                         });
                         line_w += part_w;
                     }
@@ -621,4 +817,96 @@ fn place_lines(
         flush_line!(style::DEFAULT_FONT_SIZE);
     }
     cur_y
+}
+
+/// フォーム部品の箱の寸法（CSS px）。高さは文字 1 行＋余白＋枠。幅は文字入力が `cols` 文字分
+/// （1 文字＝font-size の半分＝半角の目安）、ボタン・選択は文言の幅、チェックとラジオは正方形
+fn control_size(ctx: &mut Ctx, kind: ControlKind, cols: f32, text: &str, fs: f32) -> (f32, f32) {
+    let h = fs * 1.2 + 2.0 * (CONTROL_PAD_Y + CONTROL_BORDER);
+    let frame_x = 2.0 * (CONTROL_PAD_X + CONTROL_BORDER);
+    let text_w = |ctx: &mut Ctx, t: &str| -> f32 {
+        t.chars().map(|c| ctx.measurer.char_advance(c, fs, false)).sum()
+    };
+    match kind {
+        ControlKind::Text | ControlKind::Password => (cols * fs * 0.5 + frame_x, h),
+        ControlKind::Submit | ControlKind::Button => {
+            (text_w(ctx, text) + 2.0 * frame_x, h)
+        }
+        ControlKind::Select => (text_w(ctx, text) + text_w(ctx, " ▼") + frame_x, h),
+        ControlKind::Checkbox { .. } | ControlKind::Radio { .. } => {
+            let s = fs.max(10.0);
+            (s, s)
+        }
+    }
+}
+
+/// フォーム部品の枠（`BlockBox`）・中の文字（`TextRun`）・当たり判定（`ControlBox`）を積む。
+/// 文字は箱の幅に収まるところで切る（paint はクリップしないため）
+fn push_control(
+    ctx: &mut Ctx,
+    tree: &mut LayoutTree,
+    node: usize,
+    kind: ControlKind,
+    rect: Rect,
+    text: &str,
+    placeholder: bool,
+) {
+    let st = &ctx.styles[node];
+    let fs = st.font_size;
+    let color = st.color;
+    let gray = Color::rgb(0x76, 0x76, 0x76);
+    let button_like = matches!(kind, ControlKind::Submit | ControlKind::Button | ControlKind::Select);
+    let background = if button_like { Color::rgb(0xEF, 0xEF, 0xEF) } else { Color::rgb(0xFF, 0xFF, 0xFF) };
+    tree.blocks.push(BlockBox {
+        node,
+        border_rect: rect,
+        background: Some(background),
+        border_width: Edges { top: CONTROL_BORDER, right: CONTROL_BORDER, bottom: CONTROL_BORDER, left: CONTROL_BORDER },
+        border_color: gray,
+    });
+    tree.controls.push(ControlBox { node, kind, rect });
+    let mut label = String::from(text);
+    if kind == ControlKind::Select {
+        label.push_str(" ▼");
+    }
+    let (inner_x, inner_w) = match kind {
+        ControlKind::Checkbox { .. } | ControlKind::Radio { .. } => {
+            (rect.x + CONTROL_BORDER, rect.w - 2.0 * CONTROL_BORDER)
+        }
+        ControlKind::Submit | ControlKind::Button => {
+            let pad = 2.0 * CONTROL_PAD_X + CONTROL_BORDER;
+            (rect.x + pad, rect.w - 2.0 * pad)
+        }
+        _ => {
+            let pad = CONTROL_PAD_X + CONTROL_BORDER;
+            (rect.x + pad, rect.w - 2.0 * pad)
+        }
+    };
+    // 幅に収まる所まで
+    let mut shown = String::new();
+    let mut w = 0.0f32;
+    for c in label.chars() {
+        let cw = ctx.measurer.char_advance(c, fs, false);
+        if w + cw > inner_w.max(0.0) + 0.01 {
+            break;
+        }
+        shown.push(c);
+        w += cw;
+    }
+    if shown.trim().is_empty() {
+        return;
+    }
+    let m = ctx.measurer.line_metrics(fs);
+    let line_h = fs * 1.2;
+    let top = rect.y + (rect.h - line_h) / 2.0;
+    tree.runs.push(TextRun {
+        text: shown,
+        x: inner_x,
+        baseline: top + m.ascent,
+        size: fs,
+        bold: false,
+        color: if placeholder { gray } else { color },
+        link: None,
+        rect: Rect { x: inner_x, y: top, w, h: line_h },
+    });
 }
