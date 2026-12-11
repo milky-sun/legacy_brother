@@ -44,7 +44,16 @@ final class EngineThread {
          * を解決する。座標を 1 往復でエコーバックし共有フィールド退避を避ける（連続タップ取り違え/scrollY
          * 二重出所を排除）。
          */
-        void onLink(String href, int anchorY, int imageNode, int pageX, int pageY);
+        void onLink(String href, int anchorY, int imageNode, int controlNode, int pageX, int pageY);
+        /**
+         * フォームの文字入力を押した（architecture/01 §4 forms-get）。UI が入力ダイアログを出し、
+         * 結果を {@link #setControlValue} で返す。
+         */
+        void onEditControl(int node, String value, boolean password);
+        /** フォームの送信先 URL（GET）。UI はリンクと同じ経路で移動する。 */
+        void onFormNavigate(String url);
+        /** 送信できないフォーム（POST など未対応）。UI は伝えるだけ。 */
+        void onFormUnsupported();
         /**
          * navigate/rerender 完了時の動画オーバーレイ矩形リスト（無ければ空）。
          * shell がこの矩形にネイティブ動画サーフェスを重ねる（roadmap/03 §2）。破壊的 rebuild。
@@ -268,13 +277,81 @@ final class EngineThread {
             // 同一 pageX/pageY でアンカー・画像プレースホルダも引く（1 往復・座標一貫）。無し/無効は -1。
             final int anchorY = NativeEngine.hitAnchor(handle, pageX, pageY);
             final int imageNode = NativeEngine.hitImage(handle, pageX, pageY);
+            final int controlNode = NativeEngine.hitControl(handle, pageX, pageY);
             final String s = (href == null) ? null : new String(href, StandardCharsets.UTF_8);
             final Listener l = listener;
             if (l != null) {
-                // 座標＋アンカー Y＋画像ノードをエコーバック（UI が link→anchor→video→image の順で解決）。
-                mainHandler.post(() -> l.onLink(s, anchorY, imageNode, pageX, pageY));
+                // 座標＋アンカー Y＋画像ノード＋フォーム部品をエコーバック（UI が link→anchor→control→
+                // video→image の順で解決）。
+                mainHandler.post(() -> l.onLink(s, anchorY, imageNode, controlNode, pageX, pageY));
             }
         });
+    }
+
+    /**
+     * フォーム部品を押した（architecture/01 §4 forms-get）。判定は native（engine）で、ここは結果に
+     * 従うだけ: 状態の変化は再 blit・文字入力は UI にダイアログを頼む・送信は UI に URL を渡す。
+     */
+    void activateControl(final int node, final int cssWidth, final float scale) {
+        engineHandler.post(() -> {
+            if (handle == 0) {
+                notifyEngineUnavailable();
+                return;
+            }
+            handleFormResult(node, NativeEngine.activateControl(handle, node, cssWidth, scale));
+        });
+    }
+
+    /** 入力ダイアログの結果を返す（submit＝送信ボタンで閉じた）。 */
+    void setControlValue(final int node, final String value, final boolean submit,
+            final int cssWidth, final float scale) {
+        engineHandler.post(() -> {
+            if (handle == 0) {
+                notifyEngineUnavailable();
+                return;
+            }
+            byte[] v = value.getBytes(StandardCharsets.UTF_8);
+            handleFormResult(node, NativeEngine.setControlValue(handle, node, v, submit, cssWidth, scale));
+        });
+    }
+
+    /** engine thread 上。FORM_* に従う（負はエラーとしてログだけ）。 */
+    private void handleFormResult(final int node, final int code) {
+        final Listener l = listener;
+        if (code < 0) {
+            Log.e(TAG, "form code=" + code + " node=" + node);
+            return;
+        }
+        byte[] p = NativeEngine.controlPayloadUtf8(handle);
+        final String payload = (p == null) ? "" : new String(p, StandardCharsets.UTF_8);
+        switch (code) {
+            case NativeEngine.FORM_CHANGED:
+                refreshBitmap();
+                clampScroll();
+                blit();
+                break;
+            case NativeEngine.FORM_EDIT:
+            case NativeEngine.FORM_EDIT_PASSWORD:
+                if (l != null) {
+                    final boolean pw = code == NativeEngine.FORM_EDIT_PASSWORD;
+                    mainHandler.post(() -> l.onEditControl(node, payload, pw));
+                }
+                break;
+            case NativeEngine.FORM_NAVIGATE:
+                refreshBitmap();
+                blit();
+                if (l != null) {
+                    mainHandler.post(() -> l.onFormNavigate(payload));
+                }
+                break;
+            case NativeEngine.FORM_UNSUPPORTED:
+                if (l != null) {
+                    mainHandler.post(l::onFormUnsupported);
+                }
+                break;
+            default:
+                break;
+        }
     }
 
     /**

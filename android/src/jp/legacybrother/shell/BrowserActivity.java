@@ -450,7 +450,7 @@ public final class BrowserActivity extends Activity
     }
 
     @Override
-    public void onLink(String href, int anchorY, int imageNode, int pageX, int pageY) {
+    public void onLink(String href, int anchorY, int imageNode, int controlNode, int pageX, int pageY) {
         if (destroyed) {
             return; // 破棄後に届いた遅延 hitLink post は無視（onVideos/onScroll と対称・Nit）
         }
@@ -470,6 +470,11 @@ public final class BrowserActivity extends Activity
             engine.scrollTo(anchorY);
             return;
         }
+        // フォーム部品（architecture/01 §4 forms-get）。判定は engine（host と同じ）。
+        if (controlNode >= 0) {
+            engine.activateControl(controlNode, cssWidth, scale);
+            return;
+        }
         // 裸動画（link 矩形なし）のタップ＝play/pause トグル（roadmap/03 §9.2）。ヒットしたら消費。
         if (videoOverlays.togglePlaybackAt(pageX, pageY)) {
             return;
@@ -478,6 +483,61 @@ public final class BrowserActivity extends Activity
         if (imageNode >= 0) {
             engine.loadImage(imageNode, cssWidth, scale);
         }
+    }
+
+    /**
+     * フォームの文字入力: ダイアログで値を受け取る。「送信」は値を入れて form を送り、「OK」は値だけ
+     * 入れる（IME の確定キーも送信）。判定と URL は engine。
+     */
+    @Override
+    public void onEditControl(final int node, String value, boolean password) {
+        if (destroyed) {
+            return;
+        }
+        final EditText field = new EditText(this);
+        field.setSingleLine(true);
+        field.setInputType(password
+                ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD
+                : InputType.TYPE_CLASS_TEXT);
+        field.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        field.setText(value);
+        field.setSelection(field.getText().length());
+        final android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setView(field)
+                .setPositiveButton("送信", (d, w) ->
+                        engine.setControlValue(node, field.getText().toString(), true, cssWidth, scale))
+                .setNeutralButton("OK", (d, w) ->
+                        engine.setControlValue(node, field.getText().toString(), false, cssWidth, scale))
+                .setNegativeButton("取消", null)
+                .create();
+        field.setOnEditorActionListener((v, actionId, ev) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
+                engine.setControlValue(node, field.getText().toString(), true, cssWidth, scale);
+                dialog.dismiss();
+                return true;
+            }
+            return false;
+        });
+        dialog.getWindow().setSoftInputMode(
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        dialog.show();
+    }
+
+    @Override
+    public void onFormNavigate(String url) {
+        if (destroyed) {
+            return;
+        }
+        loadUrl(url, true); // リンクと同じ経路（履歴・egress の gate を含む）
+    }
+
+    @Override
+    public void onFormUnsupported() {
+        if (destroyed) {
+            return;
+        }
+        android.widget.Toast.makeText(this, "このフォームの送信は未対応です（POST など）",
+                android.widget.Toast.LENGTH_SHORT).show();
     }
 
     @Override

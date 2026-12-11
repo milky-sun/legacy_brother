@@ -32,6 +32,20 @@ pub const CODE_UNSUPPORTED_SCHEME: i32 = -6;
 pub const CODE_UNSUPPORTED_CONTENT: i32 = -7;
 pub const CODE_INVALID_URL: i32 = -8;
 pub const CODE_INTERNAL: i32 = -9;
+
+/// フォーム部品を押した結果（`activate_control`・`set_control_value` の戻り。architecture/01 §4
+/// forms-get）。Java はこれに従うだけで、判定は engine（host shell と同じ）。
+pub const FORM_NONE: i32 = 0;
+/// 状態が変わって再 render した（チェック・ラジオ・選択・値の変更）。Java は再 blit する
+pub const FORM_CHANGED: i32 = 1;
+/// 文字入力: Java が入力ダイアログを出す（初期値は `control_payload`）
+pub const FORM_EDIT: i32 = 2;
+/// 伏せ字の文字入力（password）
+pub const FORM_EDIT_PASSWORD: i32 = 3;
+/// 送信: Java が `control_payload` の URL へ移動する（リンクと同じ経路）
+pub const FORM_NAVIGATE: i32 = 4;
+/// 送信できない（POST など未対応）
+pub const FORM_UNSUPPORTED: i32 = 5;
 /// egress gate 停止（architecture/02 §6.3）＝**同意ページを表示中**。`navigate` だけでなく
 /// `rerender` もこの状態では本コードを返す（Java が状態を code から導出できるように）。
 pub const CODE_EGRESS_BLOCKED: i32 = -10;
@@ -92,6 +106,8 @@ pub struct Session {
     /// `about:blocklist` の対象（開いた時点のページの host と画像候補・T-11）。一覧へ遷移すると
     /// `doc` は一覧に替わるので、開く瞬間に控えて決定後も使い回す（host shell と同じ）。
     block_subject: Option<pagemin::BlockSubject>,
+    /// フォームの結果の文字（入力の初期値か送信の URL）。`control_payload` で Java が読む
+    control_payload: String,
 }
 
 impl Session {
@@ -118,6 +134,7 @@ impl Session {
             store,
             clock,
             block_subject: None,
+            control_payload: String::new(),
         })
     }
 
@@ -591,6 +608,78 @@ impl Session {
     /// `image_areas` に載せないため、hit 対象は未取得プレースホルダのみ。
     pub fn hit_image(&self, page_x: f32, page_y: f32) -> Option<usize> {
         self.page.as_ref()?.image_at(page_x, page_y)
+    }
+
+    /// ページ座標のフォーム部品の node（無ければ None）。当たり判定は `Page::control_at`（host と同じ）
+    pub fn hit_control(&self, page_x: f32, page_y: f32) -> Option<usize> {
+        self.page.as_ref()?.control_at(page_x, page_y).map(|c| c.node)
+    }
+
+    /// フォームの結果の文字（入力の初期値か送信の URL）
+    pub fn control_payload(&self) -> &str {
+        &self.control_payload
+    }
+
+    /// フォーム部品を押した（architecture/01 §4 forms-get）。戻りは `FORM_*`。選択（select）は
+    /// 押すたびに次の選択肢へ進める（host と同じ簡略）。送信は URL を `control_payload` に置くだけで、
+    /// 移動は Java がリンクと同じ経路（履歴・egress の gate を含む）で行う
+    pub fn activate_control(&mut self, node: usize, css_width: u32, scale: f32) -> i32 {
+        let Some(mut doc) = self.doc.take() else {
+            return CODE_INTERNAL;
+        };
+        let r = match self.engine.activate_control(&mut doc, node) {
+            engine::ControlAction::EditText { value, password } => {
+                self.control_payload = value;
+                if password { FORM_EDIT_PASSWORD } else { FORM_EDIT }
+            }
+            engine::ControlAction::Choose { options, selected } => {
+                self.engine.select_option(&mut doc, node, (selected + 1) % options.len().max(1));
+                FORM_CHANGED
+            }
+            engine::ControlAction::Changed => FORM_CHANGED,
+            engine::ControlAction::Navigate(url) => {
+                self.control_payload = url;
+                FORM_NAVIGATE
+            }
+            engine::ControlAction::Unsupported => FORM_UNSUPPORTED,
+            engine::ControlAction::None => FORM_NONE,
+        };
+        if r == FORM_CHANGED {
+            self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
+        }
+        self.doc = Some(doc);
+        r
+    }
+
+    /// 文字入力の値を変え（再 render）、`submit` なら form を送る URL を `control_payload` に置く。
+    /// 戻りは `FORM_CHANGED`・`FORM_NAVIGATE`・`FORM_UNSUPPORTED`
+    pub fn set_control_value(
+        &mut self,
+        node: usize,
+        value: &str,
+        submit: bool,
+        css_width: u32,
+        scale: f32,
+    ) -> i32 {
+        let Some(mut doc) = self.doc.take() else {
+            return CODE_INTERNAL;
+        };
+        self.engine.set_control_value(&mut doc, node, value);
+        self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
+        let r = if submit {
+            match self.engine.submit_form(&doc, node) {
+                engine::ControlAction::Navigate(url) => {
+                    self.control_payload = url;
+                    FORM_NAVIGATE
+                }
+                engine::ControlAction::Unsupported => FORM_UNSUPPORTED,
+                _ => FORM_CHANGED,
+            }
+        } else {
+            FORM_CHANGED
+        };
+        self.doc = Some(doc);
+        r
     }
 
     /// 未取得画像プレースホルダのクリック取得（architecture/01 §9）。当該ノードを `load_image` し、
@@ -2138,6 +2227,39 @@ mod tests {
             !got.iter().any(|u| u == "http://e/ads.png"),
             "blacklist は取らない: {got:?}"
         );
+    }
+
+    /// フォーム（forms-get）: 文字入力を押す → 初期値 → 値を入れて送る → 送信の URL。チェックは
+    /// 押すと再 render。判定は engine で、Java は戻りの `FORM_*` に従うだけ（host と同じ結果）。
+    #[test]
+    fn form_tap_edit_and_submit_give_get_url() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let net: Box<dyn SessionNet> = Box::new(PagesNet {
+            pages: vec![(
+                "http://e/f",
+                "<body><form action=/s><input name=q value=a><input type=checkbox name=c>\
+                 <input type=submit value=Go></form></body>"
+                    .as_bytes()
+                    .to_vec(),
+                "text/html",
+            )],
+        });
+        let mut s = session(&font, net);
+        assert_eq!(s.navigate("http://e/f", 320, 1.0), CODE_OK);
+        let controls = s.page().unwrap().controls.clone();
+        assert_eq!(controls.len(), 3);
+        let (q, c, go) = (controls[0].node, controls[1].node, controls[2].node);
+        let r = controls[0].rect;
+        assert_eq!(s.hit_control(r.x + 1.0, r.y + 1.0), Some(q));
+        assert_eq!(s.activate_control(q, 320, 1.0), FORM_EDIT);
+        assert_eq!(s.control_payload(), "a");
+        assert_eq!(s.activate_control(c, 320, 1.0), FORM_CHANGED);
+        assert_eq!(s.set_control_value(q, "日本 語", true, 320, 1.0), FORM_NAVIGATE);
+        assert_eq!(s.control_payload(), "http://e/s?q=%E6%97%A5%E6%9C%AC+%E8%AA%9E&c=on");
+        assert_eq!(s.activate_control(go, 320, 1.0), FORM_NAVIGATE);
+        assert_eq!(s.activate_control(999_999, 320, 1.0), FORM_NONE);
     }
 
     /// パネルの「全取得」（`load_images`）は blacklist を守り、1 枚のタップ取得（`load_image`）は

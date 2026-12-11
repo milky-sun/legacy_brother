@@ -73,6 +73,27 @@ final class NativeEngine {
     /** 同一ページアンカー（#foo）のヒットテスト。目標スクロール Y（physical px・非負）。無し/無効は -1。 */
     static native int hitAnchor(long h, int pageX, int pageY);
 
+    /** フォーム部品のヒットテスト（architecture/01 §4 forms-get）。部品の node・無しは -1。 */
+    static native int hitControl(long h, int pageX, int pageY);
+
+    /** フォーム部品を押した。戻りは FORM_*（下）か負のエラーコード。 */
+    static native int activateControl(long h, int node, int cssWidth, float scale);
+
+    /** 文字入力の値を変え、submit なら送る URL を用意する。戻りは FORM_* か負のエラーコード。 */
+    static native int setControlValue(long h, int node, byte[] valueUtf8, boolean submit,
+            int cssWidth, float scale);
+
+    /** フォームの結果の文字（入力の初期値か送信の URL・UTF-8）。 */
+    static native byte[] controlPayloadUtf8(long h);
+
+    /** activateControl・setControlValue の戻り（hal-android session.rs の FORM_* と同じ値）。 */
+    static final int FORM_NONE = 0;
+    static final int FORM_CHANGED = 1;
+    static final int FORM_EDIT = 2;
+    static final int FORM_EDIT_PASSWORD = 3;
+    static final int FORM_NAVIGATE = 4;
+    static final int FORM_UNSUPPORTED = 5;
+
     /** node の未取得画像を取得して再フェッチせず再 render。戻り＝エラーコード（0=成功）。 */
     static native int loadImage(long h, int node, int cssWidth, float scale);
 

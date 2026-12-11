@@ -505,6 +505,88 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_hitImage(
     }
 }
 
+/// `int hitControl(long h, int pageX, int pageY)` — フォーム部品のヒットテスト（architecture/01 §4
+/// forms-get）。部品の DOM arena index・無し/無効ハンドルは -1。読み取りのみ＝session_ref。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_hitControl(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+    page_x: jint,
+    page_y: jint,
+) -> jint {
+    // SAFETY: 単一スレッド契約。読み取りのみ＝session_ref。
+    let Some(session) = (unsafe { session_ref(h) }) else {
+        return -1;
+    };
+    match session.hit_control(page_x as f32, page_y as f32) {
+        Some(node) => jint::try_from(node).unwrap_or(-1),
+        None => -1,
+    }
+}
+
+/// `int activateControl(long h, int node, int cssWidth, float scale)` — フォーム部品を押した。
+/// 戻りは `FORM_*`（`session.rs`）か負のエラーコード。負の node は何もしない（`FORM_NONE`）。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_activateControl(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+    node: jint,
+    css_width: jint,
+    scale: jfloat,
+) -> jint {
+    // SAFETY: 単一スレッド契約。
+    let Some(session) = (unsafe { session_mut(h) }) else {
+        return CODE_INTERNAL;
+    };
+    match usize::try_from(node) {
+        Ok(n) => session.activate_control(n, css_width_u32(css_width), scale),
+        Err(_) => crate::session::FORM_NONE,
+    }
+}
+
+/// `int setControlValue(long h, int node, byte[] valueUtf8, boolean submit, int cssWidth, float scale)`
+/// — 文字入力の値を変え、`submit` なら送る URL を用意する。戻りは `FORM_*` か負のエラーコード。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_setControlValue(
+    env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+    node: jint,
+    value: jbyteArray,
+    submit: jboolean,
+    css_width: jint,
+    scale: jfloat,
+) -> jint {
+    // SAFETY: 単一スレッド契約。
+    let Some(session) = (unsafe { session_mut(h) }) else {
+        return CODE_INTERNAL;
+    };
+    let Ok(n) = usize::try_from(node) else {
+        return crate::session::FORM_NONE;
+    };
+    // SAFETY: env/value は JVM が渡す有効値か null。
+    let bytes = unsafe { read_byte_array(env, value) }.unwrap_or_default();
+    let v = alloc::string::String::from_utf8_lossy(&bytes);
+    session.set_control_value(n, &v, submit, css_width_u32(css_width), scale)
+}
+
+/// `byte[] controlPayloadUtf8(long h)` — フォームの結果の文字（入力の初期値か送信の URL）。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_controlPayloadUtf8(
+    env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+) -> jbyteArray {
+    // SAFETY: 単一スレッド契約。読み取りのみ＝session_ref。
+    match unsafe { session_ref(h) } {
+        // SAFETY: env は有効・payload は生存中の借用。
+        Some(s) => unsafe { new_byte_array(env, s.control_payload().as_bytes()) },
+        None => core::ptr::null_mut(),
+    }
+}
+
 /// `int hitAnchor(long h, int pageX, int pageY)` — 同一ページアンカー（`#foo`）のヒットテスト
 /// （roadmap/13→architecture/01 §7・§8）。ヒットしたアンカーの目標スクロール Y（physical px・非負）。
 /// アンカー無し/無効ハンドルは -1（有効な Y は非負ゆえ -1 と衝突しない・Y=0=先頭も区別可能）。
