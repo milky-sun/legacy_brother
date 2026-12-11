@@ -95,12 +95,14 @@
 
 ### T-30 shell-host で長いページを目視する（T-12 の残り）
 
-- status: `open`
-- blockedBy: `user`
+- status: `done`（2026-12-12）
+- blockedBy: `—`
 - order: 24
-- 本文: T-12 の手順 4。Claude はこの端末で画面を見られない（画面収録の権限が無い）ので、user に見てもらう。`python3 tools/device_verify_server.py` を起動し、`cargo run -p shell-host -- http://127.0.0.1:8099/long` で ①末尾までスクロールでき緑の「END」が出る ②速いスクロールで白い帯や引っかかりが目立たない ③「末尾へ」で末尾へ飛ぶ ④遅いサイトへのリンクを押した直後に今のページをスクロールしても白くならない（T-12 のレビューの major の回収の確認）。
-- 受入: ①〜④の合否を user から聞いて本文に書く
+- 本文: T-12 の手順 4。Claude はこの端末で画面を見られない（画面収録の権限が無い）。`python3 tools/device_verify_server.py` を起動し、`cargo run -p shell-host -- http://127.0.0.1:8099/long` で ①末尾までスクロールでき緑の「END」が出る ②速いスクロールで白い帯や引っかかりが目立たない ③「末尾へ」で末尾へ飛ぶ ④遅いサイトへのリンクを押した直後に今のページをスクロールしても白くならない（T-12 のレビューの major の回収の確認）。
+- 受入: ①〜④の合否を本文に書く
 - SoT: implement/38 §4
+- 判断 2026-12-12（user 指示「ADB＋screenshot などで自分で確かめて」）: shell-host は Mac の窓なので ADB は使えない。代わりに shell-host に自動操作を足した（`LB_AUTOSHOT=<命令の file>`・`LB_AUTOSHOT_OUT=<dir>`。命令の例は `tools/autoshot/t30_long.txt`。命令は `nav`・`wait_loaded`・`scroll`・`scroll_to`・`click_anchor`・`click_href`・`shot`・`exit`）。`shot` は窓へ出すのと**同じ関数**（`compose_window`）で組んだ画素を書くので、画面収録の権限なしに UI の本当の経路（帯の描き直し・クリック・worker の待ち）を撮れる。④用に検証サーバへ `/slow`（既定 5 秒待って返す）を足した
+- 結果 2026-12-12（1800×1400・倍率 2）: ①〜④すべて ✅。①`scroll_to end` で scroll=max=40030・緑の「END」が写る ③`click_anchor`（「末尾へ」）で scroll=40030 へ飛び、「END」が写る ②3000・3000・9000・−7000 px の一気のスクロールの直後に撮って、ページ部の白一色の行の最長は 73 行（段落の間）④`/slow?s=6` を押して読込中（ツールバーに「[読込中]」）の間に 5000・−12000 px スクロールしても描ける（同じく最長 73 行）。**負の対照**: 帯の描き直しを止めた版では、②④の 6 枚がページ部全面白（1340/1340 行）になり、物差しが欠陥を拾うことを確かめた（①③の 2 枚は、初回の移動の結果が遅れて届いて帯が作り直され、負の対照でも白くならなかった＝①③は scroll 値と「END」の写りで判定した）
 
 ### T-28 フォーム・POST と Referer
 
