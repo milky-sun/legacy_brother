@@ -126,6 +126,8 @@ pub struct RequestSpec {
     /// は各 hop で mode から決まる・Set-Cookie の保存は includeCredentials が真のときだけ）。
     /// 「もともと Cookie が無かった」spec とは区別する（その再送は通常どおり jar を使う）。
     /// 立てるのは [`strip`] の `drop_cookies` と `Edit::DropHeader("Cookie")`（T-27・2026-12-12）。
+    /// 外した後に `SetHeader` で Cookie を足し直しても立ったまま（hop 0 は足した Cookie を送り、
+    /// 後続 hop は jar を使わない＝利用者が書いた分だけを送る）。
     pub omit_credentials: bool,
 }
 

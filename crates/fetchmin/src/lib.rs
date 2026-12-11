@@ -602,8 +602,10 @@ pub fn fetch(
 /// ログ済み/編集済み [`RequestSpec`] を **その spec のまま**再送する（architecture/02 §6.4 forward）。
 ///
 /// キャッシュは読まない・書かない（再送は常にネットへ出る・ユーザー主導の side-channel）。
-/// jar は通す（Set-Cookie は cookie-policy gate を経て保存し persist・送出 cookie は spec に
-/// 載っているぶんだけ）。egress gate は掛けない（ユーザーが明示的に選んだ再送）。
+/// jar は通す（Set-Cookie は cookie-policy gate を経て保存し persist・hop0 の送出 cookie は spec に
+/// 載っているぶんだけ）。ただし spec が `omit_credentials`（利用者が Cookie を外した）なら、連鎖の
+/// 全 hop で jar を読みも書きもしない（T-27・httpmin `fetch_with`）。egress gate は掛けない
+/// （ユーザーが明示的に選んだ再送）。
 ///
 /// 再送は cache 検証子（`Source::Conditional`）を落とす: cache を迂回するのに If-None-Match 等を
 /// 送るとサーバが 304（空 body）を返し得るが保存 body が無く「中身が空」になるため（設計レビュー
@@ -613,8 +615,8 @@ pub fn fetch(
 /// **`egress` を渡すと redirect 後続 hop（build_spec に戻り jar cookie が再付与され得る hop）が
 /// egress 分類に掛かる**: 呼び手が `interactive=false` で渡せば cross-site 追跡 hop の cookie/
 /// tracking param は `Strip` verdict で実際に除去される（設計レビュー Major-1 の cross-site leak を
-/// enforce）。same-site 遷移は egress モデルで良性＝`Auto` ゆえ cookie は再付与される（対象外・
-/// shell の redirect 開示警告で開示）。`None` を渡せば従来どおり無 gate（byte 同一）。
+/// enforce）。same-site 遷移は egress モデルで良性＝`Auto` ゆえ、omit でない再送なら jar の
+/// cookie が付く（omit の再送は付かない＝T-27）。`None` を渡せば従来どおり無 gate（byte 同一）。
 pub fn fetch_spec(
     store: &mut dyn StateStore,
     jar: &mut Jar,
