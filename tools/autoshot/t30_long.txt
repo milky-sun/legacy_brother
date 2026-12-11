@@ -1,0 +1,41 @@
+# T-30: shell-host の長いページの確認（docs/Task.md T-30・implement/38 §4）
+# 使い方（検証サーバ `python3 tools/device_verify_server.py` を先に起動）:
+#   LB_PROFILE_DIR=<使い捨ての dir> LB_AUTOSHOT=tools/autoshot/t30_long.txt LB_AUTOSHOT_OUT=<出力 dir> \
+#     cargo run -p shell-host -- http://127.0.0.1:8099/long
+# 窓は本物のキー入力も受けるので、最初に nav で行き先を決め直す。撮った PPM は `sips -s format png` で見られる。
+nav http://127.0.0.1:8099/long
+wait_loaded
+sleep 300
+shot 01_top
+scroll_to end
+sleep 200
+shot 02_end
+scroll_to 0
+sleep 200
+click_anchor
+sleep 200
+shot 03_anchor
+scroll_to 0
+sleep 200
+scroll 3000
+shot 04_fast_a
+scroll 3000
+shot 04_fast_b
+scroll 9000
+shot 04_fast_c
+scroll -7000
+shot 04_fast_d
+scroll_to 20000
+sleep 100
+nav http://127.0.0.1:8099/slow?s=6
+sleep 500
+scroll 5000
+sleep 50
+shot 05_loading_scroll
+scroll -12000
+sleep 50
+shot 05_loading_scroll2
+wait_loaded
+sleep 300
+shot 06_slow_loaded
+exit

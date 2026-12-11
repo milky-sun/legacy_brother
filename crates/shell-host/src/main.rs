@@ -16,12 +16,19 @@
 //! ホイール・↑↓・PageUp/Down=スクロール / Cmd(Ctrl)+R=リロード /
 //! Cmd+[ ]=戻る/進む（Alt+←→も可） / Cmd+D=ブックマーク追加 /
 //! Cmd+B=ブックマーク一覧 / Cmd+Y=履歴
+//!
+//! 自動操作（検証用・T-30）: 環境変数 `LB_AUTOSHOT=<命令の file>` と `LB_AUTOSHOT_OUT=<出力 dir>` を
+//! 与えると、命令（[`parse_auto_script`]）を順に実行し、`shot` で**窓へ出すのと同じ画素**を PPM に書く。
+//! 画面収録の権限が無い端末でも、UI の実際の経路（帯の描き直し・クリック・worker の待ち）を確かめられる。
+//! 命令の例は `tools/autoshot/`。
 
 mod legacy_state;
 
+use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender};
+use std::time::{Duration, Instant};
 
 use hal::Clock;
 use shellmin::{
@@ -59,6 +66,16 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // 自動操作（T-30）: 命令を一定間隔の tick で 1 つずつ進める
+    if app.auto.is_some() {
+        let tick = event_loop.create_proxy();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(30));
+            if tick.send_event(UserEvent::AutoTick).is_err() {
+                break;
+            }
+        });
+    }
     event_loop.run_app(&mut app).expect("run");
 }
 
@@ -101,6 +118,70 @@ enum UserEvent {
     },
     /// worker のフォント読込失敗（fatal——UI は stderr+exit）
     FontError { msg: String },
+    /// 自動操作の tick（`LB_AUTOSHOT` のときだけ送られる）
+    AutoTick,
+}
+
+/// 自動操作の命令（1 行 1 命令・`#` 以降は注釈）。座標は物理 px。
+#[derive(Debug, Clone, PartialEq)]
+enum AutoCmd {
+    /// 読込中でなく、ページがあるまで待つ
+    WaitLoaded,
+    /// ミリ秒待つ
+    Sleep(u64),
+    /// 相対スクロール（ホイールと同じ `scroll_by`）
+    Scroll(f32),
+    /// 絶対スクロール（`None`＝末尾）
+    ScrollTo(Option<f32>),
+    /// 同一ページアンカーのリンク（最初の 1 つ）をクリック
+    ClickAnchor,
+    /// href が指定の文字列で終わるリンクをクリック
+    ClickHref(String),
+    /// URL へ遷移（アドレスバーから移動するのと同じ）
+    Nav(String),
+    /// 窓へ出すのと同じ画素を `<出力 dir>/<name>.ppm` に書く
+    Shot(String),
+    /// 終了
+    Exit,
+}
+
+/// 自動操作の命令の file を読む。知らない命令・引数の誤りは行番号つきの Err。
+fn parse_auto_script(text: &str) -> Result<Vec<AutoCmd>, String> {
+    let mut out = Vec::new();
+    for (i, raw) in text.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (cmd, arg) = match line.split_once(char::is_whitespace) {
+            Some((c, a)) => (c, a.trim()),
+            None => (line, ""),
+        };
+        let bad = || format!("{} 行目: {raw:?}", i + 1);
+        let c = match cmd {
+            "wait_loaded" => AutoCmd::WaitLoaded,
+            "sleep" => AutoCmd::Sleep(arg.parse().map_err(|_| bad())?),
+            "scroll" => AutoCmd::Scroll(arg.parse().map_err(|_| bad())?),
+            "scroll_to" if arg == "end" => AutoCmd::ScrollTo(None),
+            "scroll_to" => AutoCmd::ScrollTo(Some(arg.parse().map_err(|_| bad())?)),
+            "click_anchor" => AutoCmd::ClickAnchor,
+            "click_href" if !arg.is_empty() => AutoCmd::ClickHref(arg.to_string()),
+            "nav" if !arg.is_empty() => AutoCmd::Nav(arg.to_string()),
+            "shot" if !arg.is_empty() && !arg.contains('/') => AutoCmd::Shot(arg.to_string()),
+            "exit" => AutoCmd::Exit,
+            _ => return Err(bad()),
+        };
+        out.push(c);
+    }
+    Ok(out)
+}
+
+/// 自動操作の進行状態
+struct Auto {
+    queue: VecDeque<AutoCmd>,
+    out_dir: std::path::PathBuf,
+    /// `Sleep` の待ち終わり
+    until: Option<Instant>,
 }
 
 /// ページの帯の画素（architecture/01 §6）。UI スレッドが今のページから描く。
@@ -796,6 +877,8 @@ struct App {
     // --- リサイズ coalescing ラッチ（§5） ---
     resize_inflight: bool,
     resize_pending: bool,
+    /// 自動操作（`LB_AUTOSHOT`・T-30）。無ければ通常の操作だけ
+    auto: Option<Auto>,
 }
 
 impl App {
@@ -808,6 +891,22 @@ impl App {
         let font = hal_host::HostFontProvider::new()
             .map_err(|e| format!("フォント読込失敗: {e}"))?;
         chrome_engine.ensure_font(&font).map_err(|e| e.to_string())?;
+        let auto = match std::env::var_os("LB_AUTOSHOT") {
+            None => None,
+            Some(path) => {
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("LB_AUTOSHOT を読めない: {e}"))?;
+                let queue = parse_auto_script(&text)?.into();
+                let out_dir = std::env::var_os("LB_AUTOSHOT_OUT")
+                    .map(std::path::PathBuf::from)
+                    .ok_or("LB_AUTOSHOT_OUT が無い")?;
+                Some(Auto {
+                    queue,
+                    out_dir,
+                    until: None,
+                })
+            }
+        };
         Ok(App {
             window: None,
             surface: None,
@@ -826,6 +925,7 @@ impl App {
             loading: false,
             resize_inflight: false,
             resize_pending: false,
+            auto,
         })
     }
 
@@ -939,19 +1039,20 @@ impl App {
         }
     }
 
-    fn redraw(&mut self) {
-        // 借用衝突を避けるため surface を借りる前に諸量を確定
-        let toolbar_h = self.toolbar_h();
+    /// ツールバーの Frame（chrome 専用 engine で描く＝worker の load 中も応答）
+    fn toolbar_frame(&mut self) -> engine::Frame {
         let css_width = self.css_width();
         let scale = self.scale();
         let hint = if self.loading { "[読込中] " } else { "" };
-        // ツールバーは chrome 専用 engine で描画（worker の load 中も応答）
-        let tb = {
-            let html = toolbar_html(&self.address_input, hint);
-            let tb_doc =
-                self.chrome_engine.parse_html(html.as_bytes(), "about:toolbar");
-            self.chrome_engine.render(&tb_doc, css_width, scale)
-        };
+        let html = toolbar_html(&self.address_input, hint);
+        let tb_doc = self.chrome_engine.parse_html(html.as_bytes(), "about:toolbar");
+        self.chrome_engine.render(&tb_doc, css_width, scale)
+    }
+
+    fn redraw(&mut self) {
+        // 借用衝突を避けるため surface を借りる前に諸量を確定
+        let toolbar_h = self.toolbar_h();
+        let tb = self.toolbar_frame();
         let (Some(window), Some(surface)) = (&self.window, &mut self.surface)
         else {
             return;
@@ -968,39 +1069,141 @@ impl App {
         let Ok(mut buf) = surface.buffer_mut() else {
             return;
         };
-        // 全体を白で初期化
-        buf.fill(0x00FFFFFF);
-        // ツールバー帯（グレー）→ フレーム内容 → 区切り線
-        for y in 0..toolbar_h.min(h) {
-            let row = &mut buf[(y * w) as usize..((y + 1) * w) as usize];
-            row.fill(0x00DDDDDD);
-        }
-        blit_rgba(&mut buf, w, h, &tb.pixels, tb.width, tb.height, 0, 0, toolbar_h);
-        if toolbar_h > 0 && toolbar_h <= h {
-            let y = toolbar_h - 1;
-            buf[(y * w) as usize..((y + 1) * w) as usize].fill(0x00888888);
-        }
-        // ページ本体（帯のうち見える範囲を blit。帯の外は白のまま＝次の帯を待つ）
-        if let Some(band) = &self.band {
-            let scroll = self.scroll.max(0.0) as u32;
-            let (src_off, dst_y0) = if scroll >= band.y0 {
-                (scroll - band.y0, toolbar_h)
-            } else {
-                (0, toolbar_h.saturating_add(band.y0 - scroll))
-            };
-            blit_rgba(
-                &mut buf,
-                w,
-                h,
-                &band.pixels,
-                band.width,
-                band.height,
-                src_off,
-                dst_y0,
-                h,
-            );
-        }
+        compose_window(&mut buf, w, h, toolbar_h, &tb, self.band.as_ref(), self.scroll);
         let _ = buf.present();
+    }
+
+    /// 窓の内容をクリック（ツールバーより下＝ページ）。マウスと自動操作の共通の経路
+    fn click_at(&mut self, x: f32, y: f32) {
+        let tb = self.toolbar_h() as f32;
+        if y < tb {
+            return;
+        }
+        // カーソルもリンク領域も物理 px（scale 済み）で一致
+        let page_y = y - tb + self.scroll;
+        if let Some(action) = self.hit_link(x, page_y) {
+            match action {
+                ClickAction::Navigate(href) => self.nav_url(href),
+                // 同一ページアンカー: 再フェッチせずその場で絶対スクロール（architecture/01）
+                ClickAction::Anchor(y) => {
+                    self.scroll = y.clamp(0.0, self.max_scroll());
+                    self.ensure_band();
+                }
+            }
+            self.request_redraw();
+        } else if let Some(node) = self.hit_image(x, page_y) {
+            // 未取得画像プレースホルダ: 当該ノードだけ取得依頼（architecture/01 §9）
+            self.dispatch(Request::LoadImage {
+                node,
+                width: self.css_width(),
+                scale: self.scale(),
+            });
+        }
+    }
+
+    /// 自動操作を 1 歩進める（tick ごと）。待ちの間は何もしない
+    fn auto_step(&mut self, el: &ActiveEventLoop) {
+        if self.window.is_none() {
+            return;
+        }
+        let Some(auto) = self.auto.as_mut() else {
+            return;
+        };
+        if let Some(t) = auto.until {
+            if Instant::now() < t {
+                return;
+            }
+            auto.until = None;
+        }
+        let Some(cmd) = auto.queue.front().cloned() else {
+            return;
+        };
+        if cmd == AutoCmd::WaitLoaded && (self.loading || self.page.is_none()) {
+            return;
+        }
+        if let Some(a) = self.auto.as_mut() {
+            a.queue.pop_front();
+        }
+        match cmd {
+            AutoCmd::WaitLoaded => {}
+            AutoCmd::Sleep(ms) => {
+                if let Some(a) = self.auto.as_mut() {
+                    a.until = Some(Instant::now() + Duration::from_millis(ms));
+                }
+            }
+            AutoCmd::Scroll(dy) => self.scroll_by(dy),
+            AutoCmd::ScrollTo(y) => {
+                let max = self.max_scroll();
+                self.scroll = y.unwrap_or(max).clamp(0.0, max);
+                self.ensure_band();
+            }
+            AutoCmd::ClickAnchor | AutoCmd::ClickHref(_) => {
+                let target = self.page.as_ref().and_then(|p| {
+                    p.links
+                        .iter()
+                        .find(|l| match &cmd {
+                            AutoCmd::ClickAnchor => l.anchor_y.is_some(),
+                            AutoCmd::ClickHref(h) => l.anchor_y.is_none() && l.href.ends_with(h.as_str()),
+                            _ => false,
+                        })
+                        .map(|l| (l.rect.x + l.rect.w / 2.0, l.rect.y + l.rect.h / 2.0))
+                });
+                match target {
+                    Some((px, py)) => {
+                        // リンクが見えるところまでスクロールし、窓の座標でクリックする
+                        let view_h = self.view_height() as f32;
+                        if py < self.scroll || py >= self.scroll + view_h {
+                            self.scroll = (py - view_h / 2.0).clamp(0.0, self.max_scroll());
+                            self.ensure_band();
+                        }
+                        let wy = py - self.scroll + self.toolbar_h() as f32;
+                        eprintln!("auto: click ({px:.0}, {wy:.0})");
+                        self.click_at(px, wy);
+                    }
+                    None => eprintln!("auto: {cmd:?} のリンクが無い"),
+                }
+            }
+            AutoCmd::Nav(url) => {
+                self.address_input = url;
+                self.go();
+            }
+            AutoCmd::Shot(name) => self.auto_shot(&name),
+            AutoCmd::Exit => el.exit(),
+        }
+        self.request_redraw();
+    }
+
+    /// 窓へ出すのと同じ画素（`compose_window`）を PPM に書き、状態を stderr に出す
+    fn auto_shot(&mut self, name: &str) {
+        let Some(window) = &self.window else {
+            return;
+        };
+        let size = window.inner_size();
+        let (w, h) = (size.width.max(1), size.height.max(1));
+        let toolbar_h = self.toolbar_h();
+        let tb = self.toolbar_frame();
+        let mut buf = vec![0u32; (w * h) as usize];
+        compose_window(&mut buf, w, h, toolbar_h, &tb, self.band.as_ref(), self.scroll);
+        let Some(auto) = &self.auto else {
+            return;
+        };
+        let path = auto.out_dir.join(format!("{name}.ppm"));
+        let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+        for px in &buf {
+            ppm.extend_from_slice(&[(px >> 16) as u8, (px >> 8) as u8, *px as u8]);
+        }
+        match std::fs::write(&path, ppm) {
+            Ok(()) => eprintln!(
+                "auto: shot {name} {w}x{h} scroll={:.0} max={:.0} band={:?} page_h={} loading={} url={}",
+                self.scroll,
+                self.max_scroll(),
+                self.band.as_ref().map(|b| (b.y0, b.height)),
+                self.page.as_ref().map(|p| p.height).unwrap_or(0),
+                self.loading,
+                self.page_url,
+            ),
+            Err(e) => eprintln!("auto: shot {name} を書けない: {e}"),
+        }
     }
 
     fn handle_key(&mut self, key: Key, el: &ActiveEventLoop) {
@@ -1121,6 +1324,39 @@ impl App {
     }
 }
 
+/// 窓の 1 枚を組む（白で初期化 → ツールバー → 区切り線 → 帯のうち見える範囲）。
+/// 窓へ出す `redraw` と自動操作の撮影 `auto_shot` が同じこの関数を使う。
+fn compose_window(
+    buf: &mut [u32],
+    w: u32,
+    h: u32,
+    toolbar_h: u32,
+    tb: &engine::Frame,
+    band: Option<&Band>,
+    scroll: f32,
+) {
+    buf.fill(0x00FFFFFF);
+    for y in 0..toolbar_h.min(h) {
+        let row = &mut buf[(y * w) as usize..((y + 1) * w) as usize];
+        row.fill(0x00DDDDDD);
+    }
+    blit_rgba(buf, w, h, &tb.pixels, tb.width, tb.height, 0, 0, toolbar_h);
+    if toolbar_h > 0 && toolbar_h <= h {
+        let y = toolbar_h - 1;
+        buf[(y * w) as usize..((y + 1) * w) as usize].fill(0x00888888);
+    }
+    // ページ本体（帯のうち見える範囲を blit。帯の外は白のまま＝次の帯を待つ）
+    if let Some(band) = band {
+        let scroll = scroll.max(0.0) as u32;
+        let (src_off, dst_y0) = if scroll >= band.y0 {
+            (scroll - band.y0, toolbar_h)
+        } else {
+            (0, toolbar_h.saturating_add(band.y0 - scroll))
+        };
+        blit_rgba(buf, w, h, &band.pixels, band.width, band.height, src_off, dst_y0, h);
+    }
+}
+
 /// RGBA バッファの `src_y_off` 行目以降を、宛先の `dst_y0` 行目から
 /// `dst_y_end` 行目まで 0RGB u32 で blit する
 #[allow(clippy::too_many_arguments)]
@@ -1173,7 +1409,7 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     /// worker からの結果（Frame・identity）を UI 状態へ反映
-    fn user_event(&mut self, _el: &ActiveEventLoop, ev: UserEvent) {
+    fn user_event(&mut self, el: &ActiveEventLoop, ev: UserEvent) {
         match ev {
             UserEvent::Rendered {
                 page,
@@ -1209,6 +1445,7 @@ impl ApplicationHandler<UserEvent> for App {
                 eprintln!("フォント読込失敗（worker）: {msg}");
                 std::process::exit(1);
             }
+            UserEvent::AutoTick => self.auto_step(el),
         }
     }
 
@@ -1258,29 +1495,7 @@ impl ApplicationHandler<UserEvent> for App {
                 ..
             } => {
                 let (x, y) = self.cursor;
-                let tb = self.toolbar_h() as f32;
-                if y >= tb {
-                    // カーソルもリンク領域も物理 px（scale 済み）で一致
-                    let page_y = y - tb + self.scroll;
-                    if let Some(action) = self.hit_link(x, page_y) {
-                        match action {
-                            ClickAction::Navigate(href) => self.nav_url(href),
-                            // 同一ページアンカー: 再フェッチせずその場で絶対スクロール（architecture/01）
-                            ClickAction::Anchor(y) => {
-                                self.scroll = y.clamp(0.0, self.max_scroll());
-                                self.ensure_band();
-                            }
-                        }
-                        self.request_redraw();
-                    } else if let Some(node) = self.hit_image(x, page_y) {
-                        // 未取得画像プレースホルダ: 当該ノードだけ取得依頼（architecture/01 §9）
-                        self.dispatch(Request::LoadImage {
-                            node,
-                            width: self.css_width(),
-                            scale: self.scale(),
-                        });
-                    }
-                }
+                self.click_at(x, y);
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 self.handle_key(event.logical_key, el);
@@ -1294,6 +1509,35 @@ impl ApplicationHandler<UserEvent> for App {
 mod tests {
     use super::*;
     use hal::Storage;
+
+    #[test]
+    fn auto_script_parses_and_rejects_unknown() {
+        let cmds = parse_auto_script(
+            "wait_loaded\n# 注釈\nsleep 100\nscroll -40.5\nscroll_to end\nscroll_to 12\n\
+             click_anchor\nclick_href /second  # 行末の注釈\nnav http://127.0.0.1:8099/long\nshot a1\nexit\n",
+        )
+        .unwrap();
+        assert_eq!(
+            cmds,
+            vec![
+                AutoCmd::WaitLoaded,
+                AutoCmd::Sleep(100),
+                AutoCmd::Scroll(-40.5),
+                AutoCmd::ScrollTo(None),
+                AutoCmd::ScrollTo(Some(12.0)),
+                AutoCmd::ClickAnchor,
+                AutoCmd::ClickHref(String::from("/second")),
+                AutoCmd::Nav(String::from("http://127.0.0.1:8099/long")),
+                AutoCmd::Shot(String::from("a1")),
+                AutoCmd::Exit,
+            ]
+        );
+        // 知らない命令・引数の誤り・出力 dir の外へ出る名前は行番号つきで拒む
+        assert!(parse_auto_script("jump 1").unwrap_err().starts_with("1 行目"));
+        assert!(parse_auto_script("wait_loaded\nsleep x").unwrap_err().starts_with("2 行目"));
+        assert!(parse_auto_script("shot ../x").is_err());
+        assert!(parse_auto_script("nav").is_err());
+    }
 
     /// システムフォント（無い環境ではテストを skip する）。
     fn font_bytes_for_test() -> Option<Vec<u8>> {

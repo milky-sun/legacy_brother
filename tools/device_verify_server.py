@@ -26,6 +26,8 @@
     /long        CSS で 20,000px を超える長いページ（段落 400 個＋末尾の緑の箱「END」・先頭に #end へのアンカー）。
                  ビューポート描画（T-12・implement/38）の実機確認用: 末尾までスクロールでき、帯の描き直しで白く
                  ならないこと・`dumpsys meminfo jp.legacybrother.shell` の前後比較
+    /slow        5 秒待ってから返すページ（?s=秒 で変えられる）。shell-host で「worker が取得で塞がっている間も
+                 今のページをスクロールできる」ことの確認用（T-30・DEVELOPMENT §4.1 の 9）
     /log         受信ログ（text/plain）。/log?clear=1 で空にする。/log 自身は記録しない
 """
 
@@ -99,6 +101,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             paras = "".join("<p>段落 %d — 長いページの確認用の文です。</p>" % i for i in range(1, 401))
             return self.send(200, page("Long Page", '<p><a href="#end">末尾へ</a></p>' + paras
                                        + '<div id="end" style="background-color:#00cc00;padding:20px">END</div>'))
+        if path == "/slow":
+            secs = 5.0
+            for kv in self.path.partition("?")[2].split("&"):
+                if kv.startswith("s="):
+                    try:
+                        secs = min(float(kv[2:]), 60.0)
+                    except ValueError:
+                        pass
+            import time
+            time.sleep(secs)
+            return self.send(200, page("Slow Page", "<p>slow page (%.1fs)</p>" % secs))
         if path == "/second":
             return self.send(200, page("Second Page", '<p><a href="/">back to one</a></p>'))
         if path == "/two":
