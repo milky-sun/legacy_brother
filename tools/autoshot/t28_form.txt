@@ -1,0 +1,28 @@
+# T-28 forms-get: 検索フォームに打って Enter・チェックと選択を変えてボタンで送る
+# 使い方は t30_long.txt と同じ（検証サーバを先に起動）。行き先: /form → /search
+nav http://127.0.0.1:8099/form
+wait_loaded
+sleep 300
+shot f01_form
+click_control 0      # 文字入力
+sleep 300
+type rust 言語
+sleep 300
+shot f02_typed
+enter
+wait_loaded
+sleep 300
+shot f03_result_enter
+nav http://127.0.0.1:8099/form
+wait_loaded
+sleep 300
+click_control 2      # チェック
+sleep 300
+click_control 3      # 選択（次の選択肢へ）
+sleep 300
+shot f04_changed
+click_control 4      # 別のボタン（name=btn value=2）
+wait_loaded
+sleep 300
+shot f05_result_button
+exit

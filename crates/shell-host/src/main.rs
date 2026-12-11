@@ -103,6 +103,10 @@ enum Request {
     ToggleAutofetchSite { width: u32, scale: f32 },
     /// 現ページをブックマークへ（worker の display_doc identity を使う）
     AddBookmark,
+    /// フォーム部品を押した（architecture/01 §4 forms-get）。node は engine の arena index
+    ActivateControl { node: usize, width: u32, scale: f32 },
+    /// 文字入力の値を変える。`submit` なら続けて form を送る（Enter）
+    SetControlValue { node: usize, value: String, submit: bool, width: u32, scale: f32 },
 }
 
 /// worker → UI（EventLoopProxy の user event。すべて Send）
@@ -120,6 +124,8 @@ enum UserEvent {
     FontError { msg: String },
     /// 自動操作の tick（`LB_AUTOSHOT` のときだけ送られる）
     AutoTick,
+    /// 文字入力を押した: UI はキー入力をこの欄へ向ける（Enter で送信・Esc で終える）
+    EditControl { node: usize, value: String },
 }
 
 /// 自動操作の命令（1 行 1 命令・`#` 以降は注釈）。座標は物理 px。
@@ -141,6 +147,12 @@ enum AutoCmd {
     Nav(String),
     /// 窓へ出すのと同じ画素を `<出力 dir>/<name>.ppm` に書く
     Shot(String),
+    /// n 番目（0 始まり・文書順）のフォーム部品を押す
+    ClickControl(usize),
+    /// 入力中の欄へ文字を打つ（キー入力と同じ経路）
+    Type(String),
+    /// 入力中の欄で Enter（送信）
+    Enter,
     /// 終了
     Exit,
 }
@@ -192,6 +204,9 @@ fn parse_auto_script(text: &str) -> Result<Vec<AutoCmd>, String> {
             "nav" if !arg.is_empty() => AutoCmd::Nav(arg.to_string()),
             // 名前は出力 dir の直下の 1 要素だけ（`..`・区切り・ドライブ名を拒む）
             "shot" if is_plain_file_name(arg) => AutoCmd::Shot(arg.to_string()),
+            "click_control" => AutoCmd::ClickControl(arg.parse().map_err(|_| bad())?),
+            "type" if !arg.is_empty() => AutoCmd::Type(arg.to_string()),
+            "enter" => AutoCmd::Enter,
             "exit" => AutoCmd::Exit,
             _ => return Err(bad()),
         };
@@ -379,6 +394,59 @@ impl EngineWorker {
             title: doc.title.clone(),
             reset_scroll,
         })
+    }
+
+    /// フォーム部品を押した（architecture/01 §4 forms-get）。判定は engine の
+    /// `activate_control`（Android と同じ）。選択（select）は押すたびに次の選択肢へ進める
+    /// （host は選択の一覧を出さない簡略）。送信は GET の URL へ移動するだけ
+    fn activate_control(&mut self, node: usize, width: u32, scale: f32) -> Option<UserEvent> {
+        let doc = self
+            .overlay
+            .as_mut()
+            .or_else(|| self.history.get_mut(self.pos).map(|e| &mut e.doc))?;
+        match self.engine.activate_control(doc, node) {
+            engine::ControlAction::EditText { value, .. } => {
+                Some(UserEvent::EditControl { node, value })
+            }
+            engine::ControlAction::Choose { options, selected } => {
+                self.engine.select_option(doc, node, (selected + 1) % options.len().max(1));
+                self.make_rendered(width, scale, false)
+            }
+            engine::ControlAction::Changed => self.make_rendered(width, scale, false),
+            engine::ControlAction::Navigate(url) => self.navigate(&url, width, scale),
+            engine::ControlAction::Unsupported => {
+                eprintln!("フォーム: この送信は未対応（POST など）");
+                self.make_rendered(width, scale, false)
+            }
+            engine::ControlAction::None => None,
+        }
+    }
+
+    /// 文字入力の値を変え、`submit` なら form を送る（Enter＝implicit submission）。
+    /// 値は Document の DOM に残るので、戻るで戻ったときも入力が見える
+    fn set_control_value(
+        &mut self,
+        node: usize,
+        value: &str,
+        submit: bool,
+        width: u32,
+        scale: f32,
+    ) -> Option<UserEvent> {
+        let doc = self
+            .overlay
+            .as_mut()
+            .or_else(|| self.history.get_mut(self.pos).map(|e| &mut e.doc))?;
+        self.engine.set_control_value(doc, node, value);
+        if submit {
+            match self.engine.submit_form(doc, node) {
+                engine::ControlAction::Navigate(url) => return self.navigate(&url, width, scale),
+                engine::ControlAction::Unsupported => {
+                    eprintln!("フォーム: この送信は未対応（POST など）")
+                }
+                _ => {}
+            }
+        }
+        self.make_rendered(width, scale, false)
     }
 
     /// URL へ移動。成功は履歴に push・失敗はエラーページ（積まない）。
@@ -845,6 +913,12 @@ fn run_worker(rx: Receiver<Request>, proxy: EventLoopProxy<UserEvent>) {
                 w.add_bookmark();
                 None
             }
+            Request::ActivateControl { node, width, scale } => {
+                w.activate_control(node, width, scale)
+            }
+            Request::SetControlValue { node, value, submit, width, scale } => {
+                w.set_control_value(node, &value, submit, width, scale)
+            }
         };
         if let Some(ev) = ev {
             // 窓を閉じた直後は EventLoopClosed。握り潰し、次 recv の Err で収束
@@ -904,6 +978,8 @@ struct App {
     resize_pending: bool,
     /// 自動操作（`LB_AUTOSHOT`・T-30）。無ければ通常の操作だけ
     auto: Option<Auto>,
+    /// 入力中のフォームの文字入力（node・今の値）。Some の間、文字キーはこの欄へ行く
+    editing: Option<(usize, String)>,
 }
 
 impl App {
@@ -951,6 +1027,7 @@ impl App {
             resize_inflight: false,
             resize_pending: false,
             auto,
+            editing: None,
         })
     }
 
@@ -1068,7 +1145,13 @@ impl App {
     fn toolbar_frame(&mut self) -> engine::Frame {
         let css_width = self.css_width();
         let scale = self.scale();
-        let hint = if self.loading { "[読込中] " } else { "" };
+        let hint = if self.loading {
+            "[読込中] "
+        } else if self.editing.is_some() {
+            "[入力中・Enter で送信・Esc で終える] "
+        } else {
+            ""
+        };
         let html = toolbar_html(&self.address_input, hint);
         let tb_doc = self.chrome_engine.parse_html(html.as_bytes(), "about:toolbar");
         self.chrome_engine.render(&tb_doc, css_width, scale)
@@ -1106,6 +1189,8 @@ impl App {
         }
         // カーソルもリンク領域も物理 px（scale 済み）で一致
         let page_y = y - tb + self.scroll;
+        // 欄の外を押したら入力を終える（欄を押し直したら下で入り直す）
+        self.editing = None;
         if let Some(action) = self.hit_link(x, page_y) {
             match action {
                 ClickAction::Navigate(href) => self.nav_url(href),
@@ -1115,6 +1200,19 @@ impl App {
                     self.ensure_band();
                 }
             }
+            self.request_redraw();
+        } else if let Some(node) = self
+            .page
+            .as_ref()
+            .and_then(|p| p.control_at(x, page_y))
+            .map(|c| c.node)
+        {
+            // フォーム部品（architecture/01 §4 forms-get）: 判定と状態の変化は worker の engine
+            self.dispatch(Request::ActivateControl {
+                node,
+                width: self.css_width(),
+                scale: self.scale(),
+            });
             self.request_redraw();
         } else if let Some(node) = self.hit_image(x, page_y) {
             // 未取得画像プレースホルダ: 当該ノードだけ取得依頼（architecture/01 §9）
@@ -1188,6 +1286,28 @@ impl App {
                     None => eprintln!("auto: {cmd:?} のリンクが無い"),
                 }
             }
+            AutoCmd::ClickControl(n) => {
+                let target = self
+                    .page
+                    .as_ref()
+                    .and_then(|p| p.controls.get(n))
+                    .map(|c| (c.rect.x + c.rect.w / 2.0, c.rect.y + c.rect.h / 2.0));
+                match target {
+                    Some((px, py)) => {
+                        let view_h = self.view_height() as f32;
+                        if py < self.scroll || py >= self.scroll + view_h {
+                            self.scroll = (py - view_h / 2.0).clamp(0.0, self.max_scroll());
+                            self.ensure_band();
+                        }
+                        let wy = py - self.scroll + self.toolbar_h() as f32;
+                        eprintln!("auto: click control {n} ({px:.0}, {wy:.0})");
+                        self.click_at(px, wy);
+                    }
+                    None => eprintln!("auto: フォーム部品 {n} が無い"),
+                }
+            }
+            AutoCmd::Type(text) => self.field_type(&text),
+            AutoCmd::Enter => self.field_enter(),
             AutoCmd::Nav(url) => {
                 self.address_input = url;
                 self.go();
@@ -1238,6 +1358,26 @@ impl App {
         let alt = self.mods.alt_key();
         let scale = self.scale();
         let width = self.css_width();
+        if self.editing.is_some() && !cmd {
+            match &key {
+                Key::Named(NamedKey::Enter) => self.field_enter(),
+                Key::Named(NamedKey::Escape) => self.editing = None,
+                Key::Named(NamedKey::Backspace) => {
+                    if let Some((_, v)) = &mut self.editing {
+                        v.pop();
+                    }
+                    self.field_send(false);
+                }
+                Key::Named(NamedKey::Space) => self.field_type(" "),
+                Key::Character(s) => {
+                    let s = s.to_string();
+                    self.field_type(&s);
+                }
+                _ => {}
+            }
+            self.request_redraw();
+            return;
+        }
         match key {
             Key::Named(NamedKey::Enter) => self.go(),
             Key::Named(NamedKey::Backspace) => {
@@ -1315,6 +1455,37 @@ impl App {
             _ => {}
         }
         self.request_redraw();
+    }
+
+    /// 入力中の欄へ文字を足す（制御文字は落とす）
+    fn field_type(&mut self, s: &str) {
+        if let Some((_, v)) = &mut self.editing {
+            v.extend(s.chars().filter(|c| !c.is_control()));
+        }
+        self.field_send(false);
+    }
+
+    /// 入力中の欄を送る（Enter）。入力は終える
+    fn field_enter(&mut self) {
+        self.field_send(true);
+        self.editing = None;
+    }
+
+    /// 入力中の欄の値を worker へ渡す（`submit` なら form を送る）
+    fn field_send(&mut self, submit: bool) {
+        let Some((node, value)) = self.editing.clone() else {
+            return;
+        };
+        if submit {
+            self.loading = true;
+        }
+        self.dispatch(Request::SetControlValue {
+            node,
+            value,
+            submit,
+            width: self.css_width(),
+            scale: self.scale(),
+        });
     }
 
     fn scroll_by(&mut self, dy: f32) {
@@ -1451,6 +1622,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.page = Some(page);
                 self.band = None; // 前のページの帯は捨て、下の ensure_band で描き直す
                 if reset_scroll {
+                    self.editing = None; // 別のページへ移った
                     self.scroll = 0.0;
                 } else {
                     let max = self.max_scroll();
@@ -1471,6 +1643,10 @@ impl ApplicationHandler<UserEvent> for App {
                 std::process::exit(1);
             }
             UserEvent::AutoTick => self.auto_step(el),
+            UserEvent::EditControl { node, value } => {
+                self.editing = Some((node, value));
+                self.request_redraw();
+            }
         }
     }
 

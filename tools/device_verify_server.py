@@ -28,6 +28,8 @@
                  ならないこと・`dumpsys meminfo jp.legacybrother.shell` の前後比較
     /slow        5 秒待ってから返すページ（?s=秒 で変えられる）。shell-host で「worker が取得で塞がっている間も
                  今のページをスクロールできる」ことの確認用（T-30・DEVELOPMENT §4.1 の 9）
+    /form        GET の検索フォーム（文字入力・チェック・選択・送信ボタン 2 つ）。送り先は /search（T-28 forms-get）
+    /search      受け取った query をそのまま表に出す（送信の結果の確認用）
     /log         受信ログ（text/plain）。/log?clear=1 で空にする。/log 自身は記録しない
 """
 
@@ -112,6 +114,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             import time
             time.sleep(secs)
             return self.send(200, page("Slow Page", "<p>slow page (%.1fs)</p>" % secs))
+        if path == "/form":
+            return self.send(200, page("Form", '<form action="/search">'
+                                       '<p>検索: <input name="q" size="24" placeholder="ことばを入れる"> '
+                                       '<input type="submit" value="検索"></p>'
+                                       '<p><input type="checkbox" name="exact"> 完全一致 '
+                                       '<select name="lang"><option value="ja">日本語</option>'
+                                       '<option value="en">English</option></select> '
+                                       '<input type="hidden" name="src" value="form"> '
+                                       '<button name="btn" value="2">別のボタン</button></p></form>'))
+        if path == "/search":
+            import html
+            import urllib.parse
+            raw = self.path.partition("?")[2]
+            rows = "".join("<li>%s = %s</li>" % (html.escape(k), html.escape(v))
+                           for k, v in urllib.parse.parse_qsl(raw, keep_blank_values=True))
+            return self.send(200, page("Search", "<p>query: %s</p><ul>%s</ul>" % (html.escape(raw), rows)))
         if path == "/second":
             return self.send(200, page("Second Page", '<p><a href="/">back to one</a></p>'))
         if path == "/two":
