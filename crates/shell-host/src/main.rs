@@ -125,7 +125,7 @@ enum UserEvent {
 /// 自動操作の命令（1 行 1 命令・`#` 以降は注釈）。座標は物理 px。
 #[derive(Debug, Clone, PartialEq)]
 enum AutoCmd {
-    /// 読込中でなく、ページがあるまで待つ
+    /// 読込中でなく、ページがあるまで待つ（画像のタップ取得は「読込中」を立てないので待たない）
     WaitLoaded,
     /// ミリ秒待つ
     Sleep(u64),
@@ -145,11 +145,32 @@ enum AutoCmd {
     Exit,
 }
 
+/// 有限の数（NaN・無限を拒む）
+fn finite(s: &str) -> Option<f32> {
+    s.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+/// パスの要素 1 つだけの普通の名前か（`..`・`/`・`\\`・`C:` を拒む）
+fn is_plain_file_name(s: &str) -> bool {
+    let mut it = std::path::Path::new(s).components();
+    matches!((it.next(), it.next()), (Some(std::path::Component::Normal(_)), None))
+        && !s.contains(['/', '\\', ':'])
+}
+
 /// 自動操作の命令の file を読む。知らない命令・引数の誤りは行番号つきの Err。
 fn parse_auto_script(text: &str) -> Result<Vec<AutoCmd>, String> {
     let mut out = Vec::new();
     for (i, raw) in text.lines().enumerate() {
-        let line = raw.split('#').next().unwrap_or("").trim();
+        // 注釈は行頭の `#` か、空白の後の `#`（URL の fragment を切らない）
+        let line = match raw.trim_start().strip_prefix('#') {
+            Some(_) => "",
+            None => raw
+                .find(" #")
+                .or_else(|| raw.find("\t#"))
+                .map(|i| &raw[..i])
+                .unwrap_or(raw)
+                .trim(),
+        };
         if line.is_empty() {
             continue;
         }
@@ -160,14 +181,17 @@ fn parse_auto_script(text: &str) -> Result<Vec<AutoCmd>, String> {
         let bad = || format!("{} 行目: {raw:?}", i + 1);
         let c = match cmd {
             "wait_loaded" => AutoCmd::WaitLoaded,
-            "sleep" => AutoCmd::Sleep(arg.parse().map_err(|_| bad())?),
-            "scroll" => AutoCmd::Scroll(arg.parse().map_err(|_| bad())?),
+            "sleep" => AutoCmd::Sleep(
+                arg.parse::<u64>().ok().filter(|&ms| ms <= 600_000).ok_or_else(bad)?,
+            ),
+            "scroll" => AutoCmd::Scroll(finite(arg).ok_or_else(bad)?),
             "scroll_to" if arg == "end" => AutoCmd::ScrollTo(None),
-            "scroll_to" => AutoCmd::ScrollTo(Some(arg.parse().map_err(|_| bad())?)),
+            "scroll_to" => AutoCmd::ScrollTo(Some(finite(arg).ok_or_else(bad)?)),
             "click_anchor" => AutoCmd::ClickAnchor,
             "click_href" if !arg.is_empty() => AutoCmd::ClickHref(arg.to_string()),
             "nav" if !arg.is_empty() => AutoCmd::Nav(arg.to_string()),
-            "shot" if !arg.is_empty() && !arg.contains('/') => AutoCmd::Shot(arg.to_string()),
+            // 名前は出力 dir の直下の 1 要素だけ（`..`・区切り・ドライブ名を拒む）
+            "shot" if is_plain_file_name(arg) => AutoCmd::Shot(arg.to_string()),
             "exit" => AutoCmd::Exit,
             _ => return Err(bad()),
         };
@@ -1537,6 +1561,18 @@ mod tests {
         assert!(parse_auto_script("jump 1").unwrap_err().starts_with("1 行目"));
         assert!(parse_auto_script("wait_loaded\nsleep x").unwrap_err().starts_with("2 行目"));
         assert!(parse_auto_script("shot ../x").is_err());
+        assert!(parse_auto_script("shot ..").is_err());
+        assert!(parse_auto_script("shot C:x").is_err());
+        assert!(parse_auto_script("scroll NaN").is_err());
+        assert!(parse_auto_script("sleep 18446744073709551615").is_err());
+        // URL の fragment は注釈にしない（空白の後の # だけが注釈）
+        assert_eq!(
+            parse_auto_script("nav http://e/p#sec  # 注釈\nclick_href /x#y").unwrap(),
+            vec![
+                AutoCmd::Nav(String::from("http://e/p#sec")),
+                AutoCmd::ClickHref(String::from("/x#y"))
+            ]
+        );
         assert!(parse_auto_script("nav").is_err());
     }
 
