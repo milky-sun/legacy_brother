@@ -117,6 +117,21 @@ impl Url {
         if r.contains("://") {
             return Url::parse(r);
         }
+        // scheme のある参照（URL Standard: `scheme:` で始まれば相対でない）。基底と同じ
+        // special scheme の `http:foo` だけは相対として読む（URL Standard の special relative）。
+        // それ以外（`javascript:`・`mailto:`・`tel:`・`data:` など）はこの型で表せないので None
+        // （2026-12-12: 以前は相対パスとして基底のディレクトリへ合成していた）
+        let mut r = r;
+        if let Some(scheme) = scheme_prefix(r) {
+            if scheme.eq_ignore_ascii_case(&self.scheme) && self.scheme != "file" {
+                r = &r[scheme.len() + 1..];
+                if r.is_empty() {
+                    return finish(self.clone());
+                }
+            } else {
+                return None;
+            }
+        }
         // scheme 相対（//host/path）
         if let Some(rest) = r.strip_prefix("//") {
             return Url::parse(&format!("{}://{}", self.scheme, rest));
@@ -356,6 +371,16 @@ fn ipv4_number(s: &str) -> Option<u64> {
     Some(v)
 }
 
+/// 参照の先頭の `scheme:`（RFC 3986 の文字・`/` `?` `#` より前の `:`）の scheme 部分
+fn scheme_prefix(r: &str) -> Option<&str> {
+    let colon = r.find(':')?;
+    let scheme = &r[..colon];
+    let mut chars = scheme.chars();
+    let ok = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    ok.then_some(scheme)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,6 +422,22 @@ mod tests {
         ] {
             assert_eq!(p(s).to_string(), s);
         }
+    }
+
+    #[test]
+    fn resolve_non_special_scheme_is_not_relative() {
+        // URL Standard: scheme のある参照は相対パスではない（2026-12-12 の修正）
+        let base = p("https://example.com/a/b");
+        assert_eq!(base.resolve("javascript:void(0)"), None);
+        assert_eq!(base.resolve("mailto:x@example.com"), None);
+        assert_eq!(base.resolve("tel:0120"), None);
+        assert_eq!(base.resolve("JavaScript:alert(1)"), None);
+        // 基底と同じ special scheme は相対として読む
+        assert_eq!(base.resolve("https:c").unwrap().to_string(), "https://example.com/a/c");
+        assert_eq!(base.resolve("http:c"), None, "別の scheme は絶対 URL として読めない形");
+        // `:` を含むが scheme でない相対パス（先頭が数字・`/` の後）
+        assert_eq!(base.resolve("./a:b").unwrap().to_string(), "https://example.com/a/a:b");
+        assert_eq!(base.resolve("1:2").unwrap().to_string(), "https://example.com/a/1:2", "数字で始まるのは scheme でない");
     }
 
     #[test]
