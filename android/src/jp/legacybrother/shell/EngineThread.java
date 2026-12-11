@@ -378,6 +378,8 @@ final class EngineThread {
                 }
                 break;
             case NativeEngine.FORM_UNSUPPORTED:
+                refreshBitmap(); // 入れた値は描き直す（送れなくても欄に見える）
+                blit();
                 if (l != null) {
                     mainHandler.post(l::onFormUnsupported);
                 }

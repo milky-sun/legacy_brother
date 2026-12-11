@@ -29,6 +29,7 @@
     /slow        5 秒待ってから返すページ（?s=秒 で変えられる）。shell-host で「worker が取得で塞がっている間も
                  今のページをスクロールできる」ことの確認用（T-30・DEVELOPMENT §4.1 の 9）
     /refs?x=1    Referer の確認（同じ origin のリンク・別サイト〔localhost⇔127.0.0.1〕のリンク・画像。roadmap/27 §3）
+    /postform    POST のログインフォーム（Enter でも送らず、読込中が戻ることの確認・T-28 レビュー R-1）
     /form        GET の検索フォーム（文字入力・チェック・選択・送信ボタン 2 つ）。送り先は /search（T-28 forms-get）
     /search      受け取った query をそのまま表に出す（送信の結果の確認用）
     /log         受信ログ（text/plain）。/log?clear=1 で空にする。/log 自身は記録しない
@@ -121,6 +122,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, page("Refs", '<p><a href="/second">same origin</a></p>'
                                        '<p><a href="http://%s:8099/second">other site</a></p>'
                                        '<p><img src="/img/a.png" alt="a"></p>' % other))
+        if path == "/postform":
+            return self.send(200, page("Login", '<form action="/login" method="post">'
+                                       '<p><input name="u" size="12"> <input type="password" name="pw" size="12"> '
+                                       '<input type="submit" value="ログイン"></p></form>'))
         if path == "/form":
             return self.send(200, page("Form", '<form action="/search">'
                                        '<p>検索: <input name="q" size="24" placeholder="ことばを入れる"> '

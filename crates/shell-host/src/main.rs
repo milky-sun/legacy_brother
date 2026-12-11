@@ -445,11 +445,14 @@ impl EngineWorker {
             shellmin::FormStep::Navigate(url) => {
                 self.navigate_from_page(&url, Some(at.doc), width, scale)
             }
+            // 送れなかった・何もしなかったときも描き直して Rendered を返す: UI の「読込中」
+            // （Enter で立てる）は Rendered でしか戻らず、入れた値も描き直す必要がある
+            // （レビュー R-1・R-2）
             shellmin::FormStep::Unsupported => {
                 eprintln!("フォーム: この送信は未対応（POST など）");
-                None
+                self.make_rendered(width, scale, false)
             }
-            shellmin::FormStep::Nothing => None,
+            shellmin::FormStep::Nothing => self.make_rendered(width, scale, false),
         }
     }
 

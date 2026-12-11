@@ -1,0 +1,17 @@
+# T-28 レビュー R-1: POST のフォームで Enter を押しても送らず、「読込中」が戻って次の欄に入れる
+# 終わり方: wait_loaded が戻らなければ回帰（timeout で落ちる）。最後の shot で欄に値が見える
+nav http://127.0.0.1:8099/postform
+wait_loaded
+sleep 300
+click_control 1
+sleep 300
+type secret
+enter
+wait_loaded
+sleep 300
+click_control 0
+sleep 300
+type user
+sleep 300
+shot p01_after_enter
+exit

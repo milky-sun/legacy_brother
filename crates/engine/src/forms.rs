@@ -75,11 +75,10 @@ fn node_of(doc: &Document, at: ControlRef) -> Option<NodeId> {
 /// implicit submission を妨げる欄の type（HTML Standard §4.10.21.2。既定ボタンが無い form で
 /// これが 2 つ以上あれば Enter で送らない）
 fn blocks_implicit(ty: &str) -> bool {
-    matches!(
-        ty,
-        "text" | "search" | "url" | "tel" | "email" | "password" | "date" | "month" | "week"
-            | "time" | "datetime-local" | "number"
-    )
+    // 規格の列挙（text・search・url・tel・email・password・date・month・week・time・
+    // datetime-local・number）。未知の type は Text の状態なので含める＝文字入力のうち
+    // color・range だけを除く
+    is_text_like(ty) && !matches!(ty, "color" | "range")
 }
 
 /// 送信ボタンか（`input type=submit`・`button` の type 既定／submit）
@@ -556,6 +555,13 @@ mod tests {
         let (e, d) = doc(r#"<form action=/s><input name=a><input type=password name=b></form>"#);
         let a = find(&d, |el| el.attr("name") == Some("a"));
         assert_eq!(e.submit_form(&d, a), ControlAction::None);
+        // 未知の type は Text の状態＝妨げる欄に数える。range は数えない
+        let (e, d) = doc(r#"<form action=/s><input name=a><input type=foo name=b></form>"#);
+        let a = find(&d, |el| el.attr("name") == Some("a"));
+        assert_eq!(e.submit_form(&d, a), ControlAction::None);
+        let (e, d) = doc(r#"<form action=/s><input name=a value=1><input type=range name=r value=5></form>"#);
+        let a = find(&d, |el| el.attr("name") == Some("a"));
+        assert_eq!(e.submit_form(&d, a), ControlAction::Navigate(String::from("https://ex.jp/s?a=1&r=5")));
         let (e, d) = doc(r#"<form action=/s><input name=a value=1><input type=checkbox name=c></form>"#);
         let a = find(&d, |el| el.attr("name") == Some("a"));
         assert_eq!(e.submit_form(&d, a), ControlAction::Navigate(String::from("https://ex.jp/s?a=1")));

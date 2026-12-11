@@ -718,7 +718,11 @@ impl Session {
                 self.control_payload = url;
                 FORM_NAVIGATE
             }
-            shellmin::FormStep::Unsupported => FORM_UNSUPPORTED,
+            shellmin::FormStep::Unsupported => {
+                // 値は入っているので描き直す（送れなくても欄には入れた値が見える・レビュー R-2）
+                self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
+                FORM_UNSUPPORTED
+            }
             shellmin::FormStep::Nothing => FORM_NONE,
         };
         self.doc = Some(doc);
