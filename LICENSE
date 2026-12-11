@@ -29,3 +29,10 @@ docs/reference/uBlock-master/ is an unmodified copy of uBlock Origin
 It is NOT covered by the MIT License above: it remains under its own license,
 the GNU General Public License v3.0 (see docs/reference/uBlock-master/LICENSE.txt).
 No part of it is compiled into or distributed with the crates or the Android APK.
+
+vendor/fontdue/ is a modified copy of fontdue 0.9.3
+(https://github.com/mooman219/fontdue), used in place of the crates.io release
+through [patch.crates-io]. It is compiled into the crates and the Android APK.
+It is NOT covered by the MIT License above: it remains under its own licenses,
+MIT OR Apache-2.0 OR Zlib (see vendor/fontdue/LICENSE-MIT, LICENSE-APACHE,
+LICENSE-ZLIB). The modifications are described in vendor/fontdue/LEGACY_BROTHER.md.

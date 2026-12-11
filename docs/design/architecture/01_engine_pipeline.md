@@ -56,15 +56,15 @@ flowchart LR
 - **テキスト計測**: 折り返し・行送りに必要なグリフ advance・メトリクスは、paint と共有する計測インタフェース（fontdue のラッパ）から得る。行の高さの既定は `font-size × 1.2`、ベースラインは fontdue のフォントメトリクスに従う。
 - 演算は `saturating`/`checked` を既定とし、負になり得る減算で panic しない（[`DEVELOPMENT §4.1`](../DEVELOPMENT.md)）。
 
-## 5. テキストとフォント [2026-7-16-cjk-text]
+## 5. テキストとフォント [2026-7-16-cjk-text][2026-12-12-font-lazy-glyphs]
 
 🔗依存: hal-boundary（FontProvider からフォントバイト列を借りる）
 
 - グリフのラスタライズは `fontdue`（純 Rust・no_std+alloc）に委譲する。no_std で使う際は `hashbrown` feature の明示が必須（default-features を切ると std か hashbrown の指定が要る）。
+- **fontdue はグリフを遅延で作る改修版を使う**（`vendor/fontdue`・`[patch.crates-io]`・2026-12-12・T-29）: 上流の `Font::from_bytes` は全グリフの輪郭を前もって作るので、Android の NotoSansCJK（65,535 グリフ・18.7MB）では Native Heap が約 339MB 常駐し、フォントの読み込みに約 6 秒かかっていた。改修版はフォントのバイト列だけを持ち、グリフが要るたびにその 1 つだけ輪郭を作る（ラスタライズのコードは上流のまま＝画素は一致）。KYV43 で Native Heap 約 339MB → 約 27MB、TOTAL PSS 約 396MB → 約 84MB、読み込み 6.1 秒 → 0.2 秒。改修の中身と確かめたことは [`vendor/fontdue/LEGACY_BROTHER.md`](../../../vendor/fontdue/LEGACY_BROTHER.md)。
 - **Font インスタンスとグリフキャッシュ（グリフ ID×サイズをキー）はナビゲーションを跨いで保持する**——日本語ページは異なり字数が多く、都度ラスタライズは再描画コストを支配する。
 - **フォントデータはエンジンに埋め込まない**。HAL の FontProvider が返すバイト列（TTF/OTF）を使う。ホストは CJK グリフを含むフォントを供給する義務を負う——**CJK（中日）は一級市民**であり、豆腐（グリフ欠落）は供給側の契約違反として扱う（正典＝[`DEVELOPMENT §1.2`](../DEVELOPMENT.md)。韓国語・地域別字形は精緻化）。
 - MVP は 1 書体・通常ウェイトのみ。字形サイズは `font-size` に従う。
-- ⚠️**メモリ**: `fontdue::Font::from_bytes` は全グリフの輪郭を前もって展開する。Android の NotoSansCJK（65,535 グリフ・18.7MB）では Native Heap が約 339MB 常駐する（KYV43 で、小さなページでも同じ・2026-12-12）。Android 4 世代の端末には大きすぎるので、遅延読みのフォント層への切り替えを [`docs/Task.md`](../../Task.md) T-29 で検討する。
 
 ## 6. 描画 [2026-7-16-render-pipeline][2026-7-21-images][2026-12-5-lazy-resources][2026-12-12-viewport-render]
 
@@ -75,7 +75,7 @@ flowchart LR
   - **誰が描くか**: `Page` は画像ストアの `Arc` の写しを持つので、**`Page` と同じフォントの Engine があれば Document 無しで描ける**。shell-host は UI スレッドが自分の Engine で描く（worker は次のナビの取得で塞がることがあり、帯を worker に頼むとその間スクロールが白くなる＝[`DEVELOPMENT §4.1`](../DEVELOPMENT.md) の 9）。Android は engine thread が JNI `paintBand` で direct ByteBuffer へ直接描く（[`roadmap/02`](../roadmap/02_android_port.md) の JNI 契約）。
   - **高さの上限**: 画素の上限は帯には掛けない。代わりにレイアウトの高さを `MAX_LAYOUT_HEIGHT_PX`（物理 px・1,000,000）で切り、超えたら `Page::truncated` を立てる（f32 の座標の精度と Android の `int` の scrollY に収まる大きさ。DOM の大きさは tokenizer の資源予算で別に抑える）。
   - **互換の契約**: `render` は残り、`layout_page` と `paint_band(0, min(高さ, 8192))` の合成として 1 枚の RGBA を返す（内部ページの toolbar・reftest・既存テストが使う）。8,192px（`paint::MAX_PAGE_HEIGHT_PX`）を超えた分は `Frame::truncated` で伝える。
-  - 実測（KYV43・2026-12-12・[`implement/38`](../../implement/38_viewport_render.md)）: CSS で 20,000px を超えるページを末尾まで描け、アンカーで 61,858px 先へ飛べる。同じページで PSS は旧 485MB → 416MB（Java heap 72 → 37MB）。残りの大半はフォントの解析の常駐分（§5・T-29）。
+  - 実測（KYV43・2026-12-12・[`implement/38`](../../implement/38_viewport_render.md)）: CSS で 20,000px を超えるページを末尾まで描け、アンカーで 61,858px 先へ飛べる。同じページで PSS は旧 485MB → 416MB（Java heap 72 → 37MB）。残りの大半はフォントの解析の常駐分だった（§5・T-29 で遅延化し、同じページで約 101MB）。
 - **ピクセル形式は RGBA を正準とする**（将来の半透明合成に備える意図的な選択。[`却下案`](../却下案.md)）。表示先の形式（softbuffer は 0RGB の u32）への変換は shell の blit 時に行う。
 
 ## 7. URL 解決 [2026-7-16-url-resolution][2026-7-21-url-hygiene][2026-7-21-in-page-anchor][2026-12-4-egress-consent-android][2026-12-4-url-conformance][2026-12-4-conformance]

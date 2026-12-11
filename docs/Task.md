@@ -70,13 +70,26 @@
 
 ### T-29 フォントの解析が Native Heap を約 339MB 使う
 
-- status: `open`
+- status: `done`（2026-12-12）
 - blockedBy: `—`
 - order: 19
 - 本文: Android（KYV43）で、どのページでも Native Heap が約 339MB ある（小さなページ `/second` で 338,848 KB）。`fontdue::Font::from_bytes` が NotoSansCJK（`/system/fonts/NotoSansCJK-Regular.ttc`・65,535 グリフ・18.7MB）の全グリフの輪郭を前もって展開するため。host（64bit）で同じフォントを `from_bytes` するだけで最大 RSS 462MB。Android 4 世代の端末（RAM 512MB〜1GB）では起動できないか、すぐ殺されるおそれがある。帯の描画（T-12）で画素は減ったが、こちらが支配的。
 - 受入: ①Android の Native Heap が小さなページで 100MB 未満（目安・今の 339MB から）②描画が変わらない（reftest の一致数が下がらない・既存テスト）③`tools/check.sh` 通過・APK のビルドと実機で日本語が描ける
 - SoT: architecture/01 §5（テキストとフォント）
 - 経過 2026-12-12: 原因の切り分けまで（host の計測は scratchpad の使い捨て）。対策の選び方はこれから
+- 判断 2026-12-12（自分でした。描画結果を変えないので裁定を待たない）: 別のフォントライブラリ（ab_glyph など）へ替えると画素が変わり、reftest や既存の見た目を測り直すことになる。fontdue の改修版を vendor し、`from_bytes` で全グリフを作らず要るたびに 1 つ作るだけにした（ラスタライズのコードは上流のまま）。上流の写しと改修を別の commit にして、差分を `git log -p -- vendor/fontdue` で見られるようにした
+- 結果 2026-12-12: `vendor/fontdue`（改修の中身は `vendor/fontdue/LEGACY_BROTHER.md`）＋workspace と `tools/conformance` の `[patch.crates-io]`。上流と並べて比べる道具 `tools/fontdue_compare/`。LICENSE・README に第三者の crate として記載。architecture/01 §5・GLOSSARY `font-lazy-glyphs`
+- 実測 2026-12-12: ①KYV43 の `/second` で Native Heap 338,640 → 26,536 KB・TOTAL PSS 396,384 → 84,216 KB（`/long` は 100,733 KB）。フォントを読んでからセッションができるまで 6.1 秒 → 0.2 秒 ②上流と遅延版の `rasterize` の Metrics と画素が 3 本のフォント（NotoSansCJK・Arial Unicode〔glyf〕・Hiragino Sans GB の index 1）× 全 cmap 文字 × 大きさ 6 通りで一致（違い 0）・`tools/conformance.sh` の css_ok 122 は変わらず ③`tools/check.sh` 638 件・警告 0・APK のビルドと実機で日本語の描画とアンカーの移動を確認
+- 独立レビュー 2026-12-12: REQUEST_CHANGES（blocker 0・major 1・minor 4・nit 3）→ 全件回収。major＝`tools/conformance` の lock が fontdue 0.9.5 を固定していて patch が効いていなかった（`cargo tree -i fontdue` で確かめ、0.9.3 に揃えた）。minor＝範囲外の cmap の扱いの違いを文書化・比べる道具を repo に・LICENSE に第三者の crate を記載・cache のキーの `bold`（T-31 へ）。nit＝`#![allow(warnings)]` の理由を記録・workspace の `exclude`・バイト列の複製（18.7MB・今は許容）
+
+### T-31 グリフの cache のキーから `bold` を外す
+
+- status: `open`
+- blockedBy: `—`
+- order: 20
+- 本文: paint の `FontCtx` の cache のキーは `(文字, 大きさ×4, bold)` だが、`fontdue::rasterize` は bold を見ない（疑似ボールドは描画側で 1px ずらして 2 回描くだけ）。太字の文字は同じビットマップを 2 回作って 2 回持っている。T-29 のレビューで指摘（cache に無いときの費用が少し増えたので目立つようになった）。
+- 受入: ①キーから bold を外しても画素が変わらない（既存のテスト・reftest の一致数）②太字と通常の同じ文字で cache が 1 件になることをテストで固定 ③`tools/check.sh` 通過
+- SoT: architecture/01 §5
 
 ### T-30 shell-host で長いページを目視する（T-12 の残り）
 
