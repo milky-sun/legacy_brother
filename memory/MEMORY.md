@@ -6,7 +6,7 @@
 ## 入口
 
 - **タスクの状態・おすすめ順の正本は `docs/Task.md`**（`order` 欄）。掃いた分は `docs/Task-Archive.md`。裁定待ちは `pending-decision/`。
-- **セッション再開は `docs/sessions/` の日付が最新の handoff**（冒頭に「現在の入口」とある 1 本。2026-12-12 時点は `2026-12-05_handoff_conformance_viewport.md`）。古い handoff は各 §1-6 で自己完結した当時の記録。
+- **セッション再開は `docs/sessions/` の日付が最新の handoff**（冒頭に「現在の入口」とある 1 本。2026-12-12 時点は `2026-12-12_handoff_device_font.md`）。古い handoff は各 §1-6 で自己完結した当時の記録。
 
 ## 作業の約束（user 指示）
 

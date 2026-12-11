@@ -33,6 +33,9 @@ cargo は PATH 外→`export PATH="$HOME/.cargo/bin:$PATH"`。関連: implement/
   `$ADB install -r android/legacy_brother.apk`→`$ADB shell am start -n jp.legacybrother.shell/.BrowserActivity`。
 - **画面確認**: `$ADB shell screencap -p /sdcard/x.png`→`$ADB pull` で PNG を取得し Read で視認
   （**ホストの screencapture 権限問題とは無関係・端末側で撮れる**＝実機の視覚検証が自律で回る）。
+  ⚠️**縮小した画像の座標を読み違えない**: `sips -Z 540` は 1080×1920 を 304×540 に縮める（倍率 1/3.56）。
+  2 倍で読むとタップがずれ、「リンクが効かない」と誤報する（2026-12-12 に実際に起きた）。縮めるなら
+  `sips -z 960 540`（ちょうど半分）にし、サブエージェントには倍率を明記して渡す。
 - **オフライン描画検証**: `$ADB reverse tcp:8091 tcp:8091`＋ホストで `python3 -m http.server 8091`（`tests/` で起動）。
   端末から `http://127.0.0.1:8091/<fixture>` へ（数値 IP は DNS 不要で AndroidNet が通す）。Wi-Fi on なら実サイトも可。
 - **UI 駆動**: `$ADB shell input tap X Y`（URL バー focus・GO=右上・リンク）／`input text '<url>'`／

@@ -1,6 +1,6 @@
 # handoff — 標準適合の計測（T-19・T-20）とビューポート描画（T-12）2026-12-05
 
-> **現在の入口**。前 handoff＝[`2026-08-29_handoff_shell_state.md`](2026-08-29_handoff_shell_state.md)。
+> 旧入口（現在の入口は [`2026-12-12_handoff_device_font.md`](2026-12-12_handoff_device_font.md)）。前 handoff＝[`2026-08-29_handoff_shell_state.md`](2026-08-29_handoff_shell_state.md)。
 > タスクの状態・順・受入の正本は [`docs/Task.md`](../Task.md)。ここは到達点と次の一手の pointer だけを持つ（DEVELOPMENT §2.1）。
 > 実機（KYV43）は**外してある**。このセッションの後半はコードだけで進めた（2026-12-05 user「実験機を外したいです。コードのみの作業でOKですか？」）。
 
