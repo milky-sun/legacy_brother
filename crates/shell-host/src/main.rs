@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use hal::Clock;
 use shellmin::{
-    apply_image_policy, site_key, Bookmarks, HistoryLog, ResourcePolicy,
+    apply_image_policy, load_all_explicit, site_key, Bookmarks, HistoryLog, ResourcePolicy,
 };
 
 use winit::application::ApplicationHandler;
@@ -685,14 +685,15 @@ impl EngineWorker {
         self.make_rendered(width, scale, false)
     }
 
-    /// 「今回だけ」全画像取得（architecture/02 §6.5）。現表示 Document に load_all_images
-    /// し、現スクロールのまま再 render（永続しない）。
+    /// 「今回だけ」全画像取得（architecture/02 §6.5）。blacklist は守る（T-11・
+    /// `shellmin::load_all_explicit`）。現スクロールのまま再 render（永続しない）。
     fn load_all_now(&mut self, width: u32, scale: f32) -> Option<UserEvent> {
+        let policy = self.load_resource_policy();
         let doc = self
             .overlay
             .as_mut()
             .or_else(|| self.history.get_mut(self.pos).map(|e| &mut e.doc))?;
-        self.engine.load_all_images(doc, &self.net);
+        load_all_explicit(&self.engine, &self.net, doc, &policy);
         self.make_rendered(width, scale, false)
     }
 

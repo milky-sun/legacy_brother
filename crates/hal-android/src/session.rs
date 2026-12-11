@@ -16,7 +16,7 @@ use engine::{Document, Engine, LoadError, Page, ResourceCandidate, VideoArea};
 use fetchmin::{EgressPolicy, OnceDecision};
 use hal::{Clock, FontProvider, NetError, Storage};
 use shellmin::{
-    apply_image_policy, site_key, Bookmarks, HistoryLog, ResourcePolicy,
+    apply_image_policy, load_images_explicit, site_key, Bookmarks, HistoryLog, ResourcePolicy,
 };
 
 use crate::net::SessionNet;
@@ -616,12 +616,14 @@ impl Session {
     /// render しない）をループしてから単一 render に畳む。空配列は fetch 無しで再 render のみ
     /// （冪等）。範囲外 node は engine 側が末尾 None→false で無害（既存契約）。スクロールは
     /// Java 側が保持（`load_image` と同型）。Document 未保持は内部状態エラー。
+    ///
+    /// 「全取得」は blacklist を守る（T-11・`shellmin::load_images_explicit`）。1 枚のタップ取得
+    /// （[`Self::load_image`]）は blacklist に関わらず取る。
     pub fn load_images(&mut self, nodes: &[usize], css_width: u32, scale: f32) -> i32 {
+        let policy = self.load_policy();
         match self.doc.take() {
             Some(mut doc) => {
-                for &node in nodes {
-                    self.engine.load_image(&mut doc, node, self.net.as_net());
-                }
+                load_images_explicit(&self.engine, self.net.as_net(), &mut doc, nodes, &policy);
                 self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
                 self.doc = Some(doc);
                 self.refresh_manifest();
@@ -2136,6 +2138,43 @@ mod tests {
             !got.iter().any(|u| u == "http://e/ads.png"),
             "blacklist は取らない: {got:?}"
         );
+    }
+
+    /// パネルの「全取得」（`load_images`）は blacklist を守り、1 枚のタップ取得（`load_image`）は
+    /// 取る（T-11・2026-12-12）。判定は wire（fetch した URL）で。`load_images_explicit` を
+    /// node をそのまま `load_image` するループに戻すと落ちる。
+    #[test]
+    fn explicit_fetch_all_respects_blacklist_but_tap_does_not() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let store = MemStore::default();
+        let mut policy = ResourcePolicy::default();
+        policy.add_blacklist_url("e", "http://e/ads.png");
+        store
+            .map
+            .borrow_mut()
+            .insert(String::from(RESOURCE_POLICY_KEY), policy.serialize());
+        let (net, fetched) = image_page_net();
+        let mut s = session_with_store(&font, net, store.clone());
+        assert_eq!(s.navigate("http://e/", 320, 1.0), CODE_OK);
+        assert!(fetched.borrow().iter().all(|u| u == "http://e/"), "既定は画像を取らない");
+        let nodes: alloc::vec::Vec<usize> =
+            (0..s.image_manifest_len()).filter_map(|i| s.image_manifest_node(i)).collect();
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(s.load_images(&nodes, 320, 1.0), CODE_OK);
+        let got = fetched.borrow().clone();
+        assert!(got.iter().any(|u| u == "http://e/a.png"), "許可分は取る: {got:?}");
+        assert!(!got.iter().any(|u| u == "http://e/ads.png"), "全取得は blacklist を守る: {got:?}");
+        assert_eq!(s.page().unwrap().image_areas.len(), 1, "ads.png は placeholder のまま");
+        // 1 枚のタップ取得は blacklist に関わらず取る
+        let ads = (0..s.image_manifest_len())
+            .find(|&i| s.image_manifest_url(i) == Some("http://e/ads.png"))
+            .and_then(|i| s.image_manifest_node(i))
+            .unwrap();
+        assert_eq!(s.load_image(ads, 320, 1.0), CODE_OK);
+        assert!(fetched.borrow().iter().any(|u| u == "http://e/ads.png"), "タップは取る");
+        assert_eq!(s.page().unwrap().image_areas.len(), 0);
     }
 
     /// `about:` や未ナビでは「常に画像取得」を出さない（押しても意味が無い操作を出さない）。

@@ -141,8 +141,8 @@ pub fn blocklist_page(subject: Option<&BlockSubject>, policy: &ResourcePolicy) -
     };
     let host = subject.host.as_str();
     body.push_str(&format!(
-        "<p>サイト: {}。ブロックした画像は、このサイトのページを開いたときと「常に画像取得」で取得しません。\
-         「全取得」とタップでの 1 枚取得は、ブロックに関わらず取得します。</p>",
+        "<p>サイト: {}。ブロックした画像は、このサイトのページを開いたとき・「常に画像取得」・「全取得」で取得しません。\
+         1 枚だけ見たいときは、その画像をタップすると取得します。</p>",
         escape_html(host)
     ));
 

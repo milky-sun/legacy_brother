@@ -388,8 +388,8 @@ fn parse_pattern(f: &[&str]) -> Option<Pattern> {
 /// 列挙除外するため placeholder のまま残る。blacklist を 1 件足すだけで壊れ img の表示が
 /// 変わる内部差だが、既定（policy 無）経路の非回帰ではなく実害は無い（roadmap/22 §7）。
 ///
-/// ⚠️ **ユーザーが明示的に押す「全取得」はこの関数を通さない**（両 shell とも
-/// `load_all_images` を直接呼ぶ）＝「明示操作 > ポリシー」（implement/37 §3）。
+/// ユーザーが明示的に押す「全取得」も blacklist を守る（[`load_all_explicit`]・
+/// [`load_images_explicit`]。T-11・2026-12-12）。blacklist を覆すのは 1 枚ずつのタップ取得だけ。
 pub fn apply_image_policy(
     engine: &engine::Engine,
     net: &dyn hal::Net,
@@ -408,9 +408,89 @@ pub fn apply_image_policy(
     }
 }
 
+/// 明示の「全取得」（host の Cmd+I・「今回だけ」）。**blacklist を守る**（T-11・2026-12-12）:
+/// blacklist は利用者自身の「このサイトでこの URL は取らない」という決定で、「全取得」はそれを
+/// 1 件ずつ覆す意図までは持たない。1 枚だけ見たいときの逃げ道はタップ取得（`load_image`）に残す。
+/// site を持たない文書（`file://` 等）は blacklist の対象外＝全部取る。
+pub fn load_all_explicit(
+    engine: &engine::Engine,
+    net: &dyn hal::Net,
+    doc: &mut engine::Document,
+    policy: &ResourcePolicy,
+) {
+    match crate::site_key(&doc.final_url) {
+        Some(host) => apply_image_policy(engine, net, doc, &host, policy),
+        None => engine.load_all_images(doc, net),
+    }
+}
+
+/// 明示の一括取得（Android のパネルの「全取得」＝利用者が見た候補の node の列）。
+/// [`load_all_explicit`] と同じく blacklist に入った URL の node は取らない。候補に無い node
+/// （範囲外・取得済み）は engine の `load_image` が無害に扱う（既存の契約）ので、そのまま渡す。
+pub fn load_images_explicit(
+    engine: &engine::Engine,
+    net: &dyn hal::Net,
+    doc: &mut engine::Document,
+    nodes: &[usize],
+    policy: &ResourcePolicy,
+) {
+    let host = crate::site_key(&doc.final_url);
+    let blocked: Vec<usize> = match &host {
+        Some(h) if !policy.site_blacklist_empty(h) => engine
+            .image_manifest(doc)
+            .into_iter()
+            .filter(|c| policy.is_blacklisted(h, &c.url))
+            .map(|c| c.node)
+            .collect(),
+        _ => Vec::new(),
+    };
+    for &node in nodes {
+        if !blocked.contains(&node) {
+            engine.load_image(doc, node, net);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 取得した URL を記録する模擬 Net（どの URL にも 1x1 の GIF を返す）。
+    struct RecNet(core::cell::RefCell<Vec<String>>);
+    impl hal::Net for RecNet {
+        fn fetch(&self, url: &str) -> Result<hal::Response, hal::NetError> {
+            self.0.borrow_mut().push(String::from(url));
+            Ok(hal::Response {
+                body: b"GIF89a\x01\x00\x01\x00\x00\x00\x00;".to_vec(),
+                final_url: String::from(url),
+                content_type: Some(String::from("image/gif")),
+            })
+        }
+    }
+
+    /// 明示の「全取得」（host の Cmd+I）は blacklist を守る。site を持たない文書は全部取る（T-11）。
+    #[test]
+    fn load_all_explicit_respects_blacklist() {
+        let mut engine = engine::Engine::new();
+        let html = br#"<body><img src="/a.gif"><img src="/ads.gif"></body>"#;
+        let mut policy = ResourcePolicy::default();
+        policy.add_blacklist_url("ex.jp", "http://ex.jp/ads.gif");
+        let net = RecNet(Default::default());
+        let mut doc = engine.parse_html(html, "http://ex.jp/");
+        load_all_explicit(&engine, &net, &mut doc, &policy);
+        assert_eq!(*net.0.borrow(), vec![String::from("http://ex.jp/a.gif")]);
+        // file:// は site を持たない＝blacklist の対象外
+        let net = RecNet(Default::default());
+        let mut doc = engine.parse_html(html, "file:///tmp/x.html");
+        load_all_explicit(&engine, &net, &mut doc, &policy);
+        assert_eq!(net.0.borrow().len(), 2);
+        // node 指定の一括取得も同じ（Android のパネル）
+        let net = RecNet(Default::default());
+        let mut doc = engine.parse_html(html, "http://ex.jp/");
+        let nodes: Vec<usize> = engine.image_manifest(&doc).iter().map(|c| c.node).collect();
+        load_images_explicit(&engine, &net, &mut doc, &nodes, &policy);
+        assert_eq!(*net.0.borrow(), vec![String::from("http://ex.jp/a.gif")]);
+    }
 
     #[test]
     fn image_mode_default_and_toggle() {

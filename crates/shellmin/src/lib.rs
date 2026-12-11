@@ -39,7 +39,9 @@ pub use band::{band_around, band_covers, BAND_SCREENS};
 pub use bookmarks::{Bookmark, Bookmarks};
 pub use history::{HistoryLog, HistoryRecord, HISTORY_CAP};
 pub use persist::{load, save, update, Persisted};
-pub use resource::{apply_image_policy, ImageMode, Pattern, ResourcePolicy};
+pub use resource::{
+    apply_image_policy, load_all_explicit, load_images_explicit, ImageMode, Pattern, ResourcePolicy,
+};
 
 use alloc::string::String;
 
