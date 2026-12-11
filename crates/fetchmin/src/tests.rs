@@ -1230,3 +1230,31 @@ fn fetch_spec_cross_site_always_allow_keeps_cookie() {
         c.request_text(1)
     );
 }
+
+#[test]
+fn referer_is_decided_per_hop_and_logged_with_its_source() {
+    // roadmap/27 §3: 同じ origin は URL 全体 → redirect で同じサイトの別 origin は origin だけ →
+    // 別サイトは送らない。各 hop の送出 spec（about:network）にも由来 Referer で載る
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 302 Found\r\nLocation: http://img.e.com/b\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 302 Found\r\nLocation: http://other.org/c\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    let mut log = Vec::new();
+    let page = "http://e.com/dir/page?q=1";
+    fetch_from(&mut store, &mut jar, &mut c, NOW, "http://e.com/a", Some(page), Mode::Normal, Some(&mut log), None)
+        .unwrap();
+    assert!(c.request_text(0).contains("Referer: http://e.com/dir/page?q=1\r\n"), "{}", c.request_text(0));
+    assert!(c.request_text(1).contains("Referer: http://e.com/\r\n"), "{}", c.request_text(1));
+    assert!(!c.request_text(2).contains("Referer:"), "{}", c.request_text(2));
+    let hop0 = log[0].spec.as_ref().unwrap();
+    assert!(hop0.headers.iter().any(|h| h.name == "Referer" && h.source == Source::Referer));
+    // 参照元が無い fetch は送らない（既定挙動不変）
+    let mut c2 = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    fetch(&mut store, &mut jar, &mut c2, NOW, "http://e.com/a", Mode::Normal, None, None).unwrap();
+    assert!(!c2.request_text(0).contains("Referer:"));
+}

@@ -128,6 +128,16 @@ pub struct FetchOptions<'a> {
     /// hop 0 の送出 spec を呼び手が指定する（編集済み spec の再送＝architecture/02 §6.4 forward）。
     /// None なら hop 0 も build_spec＝既定挙動不変（byte 一致維持）。redirect 後続 hop は常に build_spec。
     pub initial_spec: Option<&'a spec::RequestSpec>,
+    /// Referer の決め手（None＝送らない＝既定挙動不変）。redirect の**各 hop で**その hop の URL に
+    /// 対して問い直す（roadmap/27 §3）。hop 0 で `initial_spec` を送るときは問わない（spec が全て）
+    pub referer: Option<&'a dyn RefererSource>,
+}
+
+/// Referer の値を hop ごとに決める（規則は呼び手＝fetchmin の `RefererPolicy`。httpmin は
+/// サイトの判定を持たない）。None なら送らない。値が wire に載せられない文字を含むときも
+/// fetch_with は送らずに続ける（Referer のせいで取得を失敗させない）
+pub trait RefererSource {
+    fn referer_for(&self, target: &Url) -> Option<String>;
 }
 
 // ---- 結果型 ----
@@ -256,6 +266,13 @@ pub fn fetch_with(
                 }
             }
         }
+        // Referer は egress の分類（query の書き換え）の後・この hop の URL に対して決める
+        let referer = match (use_init, opts.referer) {
+            (false, Some(src)) => src
+                .referer_for(&current)
+                .filter(|v| header_value_safe(v)),
+            _ => None,
+        };
         let mut stream = connector.connect(&current.host, port, tls)?;
 
         let extra: &[(&str, &str)] = if hop == 0 { opts.first_hop_headers } else { &[] };
@@ -265,7 +282,17 @@ pub fn fetch_with(
         // hop 0 で initial_spec 指定時は呼び手の spec を verbatim に送る（forward の再送）。
         let spec = match (hop, opts.initial_spec) {
             (0, Some(init)) => init.clone(),
-            _ => spec::build_spec(&current, port, default_port, cookie.as_deref(), extra),
+            _ => {
+                let mut s = spec::build_spec(&current, port, default_port, cookie.as_deref(), extra);
+                if let Some(v) = referer {
+                    s.headers.push(spec::Header {
+                        name: String::from("Referer"),
+                        value: v,
+                        source: spec::Source::Referer,
+                    });
+                }
+                s
+            }
         };
         if let Some(obs) = opts.observer.as_mut() {
             obs.on_request(&spec);

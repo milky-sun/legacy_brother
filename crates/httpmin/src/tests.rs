@@ -650,6 +650,7 @@ fn first_hop_headers_not_carried_to_redirect() {
             observer: None,
             egress: None,
             initial_spec: None,
+            referer: None,
         },
     )
     .unwrap();
@@ -673,6 +674,7 @@ fn injected_header_with_crlf_is_rejected() {
             observer: None,
             egress: None,
             initial_spec: None,
+            referer: None,
         },
     );
     assert_eq!(r, Err(FetchError::Io));
@@ -879,6 +881,7 @@ fn egress_opts(eg: &mut MockEgress) -> FetchOptions<'_> {
         observer: None,
         egress: Some(eg),
         initial_spec: None,
+        referer: None,
     }
 }
 

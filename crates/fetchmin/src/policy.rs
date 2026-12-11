@@ -142,6 +142,55 @@ pub fn classify(
     }
 }
 
+/// Referer の規則（roadmap/27 §3・`referer`）。一般のブラウザの既定
+/// （`strict-origin-when-cross-origin`・W3C Referrer Policy §3）より**常に少なく**送る:
+///
+/// | 宛先（その hop の URL） | 送るもの |
+/// |---|---|
+/// | 同じ origin | 参照元の URL（fragment・userinfo は urlmin が持たない） |
+/// | 同じサイト（[`same_site`]）の別 origin | 参照元の origin だけ（`https://www.example.jp/`） |
+/// | 別サイト | 送らない |
+/// | 参照元が https で宛先が http | 送らない |
+///
+/// 参照元が http(s) でない（`about:`・`file:` など）なら送らない。同じサイトの判定は PSL を持たない
+/// 近似で、外れは別サイト＝送らない側へ倒れる。
+pub struct RefererPolicy {
+    from: Url,
+}
+
+impl RefererPolicy {
+    /// 参照元の URL（文書の最終 URL）。http(s) でなければ None（送るものが無い）
+    pub fn new(referrer: &str) -> Option<RefererPolicy> {
+        let from = Url::parse(referrer)?;
+        matches!(from.scheme.as_str(), "http" | "https").then_some(RefererPolicy { from })
+    }
+}
+
+impl httpmin::RefererSource for RefererPolicy {
+    fn referer_for(&self, target: &Url) -> Option<String> {
+        let from = &self.from;
+        if from.scheme == "https" && target.scheme != "https" {
+            return None;
+        }
+        let port = |u: &Url| u.port.unwrap_or(if u.scheme == "https" { 443 } else { 80 });
+        let same_origin = from.scheme == target.scheme
+            && from.host.eq_ignore_ascii_case(&target.host)
+            && port(from) == port(target);
+        if same_origin {
+            return Some(alloc::string::ToString::to_string(from));
+        }
+        if same_site(from, target) {
+            let mut o = alloc::format!("{}://{}", from.scheme, from.host);
+            if let Some(p) = from.port {
+                o.push_str(&alloc::format!(":{p}"));
+            }
+            o.push('/');
+            return Some(o);
+        }
+        None
+    }
+}
+
 /// 同一登録ドメイン近似（PSL 不採用・誤分類は安全側 false=cross-site へ）。
 ///
 /// host 完全一致 ∨ ドット境界付き dotted-suffix（`www.example.com` ⊃ `example.com`）。
@@ -223,6 +272,43 @@ fn is_tracking(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn referer(from: &str, to: &str) -> Option<String> {
+        use httpmin::RefererSource;
+        RefererPolicy::new(from)?.referer_for(&Url::parse(to).unwrap())
+    }
+
+    /// roadmap/27 §3 の表の 4 行と、参照元が http(s) でないとき
+    #[test]
+    fn referer_policy_sends_less_than_browser_default() {
+        let page = "https://www.example.jp/a/b?q=1#frag";
+        // 同じ origin: URL 全体（fragment は落ちる）
+        assert_eq!(
+            referer(page, "https://www.example.jp/img.png").as_deref(),
+            Some("https://www.example.jp/a/b?q=1")
+        );
+        // 同じサイトの別 origin: origin だけ
+        assert_eq!(
+            referer(page, "https://static.www.example.jp/x.css").as_deref(),
+            Some("https://www.example.jp/")
+        );
+        assert_eq!(
+            referer(page, "https://www.example.jp:8443/x").as_deref(),
+            Some("https://www.example.jp/")
+        );
+        // 別サイト: 送らない（既定のブラウザは origin を送る）
+        assert_eq!(referer(page, "https://cdn.other.com/x.png"), None);
+        // https → http: 送らない（同じ host でも）
+        assert_eq!(referer(page, "http://www.example.jp/x"), None);
+        // http → https の同じ host は別 origin・同じサイト: origin だけ
+        assert_eq!(
+            referer("http://example.jp:8080/p", "https://example.jp/").as_deref(),
+            Some("http://example.jp:8080/")
+        );
+        // 参照元が内部ページ・file:
+        assert_eq!(referer("about:home", "https://example.jp/"), None);
+        assert_eq!(referer("file:///tmp/a.html", "https://example.jp/"), None);
+    }
 
     /// `is_ip` は cookie の domain 判定と same-site 判定が共有する唯一の基準（T-02）。
     #[test]

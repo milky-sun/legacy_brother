@@ -25,7 +25,7 @@ use urlmin::Url;
 
 pub use cache::{CacheEntry, CACHE_INDEX_KEY, MAX_CACHE_ENTRY_BYTES, MAX_CACHE_TOTAL_BYTES};
 pub use cookie::{CookieView, Jar};
-pub use policy::{CookiePolicy, EgressPolicy};
+pub use policy::{CookiePolicy, EgressPolicy, RefererPolicy};
 pub use state::NetState;
 /// net-inspector の記録が参照する送出記述子（architecture/02 §6.4）を再エクスポート。
 pub use httpmin::spec::{Header, Param, Source};
@@ -360,9 +360,29 @@ pub fn fetch(
     now_unix: u64,
     url: &str,
     mode: Mode,
+    log: Option<&mut Vec<RequestRecord>>,
+    egress: Option<&mut EgressGuard>,
+) -> Result<FetchResponse, FetchError> {
+    fetch_from(store, jar, connector, now_unix, url, None, mode, log, egress)
+}
+
+/// [`fetch`] に参照元を添える（Referer・roadmap/27 §3）。`referrer` は要求を起こした文書の
+/// 最終 URL（リンク・フォームの移動、文書の CSS・画像）。None・http(s) 以外なら送らない。
+/// 送る値は redirect の各 hop で [`RefererPolicy`] が決め直す。キャッシュの鍵には入れない
+/// （fresh ヒットはネットに出ないので Referer も出ない）
+#[allow(clippy::too_many_arguments)]
+pub fn fetch_from(
+    store: &mut dyn StateStore,
+    jar: &mut Jar,
+    connector: &mut dyn Connector,
+    now_unix: u64,
+    url: &str,
+    referrer: Option<&str>,
+    mode: Mode,
     mut log: Option<&mut Vec<RequestRecord>>,
     egress: Option<&mut EgressGuard>,
 ) -> Result<FetchResponse, FetchError> {
+    let referer = referrer.and_then(RefererPolicy::new);
     jar.set_now(now_unix);
     let keyed = cache::cache_key(url);
     let mut index = load_index(store);
@@ -426,6 +446,7 @@ pub fn fetch(
             observer: Some(&mut capture),
             egress: egress.map(|g| g as &mut dyn EgressHook),
             initial_spec: None,
+            referer: referer.as_ref().map(|r| r as &dyn httpmin::RefererSource),
         },
     ) {
         Ok(r) => r,
@@ -642,6 +663,7 @@ pub fn fetch_spec(
             observer: Some(&mut capture),
             egress: egress.map(|g| g as &mut dyn EgressHook),
             initial_spec: Some(&cleaned),
+            referer: None, // 再送は spec が全て（Referer も spec に入っていれば載る）
         },
     ) {
         Ok(r) => r,

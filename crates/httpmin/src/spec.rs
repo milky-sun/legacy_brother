@@ -47,7 +47,7 @@ pub enum Source {
     QueryParam,
     /// If-None-Match・If-Modified-Since（キャッシュ検証子・first hop のみ）
     Conditional,
-    /// Referer（現状未送出＝前向き枠）
+    /// Referer（`FetchOptions::referer` が hop ごとに決める・roadmap/27 §3）
     Referer,
     /// ユーザーが編集/追加した値
     UserEdited,
