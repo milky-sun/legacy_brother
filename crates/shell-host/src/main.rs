@@ -91,7 +91,7 @@ enum Request {
 /// worker → UI（EventLoopProxy の user event。すべて Send）
 enum UserEvent {
     /// page_url/title は「常に」現表示ページの identity（record 条件付きでない）
-    /// `page` はレイアウトと画像の写し。UI はこれだけで帯を描く（roadmap/26 §3.4。worker が
+    /// `page` はレイアウトと画像の写し。UI はこれだけで帯を描く（architecture/01 §6。worker が
     /// 次のナビの取得で塞がっていても、今のページのスクロールは止まらない）
     Rendered {
         page: engine::Page,
@@ -103,7 +103,7 @@ enum UserEvent {
     FontError { msg: String },
 }
 
-/// ページの帯の画素（roadmap/26 §3.4）。UI スレッドが今のページから描く。
+/// ページの帯の画素（architecture/01 §6）。UI スレッドが今のページから描く。
 struct Band {
     /// 帯の上端のページ座標（物理 px）
     y0: u32,
@@ -780,7 +780,7 @@ struct App {
     // --- worker から来る表示状態 ---
     /// 直近ページのレイアウト（max_scroll・hit_link 用の複製。画素は持たない）
     page: Option<engine::Page>,
-    /// 今のページの帯（blit 用・roadmap/26 §3.4）。`chrome_engine` で `page` から描く
+    /// 今のページの帯（blit 用・architecture/01 §6）。`chrome_engine` で `page` から描く
     band: Option<Band>,
     scroll: f32,
     /// アドレスバー編集バッファ（表示元）
@@ -1096,7 +1096,7 @@ impl App {
     }
 
     /// 見える範囲が今の帯からはみ出していたら、見える範囲のまわりに帯を描き直す
-    /// （roadmap/26 §3.4）。描くのは UI の `chrome_engine`（同じフォント）で、worker を待たない。
+    /// （architecture/01 §6）。描くのは UI の `chrome_engine`（同じフォント）で、worker を待たない。
     fn ensure_band(&mut self) {
         let scroll = self.scroll.max(0.0) as u32;
         let view_h = self.view_height();
@@ -1475,7 +1475,7 @@ mod tests {
     }
 
     /// 8,192px を超えるページも、UI が自分の engine で帯を描いて末尾まで表示できる
-    /// （roadmap/26 §3.4）。worker を経ないので、worker が次のナビで塞がっていても描ける。
+    /// （architecture/01 §6）。worker を経ないので、worker が次のナビで塞がっていても描ける。
     #[test]
     fn ui_paints_bands_to_the_end_of_a_long_page() {
         let _p = TestProfile::new("lb_shell_band");

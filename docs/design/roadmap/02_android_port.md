@@ -153,7 +153,7 @@ Content-Encoding ＝ いずれも `Io`（redirect 上限超過を `Io` にする
   - **cssWidth の定義**: `cssWidth = round(surfaceWidth / density).max(1)`・`scale = density`。
     engine が物理幅を `cssWidth × scale` で復元する（shell-host と同型の換算）。surface の物理幅を
     そのまま渡してはいけない（density 倍のフレームになる）。
-  - ページと帯の受け渡し（2026-12-05 に全ページの `framePixels` から帯へ替えた＝[`roadmap/26`](26_viewport_render.md)）:
+  - ページと帯の受け渡し（2026-12-05 に全ページの `framePixels` から帯へ替えた＝[`architecture/01 §6`](../architecture/01_engine_pipeline.md)・記録は [`implement/38`](../../implement/38_viewport_render.md)）:
     `int frameWidth(h)`/`int frameHeight(h)`（全ページの物理 px）/`boolean frameTruncated(h)`（レイアウトの
     高さの上限で切ったか）/`int bandHeight(h, viewH)`/`boolean bandCovers(h, y0, bandH, scroll, viewH)`/
     `int paintBand(h, scroll, viewH, ByteBuffer dst)` — **Java が direct ByteBuffer を確保し native が直接描く**

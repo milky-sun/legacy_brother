@@ -66,7 +66,7 @@ pub struct Session {
     /// `hal::Net`＋リロードの強制検証スイッチ（`crate::net::SessionNet`）。
     net: Box<dyn SessionNet>,
     doc: Option<Document>,
-    /// 現在 doc のレイアウト（帯は `paint_band_into` で描く——roadmap/26 §3.4）。
+    /// 現在 doc のレイアウト（帯は `paint_band_into` で描く——architecture/01 §6）。
     page: Option<Page>,
     /// 現在 doc の画像候補 manifest（roadmap/22 §3・`loading-panel`）。doc を差し替える
     /// 全経路で `refresh_manifest` により再計算し、`frame` と同じ render epoch に揃える。
@@ -534,7 +534,7 @@ impl Session {
         self.page.as_ref()
     }
 
-    /// 帯の高さ（見える範囲の高さ `view_h` に対して。ページ無しは None・roadmap/26 §3.4）。
+    /// 帯の高さ（見える範囲の高さ `view_h` に対して。ページ無しは None・architecture/01 §6）。
     /// 帯の高さは scroll に依らないので、Java はこれで Bitmap を確保してから描かせる。
     pub fn band_height(&self, view_h: u32) -> Option<u32> {
         let page = self.page.as_ref()?;
@@ -1164,7 +1164,7 @@ mod tests {
         let page = s.page().expect("page 有効");
         assert!(page.width >= 1 && page.height >= 1);
         let width = page.width;
-        // 帯は「帯の高さ × 幅 × 4」ちょうどのバッファへ描け、長さ違いは触らない（roadmap/26 §3.4）
+        // 帯は「帯の高さ × 幅 × 4」ちょうどのバッファへ描け、長さ違いは触らない（architecture/01 §6）
         let band_h = s.band_height(100).unwrap();
         let mut out = vec![7u8; (width * band_h * 4) as usize];
         assert_eq!(s.paint_band_into(0, 100, &mut out), Some(0));

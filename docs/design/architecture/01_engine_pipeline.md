@@ -1,6 +1,6 @@
 # レンダリングパイプライン契約 [2026-7-16-index]
 
-> 状態: 実3 検証済 · 最終更新: 2026-07-17 · SoT: このdoc（MVP 検証記録は [`implement/09`](../../implement/09_mvp_verification.md)）
+> 状態: 実3 検証済 · 最終更新: 2026-12-12 · SoT: このdoc（MVP 検証記録は [`implement/09`](../../implement/09_mvp_verification.md)）
 > **核心**: バイト列 → DOM → styled tree → layout tree → ディスプレイリスト → RGBA＋リンク領域、という一方向パイプライン。全段が no_std の純粋計算で、OS 機能は HAL（[`02`](02_hal_contract.md)）経由でのみ借りる。
 > 全体像は [`00_overview.md`](00_overview.md)。MVP の検証記録は [`implement/09`](../../implement/09_mvp_verification.md)。
 
@@ -64,11 +64,18 @@ flowchart LR
 - **Font インスタンスとグリフキャッシュ（グリフ ID×サイズをキー）はナビゲーションを跨いで保持する**——日本語ページは異なり字数が多く、都度ラスタライズは再描画コストを支配する。
 - **フォントデータはエンジンに埋め込まない**。HAL の FontProvider が返すバイト列（TTF/OTF）を使う。ホストは CJK グリフを含むフォントを供給する義務を負う——**CJK（中日）は一級市民**であり、豆腐（グリフ欠落）は供給側の契約違反として扱う（正典＝[`DEVELOPMENT §1.2`](../DEVELOPMENT.md)。韓国語・地域別字形は精緻化）。
 - MVP は 1 書体・通常ウェイトのみ。字形サイズは `font-size` に従う。
+- ⚠️**メモリ**: `fontdue::Font::from_bytes` は全グリフの輪郭を前もって展開する。Android の NotoSansCJK（65,535 グリフ・18.7MB）では Native Heap が約 339MB 常駐する（KYV43 で、小さなページでも同じ・2026-12-12）。Android 4 世代の端末には大きすぎるので、遅延読みのフォント層への切り替えを [`docs/Task.md`](../../Task.md) T-29 で検討する。
 
-## 6. 描画 [2026-7-16-render-pipeline][2026-7-21-images][2026-12-5-lazy-resources] ⚠️要修正: 両 shell は 2026-12-05 から帯の描画（`layout_page`＋`paint_band`）に移った。下の「MVP の描画モデル」は `render` の互換の契約として残る。実機の確認後に [`roadmap/26`](../roadmap/26_viewport_render.md) から昇格して書き直す（T-12）
+## 6. 描画 [2026-7-16-render-pipeline][2026-7-21-images][2026-12-5-lazy-resources][2026-12-12-viewport-render]
 
 - layout tree から**ディスプレイリスト**（矩形塗り・テキスト描画・**画像 blit（Image 命令＝ストア index＋配置矩形・最近傍 scale）**・未取得画像の placeholder〔枠＋caption「画像」〕の命令列）を生成し、それを RGBA バッファへラスタライズする二段構え。ディスプレイリストを挟むのは、後続のビューポート単位描画・動画矩形の合成（[`roadmap/03`](../roadmap/03_video.md)）への進化点を確保するため。
-- **MVP の描画モデル**: ページ全体（**高さ上限付き**）を一枚の RGBA に描き、shell がスクロール位置に応じて窓へスライス blit する。高さ上限はメモリ保護のための必須ガード（[`DEVELOPMENT §4.1`](../DEVELOPMENT.md)）で、目安 8192px（幅 720 で約 23MB）——定数として一元宣言する。上限で切り詰めた場合は出力の truncated フラグで伝える（§engine API）。ビューポート単位の再描画は backlog。
+- **描画モデル＝帯の描画**（2026-12-05 実装・2026-12-12 実機検証・closure `viewport-render`）: レイアウトとディスプレイリストまでは全ページで作って持ち（`Page`・§8）、ラスタライズは**スクロール位置のまわりの帯**だけ行う。画素バッファの大きさは画面で決まり、ページの高さでは増えない。
+  - **帯＝全ページの切り出し**: `paint::rasterize_band` はキャンバスに整数の原点のずれ `y0` を持たせ、各命令の座標から `y0` を引いてから丸める（整数のずれは丸めと交換できる）。∴帯は全ページを描いて同じ行を切り出したものと**画素単位で一致**する（性質テストで固定）。帯と交わらない命令は飛ばす（文字の縦の範囲は baseline の上 2×size・下 1×size と仮定する＝極端に背の高いグリフで帯の境目だけ差が出得る）。`rasterize` は `rasterize_band(0, 高さ)` で、実装は 1 本。
+  - **帯の置き方**: 帯の高さは画面の高さの 3 倍（`shellmin::BAND_SCREENS`）。見える範囲が帯からはみ出したら、見える範囲を中央にして描き直し、帯の中なら blit だけ。置き方と「覆うか」の判定は `shellmin::band_around`／`band_covers` が両 shell の唯一の定義。
+  - **誰が描くか**: `Page` は画像ストアの `Arc` の写しを持つので、**`Page` と同じフォントの Engine があれば Document 無しで描ける**。shell-host は UI スレッドが自分の Engine で描く（worker は次のナビの取得で塞がることがあり、帯を worker に頼むとその間スクロールが白くなる＝[`DEVELOPMENT §4.1`](../DEVELOPMENT.md) の 9）。Android は engine thread が JNI `paintBand` で direct ByteBuffer へ直接描く（[`roadmap/02`](../roadmap/02_android_port.md) の JNI 契約）。
+  - **高さの上限**: 画素の上限は帯には掛けない。代わりにレイアウトの高さを `MAX_LAYOUT_HEIGHT_PX`（物理 px・1,000,000）で切り、超えたら `Page::truncated` を立てる（f32 の座標の精度と Android の `int` の scrollY に収まる大きさ。DOM の大きさは tokenizer の資源予算で別に抑える）。
+  - **互換の契約**: `render` は残り、`layout_page` と `paint_band(0, min(高さ, 8192))` の合成として 1 枚の RGBA を返す（内部ページの toolbar・reftest・既存テストが使う）。8,192px（`paint::MAX_PAGE_HEIGHT_PX`）を超えた分は `Frame::truncated` で伝える。
+  - 実測（KYV43・2026-12-12・[`implement/38`](../../implement/38_viewport_render.md)）: CSS で 20,000px を超えるページを末尾まで描け、アンカーで 61,858px 先へ飛べる。同じページで PSS は旧 485MB → 416MB（Java heap 72 → 37MB）。残りの大半はフォントの解析の常駐分（§5・T-29）。
 - **ピクセル形式は RGBA を正準とする**（将来の半透明合成に備える意図的な選択。[`却下案`](../却下案.md)）。表示先の形式（softbuffer は 0RGB の u32）への変換は shell の blit 時に行う。
 
 ## 7. URL 解決 [2026-7-16-url-resolution][2026-7-21-url-hygiene][2026-7-21-in-page-anchor][2026-12-4-egress-consent-android][2026-12-4-url-conformance][2026-12-4-conformance]
@@ -89,7 +96,7 @@ flowchart LR
   - 残余: 基底がパースできないページでは同一ページアンカー（`#foo`）が落ちる（`make_link` が生の `final_url` を持たないため・[`backlog`](../roadmap/04_backlog.md)）。
 - **同一ページ内アンカー（`#foo`）**: engine が `collect_links` で pure fragment リンクを分類し、`id`/`<a name>` を持つ要素のページ Y を解決して `LinkArea.anchor_y` に載せる（§8）。shell はヒットテストで得た `anchor_y` へ**再フェッチせず絶対スクロール**する。未登録アンカー・bare `#` は無視。別ページの `path#foo` は path へ navigate（fragment ドロップ・cross-page スクロールは [`backlog`](../roadmap/04_backlog.md)）。shell 実装＝host（`shell-host` `ClickAction::Anchor`）／Android（`hal-android` `hit_anchor`→JNI `hitAnchor`→`EngineThread.scrollTo` 絶対スクロール・device 検証済 2026-07-22・[`implement/24`](../../implement/24_anchor_android_plan.md)）。
 
-## 8. engine API [2026-7-17-render-pipeline][2026-7-21-images][2026-7-21-in-page-anchor][2026-7-21-nav-shell][2026-12-5-lazy-resources] ⚠️要修正: `layout_page(document, CSS 幅, スケール) -> Page`・`paint_band(page, y0, 高さ)`・`paint_band_into`・`MAX_LAYOUT_HEIGHT_PX` と、`Document::images` の `Arc` 化が未記載（[`roadmap/26 §3`](../roadmap/26_viewport_render.md) が SoT・T-12 の実機確認後に昇格）
+## 8. engine API [2026-7-17-render-pipeline][2026-7-21-images][2026-7-21-in-page-anchor][2026-7-21-nav-shell][2026-12-5-lazy-resources][2026-12-12-viewport-render]
 
 🔗依存: hal-boundary（Net/FontProvider を借りる）; url-resolution（基底 URL の解決）
 
@@ -100,7 +107,9 @@ hal-android はメモリ制約で保持せず再フェッチする＝[`roadmap/0
 - **`load(url, hal) -> Result<Document>`**: フェッチ（外部 CSS）＋パース。**画像（`<img src>`・`<video poster>`）は取得しない**（§9）。**Document** は最終 URL（リダイレクト後＝相対解決の基底）・タイトル（`<title>`、無ければ URL）・DOM・スタイル入力・**画像ストア**（デコード済み RGBA 本体〔`images`〕＋「dom index→store index」表〔`image_refs`〕・load 直後は空）と、**画像取得の会計**（「絶対 URL→store index」表 `loaded_by_url`〔`None`＝取得失敗を記録して再試行しない〕・デコード済みバイトの累計 `decoded_bytes`）を保持する。
 - **`load_image(document, node, hal)` / `load_all_images(document, hal)`**: 指定の `<img>`（または全画像と poster）を取得・デコードして画像ストアへ入れる。同じ URL は 1 回しか取得しない。上限（ユニーク URL 数 `MAX_IMAGE_FETCHES`・デコード総量 `MAX_DECODED_IMAGE_BYTES`）は取得の累積に掛かり、失敗も試行数に数える。取得とデコードはここで済ませ、render の純粋性を保つ。
 - **`image_manifest(document) -> Vec<ResourceCandidate>`**: 画像の候補（種別・絶対 URL・dom node）を**取得せずに**列挙する。絶対化できない候補は載らない。取得したかどうかに依らず全部を返し、どれを取るかの判断は shell のポリシー（[`02 §6.5`](02_hal_contract.md)）が持つ。
-- **`render(document, CSS 幅, 表示スケール) -> Frame`**: レイアウト＋描画。**レイアウトは CSS px・ラスタライズは物理 px**（display list を scale 倍——HiDPI で文字がシャープなまま実寸になる。2026-07-17 検証 FB で追加）。**Frame** ＝ RGBA バッファ（物理幅×描画高さ）・描画高さ・リンク領域リスト（矩形＋遷移先絶対 URL＋`anchor_y`〔同一ページアンカーの目標 Y・`None`＝navigate〕。**座標は物理 px のページ座標**——shell がスクロールオフセットを加味してヒットテストする）・動画オーバーレイ矩形リスト（[`roadmap/03`](../roadmap/03_video.md)）・**未取得画像の領域リスト**（`image_areas`＝矩形＋dom node。`<img>` のみ・リンク内の画像はリンクが優先するので載らない）・truncated フラグ（高さ上限で切り詰めたか）。
+- **`layout_page(document, CSS 幅, 表示スケール) -> Page`**（両 shell の主経路・§6）: スタイル解決・レイアウト・ディスプレイリスト（倍率を掛けた後）まで行い、**画素は描かない**。**Page** ＝ディスプレイリスト・物理 px の幅と高さ（1 以上・`MAX_LAYOUT_HEIGHT_PX` で切る）・リンク領域・動画オーバーレイ矩形・未取得画像の領域・truncated（レイアウトの高さの上限で切ったか）・**画像ストアの写し**。画像ストアは 1 枚ずつ `Arc` に入れてあり（`Document::images: Vec<Arc<RgbaImage>>`）、写しは `Arc` の複製だけで画素を複写しない。当たり判定 `image_at` は `Page` が持ち、`Frame` は委譲する（両 shell の定義は 1 か所）。画像の取得・幅の変更のときは `layout_page` をやり直し、shell は今の scrollY のまま帯を描き直す。
+- **`paint_band(page, y0, 高さ) -> Vec<u8>`／`paint_band_into(page, y0, 高さ, &mut [u8]) -> bool`**: ページ座標 `y0` から高さ分の帯を RGBA に描く（ページの高さを超えた分は白）。`_into` は呼び手のバッファ（長さ＝幅×高さ×4 ちょうど・違えば触らず false）へ直接描く（Android の direct ByteBuffer 用）。**`Page` だけで描ける**（同じフォントの別の Engine でも同じ画素）。帯は全ページを描いて切り出したものと画素単位で一致する（§6）。
+- **`render(document, CSS 幅, 表示スケール) -> Frame`**（互換の契約・`layout_page`＋`paint_band(0, min(高さ, 8192))` の合成）: レイアウト＋描画。**レイアウトは CSS px・ラスタライズは物理 px**（display list を scale 倍——HiDPI で文字がシャープなまま実寸になる。2026-07-17 検証 FB で追加）。**Frame** ＝ RGBA バッファ（物理幅×描画高さ）・描画高さ・リンク領域リスト（矩形＋遷移先絶対 URL＋`anchor_y`〔同一ページアンカーの目標 Y・`None`＝navigate〕。**座標は物理 px のページ座標**——shell がスクロールオフセットを加味してヒットテストする）・動画オーバーレイ矩形リスト（[`roadmap/03`](../roadmap/03_video.md)）・**未取得画像の領域リスト**（`image_areas`＝矩形＋dom node。`<img>` のみ・リンク内の画像はリンクが優先するので載らない）・truncated フラグ（8,192px か、レイアウトの高さの上限で切り詰めたか）。
 - エンジンは**純粋計算**: ナビ状態（履歴スタック・ブックマーク）を持たない。それらは shell 層の責務。この分離により、同じエンジンがホストと Android で無改変に使い回せる（鉄律の実装）。
 - **セッションコンテキスト**: engine は FontProvider から構築した Font とグリフキャッシュを保持し、`render` はそれを参照する（§テキストとフォントの「ナビゲーションを跨いで保持」の主体＝engine。キャッシュは計算資源でありナビ状態ではない——純粋計算の契約と両立）。
 - **エラーページの生成**: shell が用意するエラー HTML 文字列を Document 化できるよう、`load` の HTML パース部を文字列入力で呼ぶ入口も公開する。

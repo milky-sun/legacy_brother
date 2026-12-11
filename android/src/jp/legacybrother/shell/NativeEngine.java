@@ -52,7 +52,7 @@ final class NativeEngine {
     /** レイアウトの高さの上限で切り詰めたか。 */
     static native boolean frameTruncated(long h);
 
-    /** 見える範囲の高さ viewH に対する帯の高さ（scroll に依らない・roadmap/26 §3.4）。ページ無しは 0。 */
+    /** 見える範囲の高さ viewH に対する帯の高さ（scroll に依らない・architecture/01 §6）。ページ無しは 0。 */
     static native int bandHeight(long h, int viewH);
 
     /** 帯 (y0, bandH) が見える範囲 [scroll, scroll+viewH) のうちページの中の部分を覆うか。 */

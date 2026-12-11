@@ -61,7 +61,7 @@ pub struct Document {
     pub sheets: Vec<css::Stylesheet>,
     /// 画像ストア本体（rasterize が借りる）。**遅延読込**（architecture/01 §9）: load
     /// 時は空。load_image/load_all_images でクリック取得のたびに push で伸びる
-    /// 1 枚ずつ `Arc` に入れる（[`Page`] が画素を複写せずに写しを持てるように・roadmap/26 §3.1）。
+    /// 1 枚ずつ `Arc` に入れる（[`Page`] が画素を複写せずに写しを持てるように・architecture/01 §8）。
     pub images: Vec<Arc<imagedec::RgbaImage>>,
     /// dom arena index → 画像参照（layout への受け渡し表）。取得済みノードのみ
     pub image_refs: layout::ImageMap,
@@ -111,12 +111,12 @@ fn image_area_at(areas: &[ImageArea], x: f32, y: f32) -> Option<usize> {
 }
 
 /// レイアウトの高さの上限（物理 px）。帯の描画（[`Engine::paint_band`]）には画素の上限を
-/// 掛けない代わりに、ページの高さをここで切る（roadmap/26 §3.3）。f32 の座標の精度
+/// 掛けない代わりに、ページの高さをここで切る（architecture/01 §6）。f32 の座標の精度
 /// （1,000,000 で 0.0625px）と、Android の `int` の scrollY に収まる大きさ。
 pub const MAX_LAYOUT_HEIGHT_PX: u32 = 1_000_000;
 
 /// [`Engine::layout_page`] の出力。レイアウトとディスプレイリストまでを全ページで持ち、
-/// 画素は持たない（帯は [`Engine::paint_band`] で描く——roadmap/26 §3.1）。座標はすべて
+/// 画素は持たない（帯は [`Engine::paint_band`] で描く——architecture/01 §8）。座標はすべて
 /// 物理 px のページ座標。shell は描画を別スレッドで行うとき、帯を描く側に原本を残して
 /// 当たり判定の側へ複製を渡してよい。
 #[derive(Clone)]
@@ -313,7 +313,7 @@ impl Engine {
         }
     }
 
-    /// スタイル解決・レイアウト・ディスプレイリストまで（画素は描かない——roadmap/26 §3.1）。
+    /// スタイル解決・レイアウト・ディスプレイリストまで（画素は描かない——architecture/01 §8）。
     /// レイアウトは CSS px・ディスプレイリストと領域は倍率を掛けた物理 px。
     pub fn layout_page(&mut self, doc: &Document, css_width: u32, scale: f32) -> Page {
         let font = self
@@ -401,7 +401,7 @@ impl Engine {
 
     /// `page` のページ座標 `y0` から高さ `height` の帯を RGBA（`page.width × height × 4`）に描く。
     /// ページの下にはみ出した分は白。画像は `page` が持つ写しから読む（Document は要らない）。
-    /// 全ページを描いて切り出したものと画素単位で一致する（roadmap/26 §3.2）。フォントは
+    /// 全ページを描いて切り出したものと画素単位で一致する（architecture/01 §6）。フォントは
     /// この Engine のもの（同じフォントなら別の Engine で描いても同じ画素になる）。
     pub fn paint_band(&mut self, page: &Page, y0: u32, height: u32) -> Vec<u8> {
         let font = self
@@ -1119,7 +1119,7 @@ mod tests {
     }
 
     /// 8,192px を超えるページも帯なら最後まで描ける。render（全ページ）は従来どおり 8,192px で
-    /// 切って truncated を立てる（roadmap/26 §3.3）。帯は render の同じ行と一致する。
+    /// 切って truncated を立てる（architecture/01 §6）。帯は render の同じ行と一致する。
     #[test]
     fn page_taller_than_pixel_cap_paints_to_the_end_in_bands() {
         let Some(bytes) = load_font_bytes() else {

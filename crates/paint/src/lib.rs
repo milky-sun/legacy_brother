@@ -298,7 +298,7 @@ pub fn rasterize<I: Borrow<imagedec::RgbaImage>>(
     (rasterize_band(list, width, 0, height, font, images), height, truncated)
 }
 
-/// ページ座標 `y0` から高さ `height` の帯だけを RGBA に描く（roadmap/26 §3.2）。
+/// ページ座標 `y0` から高さ `height` の帯だけを RGBA に描く（architecture/01 §6）。
 ///
 /// 各命令の画素座標はページ座標で求めてから `y0` を引く（整数のずれなので丸めと交換でき、
 /// 帯は全ページを描いて切り出したものと画素単位で一致する）。帯と交わらない文字は描かない。
@@ -797,7 +797,7 @@ mod tests {
         assert_eq!(font.cache_len(), n);
     }
 
-    /// 帯の描画は、全ページを描いて同じ行を切り出したものと画素単位で一致する（roadmap/26 §3.2）。
+    /// 帯の描画は、全ページを描いて同じ行を切り出したものと画素単位で一致する（architecture/01 §6）。
     /// 端数の座標の矩形・帯の境目を跨ぐ文字・半透明の画素を持つ画像で、いくつかの y0 を試す。
     #[test]
     fn band_equals_slice_of_full_page() {

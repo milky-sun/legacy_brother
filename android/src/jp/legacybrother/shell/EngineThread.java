@@ -19,7 +19,7 @@ import java.util.List;
  * エンジン専用の単一スレッド。{@link NativeEngine}（Session）への<b>唯一の</b>呼び手で、
  * これにより Rust 側の「単一 engine thread」契約を機械的に守る（roadmap/02 §スレッド契約）。
  *
- * <p>描画経路（roadmap/02 §描画経路・roadmap/26 §3.4）: engine thread 上で navigate/rerender → ページの
+ * <p>描画経路（roadmap/02 §描画経路・architecture/01 §6）: engine thread 上で navigate/rerender → ページの
  * 寸法だけを取り、帯（画面の 3 倍）を paintBand で Bitmap(ARGB_8888) に描く → SurfaceHolder.lockCanvas →
  * drawBitmap(0, bandY0-scrollY) → unlock。スクロールは scrollY 変更＋再 blit のみ（再レイアウトしない）。
  * 見える範囲が帯からはみ出したときだけ帯を描き直す。Bitmap/ByteBuffer は帯の寸法が不変なら使い回す。
@@ -413,7 +413,7 @@ final class EngineThread {
     }
 
     /**
-     * 見える範囲が帯に収まっていなければ、今の scrollY のまわりに帯を描き直す（roadmap/26 §3.4）。
+     * 見える範囲が帯に収まっていなければ、今の scrollY のまわりに帯を描き直す（architecture/01 §6）。
      * 帯の置き方と覆うかの判定は Rust（shellmin）が唯一の定義。
      */
     private void ensureBand(int viewH) {

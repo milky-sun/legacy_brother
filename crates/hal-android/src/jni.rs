@@ -374,7 +374,7 @@ fn non_negative(v: jint) -> u32 {
 }
 
 /// `int bandHeight(long h, int viewH)` — 見える範囲の高さ `viewH` に対する帯の高さ（物理 px・
-/// roadmap/26 §3.4）。scroll に依らない。ページ無しは 0。Java はこの高さで Bitmap を確保する。
+/// architecture/01 §6）。scroll に依らない。ページ無しは 0。Java はこの高さで Bitmap を確保する。
 #[no_mangle]
 pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_bandHeight(
     _env: *mut JNIEnv,

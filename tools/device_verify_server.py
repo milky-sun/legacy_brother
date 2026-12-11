@@ -24,7 +24,7 @@
                  「BACK で戻った先で gate が立つ」並びを作る（T-09 手順 2: /flip → second → /arm → BACK）
     /arm・/disarm  /flip の切り替え（Mac 側から curl で叩く・受信ログには残る）
     /long        CSS で 20,000px を超える長いページ（段落 400 個＋末尾の緑の箱「END」・先頭に #end へのアンカー）。
-                 ビューポート描画（T-12・roadmap/26）の実機確認用: 末尾までスクロールでき、帯の描き直しで白く
+                 ビューポート描画（T-12・implement/38）の実機確認用: 末尾までスクロールでき、帯の描き直しで白く
                  ならないこと・`dumpsys meminfo jp.legacybrother.shell` の前後比較
     /log         受信ログ（text/plain）。/log?clear=1 で空にする。/log 自身は記録しない
 """
