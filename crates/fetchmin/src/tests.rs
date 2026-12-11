@@ -1258,3 +1258,18 @@ fn referer_is_decided_per_hop_and_logged_with_its_source() {
     fetch(&mut store, &mut jar, &mut c2, NOW, "http://e.com/a", Mode::Normal, None, None).unwrap();
     assert!(!c2.request_text(0).contains("Referer:"));
 }
+
+#[test]
+fn referer_dropped_on_https_to_http_hop_in_redirect_chain() {
+    // https のページから同じ origin へ（URL 全体）→ redirect で http へ落ちる hop は送らない
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 302 Found\r\nLocation: http://e.com/b\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    fetch_from(&mut store, &mut jar, &mut c, NOW, "https://e.com/a", Some("https://e.com/page"), Mode::Normal, None, None)
+        .unwrap();
+    assert!(c.request_text(0).contains("Referer: https://e.com/page\r\n"), "{}", c.request_text(0));
+    assert!(!c.request_text(1).contains("Referer:"), "{}", c.request_text(1));
+}

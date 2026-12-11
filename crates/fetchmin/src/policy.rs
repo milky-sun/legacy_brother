@@ -153,7 +153,9 @@ pub fn classify(
 /// | 参照元が https で宛先が http | 送らない |
 ///
 /// 参照元が http(s) でない（`about:`・`file:` など）なら送らない。同じサイトの判定は PSL を持たない
-/// 近似で、外れは別サイト＝送らない側へ倒れる。
+/// 近似で、外れは両方向にあり得る（`a.example.jp`⇔`b.example.jp` は別サイト＝送らない側、
+/// `github.io`⇔`x.github.io` は同じサイト）。同じサイトと誤っても送るのは origin だけで、
+/// 一般のブラウザの既定（別サイトにも origin）を超えない。
 pub struct RefererPolicy {
     from: Url,
 }
