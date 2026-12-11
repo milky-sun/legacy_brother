@@ -1,6 +1,6 @@
 # フォーム・POST と Referer — 送出の種類を GET の外へ広げる [2026-12-5-forms-referer]
 
-> 状態: 実2（`forms-get` 実装済＝host・Android・2026-12-12。`forms-post`・`referer` は設1） · 最終更新: 2026-12-12 · SoT: このdoc
+> 状態: 実2（`forms-get`・`referer` 実装済＝host・Android・2026-12-12。`forms-post` は設1） · 最終更新: 2026-12-12 · SoT: このdoc
 > **核心**: engine はフォームを持たない（`<form>`・`<input>` は描かず、送れない）。httpmin の送出は GET だけで、`Method` と由来 `Source::Referer` は枠だけある（[`architecture/02 §6`](../architecture/02_hal_contract.md)）。検索窓とログインが使えないのが、現役サイトを読むうえでの最大の欠け。フォームの送信と Referer の送出は、どちらも「何を外へ送るか」を広げる変更で、architecture/02 §5.5 が「フォーム対応（POST）を入れる時が再訪の期限」とした CSRF・SameSite の判断と一緒に決める。
 > **昇格先予約**: 実装・検証後に [`architecture/01 §4・§8`](../architecture/01_engine_pipeline.md)（フォーム部品のレイアウトと engine API）・[`architecture/02 §5.5・§6`](../architecture/02_hal_contract.md)（POST・SameSite・Referer の送出）へ吸収。closure `forms-get`・`forms-post`・`referer` を [`GLOSSARY`](../GLOSSARY.md) へ。
 > 前提 doc: [`architecture/02 §5.5`](../architecture/02_hal_contract.md)（意図的逸脱とセキュリティ境界）・§6（RequestSpec と由来）・[`04_backlog`](04_backlog.md)「SameSite 判定・third-party 制限」「サイトごとの制御の残り」④・「戻るの境界付き Document キャッシュ」（POST の再訪）。
@@ -40,6 +40,13 @@
 
 - 今は送らない（追跡の面が最も小さい）。送らないと困るのは、画像の直リンク防止（Referer が自サイトでない画像要求を拒む）と、サーバ側の CSRF 検査（Referer か Origin を見る）。
 - `RequestSpec` に `Source::Referer` の値を作る経路を足し、`about:network` で見えるようにする（由来の表示は既にある）。送る範囲は §3。
+- **as-built（2026-12-12・T-28）**:
+  - httpmin: `FetchOptions::referer`（`RefererSource`）。redirect の**各 hop で**その hop の URL に対して値を問い直し、`Source::Referer` の見出しとして spec に載せる（`about:network` に見える）。wire に載せられない値は送らずに取得を続ける。hop 0 で `initial_spec` を送る再送は問わない（spec が全て）
+  - fetchmin: 規則は `RefererPolicy`（§3 の表）。同じサイトの判定は egress と同じ `policy::same_site`（PSL を持たない近似で、外れは別サイト＝送らない側）。`fetch_from(…, referrer, …)` が参照元を受け、`fetch` は参照元なし。キャッシュの鍵には入れない（fresh ヒットはネットに出ない）
+  - hal: `Net::fetch_from(url, referrer)` を足した。**既定の実装は参照元を捨てて `fetch` する**ので、対応していない Net は送らない側に倒れる（`HostNet`・`AndroidNet` が上書き）
+  - engine: 文書の CSS（`<link rel=stylesheet>`）と画像（`load_image`）は文書の最終 URL を参照元にする。`Engine::load_from(url, referrer, net)` を足した（`load` は参照元なし）
+  - shell: 参照元を付けるのは**ページの中のリンク・フォームからの移動だけ**（host `navigate_from_page`・Android `Session::navigate_from_page`／JNI `navigateFromPage`）。アドレスバーの入力・ブックマーク・履歴・戻る・リロード・egress の同意の後の再開は付けない。host はエラーページ・同意ページの上からも付けない。Android は同意ページの上からは付けない（エラーページの上のリンクは、その文書の URL が参照元になり得る——§3 の規則で同じ origin にしか URL 全体は出ない）
+  - 検証: `RefererPolicy` の表（4 行と参照元が http(s) でないとき）・模擬 Connector で redirect の hop ごとに値が変わる（URL 全体 → origin → 無し）と spec の由来（参照元を渡す 1 行を外すと落ちることを確認）・Android の Session でリンクの移動と画像に参照元が渡り、入力した URL には渡らない。host は `tools/autoshot/t28_referer.txt` を検証サーバに当て、ログの `referer=` が同じ origin のリンク＝URL 全体・別サイト（127.0.0.1→localhost）＝無し・フォームの送信＝URL 全体
 
 ## 3. 判断 [2026-12-12-forms-referer-decided]
 
@@ -61,4 +68,4 @@
 
 - `forms-get`: 部品の描画（reftest 風の画素テスト）・query の組み立て（文字コード・空白は `+`・改行は CRLF）・host と実機で検索窓から検索結果へ着地。
 - `forms-post`: 模擬 Connector で method・body・Content-Type・redirect 後の method を確かめる・SameSite の判定表（cache-tests の模擬サーバと同じ作り）・戻るで再送しない。
-- `referer`: 模擬 Connector で同じサイト・別サイト・redirect の各 hop の Referer を確かめる・`about:network` の表示。
+- `referer`: 模擬 Connector で同じサイト・別サイト・redirect の各 hop の Referer を確かめる・`about:network` の表示。→ 済（§2.3 as-built）
