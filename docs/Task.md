@@ -133,6 +133,8 @@
 ## 判断待ち
 
 作業は済んだ（`done`）が、user の裁定が `pending-decision/` に残っているタスク。裁定が出たら本文に書き、file と `pending:` 欄を消してから Task-Archive へ移す。
+- 結果 2026-12-12（`forms-get`）: engine・両 shell に GET のフォームを入れた。中身は roadmap/27 §2.1 の as-built。コード `0ebf5a4`（engine）・`f35f6aa`（host）・`b9c9862`（Android）。あわせて urlmin の `javascript:` などを相対パスとして解決する既存の不具合を直した（`73dea19`）
+- 残り: `forms-post`（SameSite とまとめて）・`referer`（roadmap/27 §3 の規則）・フォームの残り（04_backlog）
 
 ### T-13 ライセンスの扱いを決める
 

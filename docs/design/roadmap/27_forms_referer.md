@@ -1,6 +1,6 @@
 # フォーム・POST と Referer — 送出の種類を GET の外へ広げる [2026-12-5-forms-referer]
 
-> 状態: 設1（設計の枠と判断。T-12 から起票・2026-12-05・判断 2026-12-12） · 最終更新: 2026-12-12 · SoT: このdoc
+> 状態: 実2（`forms-get` 実装済＝host・Android・2026-12-12。`forms-post`・`referer` は設1） · 最終更新: 2026-12-12 · SoT: このdoc
 > **核心**: engine はフォームを持たない（`<form>`・`<input>` は描かず、送れない）。httpmin の送出は GET だけで、`Method` と由来 `Source::Referer` は枠だけある（[`architecture/02 §6`](../architecture/02_hal_contract.md)）。検索窓とログインが使えないのが、現役サイトを読むうえでの最大の欠け。フォームの送信と Referer の送出は、どちらも「何を外へ送るか」を広げる変更で、architecture/02 §5.5 が「フォーム対応（POST）を入れる時が再訪の期限」とした CSRF・SameSite の判断と一緒に決める。
 > **昇格先予約**: 実装・検証後に [`architecture/01 §4・§8`](../architecture/01_engine_pipeline.md)（フォーム部品のレイアウトと engine API）・[`architecture/02 §5.5・§6`](../architecture/02_hal_contract.md)（POST・SameSite・Referer の送出）へ吸収。closure `forms-get`・`forms-post`・`referer` を [`GLOSSARY`](../GLOSSARY.md) へ。
 > 前提 doc: [`architecture/02 §5.5`](../architecture/02_hal_contract.md)（意図的逸脱とセキュリティ境界）・§6（RequestSpec と由来）・[`04_backlog`](04_backlog.md)「SameSite 判定・third-party 制限」「サイトごとの制御の残り」④・「戻るの境界付き Document キャッシュ」（POST の再訪）。
@@ -20,6 +20,14 @@
 - 入力: shell が部品のタップを受けて、OS の入力（Android は `EditText` のダイアログ・host はキー入力）で値を受け取り、engine の Document に値を書く。engine は値を持つだけで、IME を持たない。
 - 送信: `action` を基底 URL で解決し、`application/x-www-form-urlencoded` の query を付けて**ナビゲーション**する（今の GET の経路のまま。Net の trait は変えない）。文字コードは文書の文字コード（Shift_JIS のページの検索は Shift_JIS で送る）。
 - 影響: Net・httpmin は無改変。CSRF の面は今と同じ（GET だけ）。
+- **as-built（2026-12-12・T-28）**:
+  - layout: `input`（text 系・password・submit・button/reset・checkbox・radio）・`button`・`select` を置換インラインの箱にする（hidden・image・file は出さない。button の中身・select の option は流さない）。描画は既存の `BlockBox`（枠と背景）と `TextRun`（値・文言・灰色の placeholder）で、paint は無改変。当たり判定は `LayoutTree.controls` → `Page.controls`・`Page::control_at`。文字入力の幅は `size` 属性（既定 20・上限 200）の文字数×font-size の半分
+  - 値は DOM の属性に持つ（`value`・`checked`・option の `selected`）。dom に `Dom::id`・`set_attr`・`remove_attr` を足した
+  - engine（`crates/engine/src/forms.rs`）: `activate_control(doc, node) -> ControlAction`（EditText／Choose／Changed／Navigate(URL)／Unsupported／None）・`set_control_value`・`select_option`・`submit_form`（Enter＝implicit submission）。entry list は HTML Standard の GET に要る部分（name の無い部品・disabled〔fieldset の disabled を含む〕は除く・checkbox/radio は checked だけ〔value 既定 on〕・送信ボタンは押したものだけ・select は選ばれた option の value か文字）。`formmethod`・`formaction` は form に勝つ。POST と http(s) 以外の action（`javascript:` など）は `Unsupported`
+  - 符号化は **UTF-8 だけ**（HTML Standard は文書の文字コードで送るが、engine は符号化器を持たない）。Shift_JIS・EUC-JP のページの検索は文字化けし得る → 04_backlog
+  - shell: host はクリックの判定をリンク → 部品 → 画像の順にし、文字入力を押すとキー入力をその欄へ向ける（Enter で送信・Esc で終える・ツールバーに「入力中」）。Android は文字入力でダイアログ（送信／OK／取消・IME の確定も送信）。どちらも選択は押すたびに次の選択肢へ（一覧は出さない簡略）。送信の URL はリンクと同じ移動の経路（Android は `loadUrl`＝履歴と egress の gate を含む）
+  - 検証: engine の単体テスト（URL Standard の urlencoded・entry list の順と除外・空の action・POST・formmethod・javascript:・チェック／ラジオ／選択・form の外と disabled）・layout の配置・hal-android の Session（押す → 初期値 → 送信の URL）。host は `tools/autoshot/t28_form.txt` で `/form` → `/search` を端から端まで撮った（検証サーバのログ `GET /search?q=rust+%E8%A8%80%E8%AA%9E&lang=ja&src=form` と `...&exact=on&lang=en&src=form&btn=2`）
+  - あわせて直した既存の不具合: urlmin が `scheme:` のある参照（`javascript:`・`mailto:` など）を相対パスとして解決し、実ページのそれらが `https://host/dir/javascript:…` への 404 リンクになっていた（URL Standard どおり相対でないとし、リンクにしない）
 
 ### 2.2 `forms-post` — POST で送るフォーム（ログイン）
 
