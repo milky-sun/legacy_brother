@@ -14,3 +14,357 @@
 - 本文: code-as-doc の `docs/tasks.md` / `docs/tasks-archive.md` に倣い、`docs/Task.md`（正本）と `docs/Task-Archive.md` を新設した（2026-12-04 user 指示）。DEVELOPMENT §2.1 の routing・CLAUDE.md・memory/MEMORY.md から辿れるようにした。初期タスクは 2026-12-04 の見直し（テスト・no_std 純度・clippy・code-as-doc の観測）と 2026-08-29 handoff §5・§6 から起こした。
 - 受入: ①`Task.md` に T-02 以降が 1 タスク 1 節で並ぶ ②CLAUDE.md と DEVELOPMENT §2.1 から辿れる
 - SoT: `docs/Task.md`
+
+---
+
+## 2026-12-12 に掃いた分
+
+> 元の Task.md の節（`##`）ごとにまとめた。節の前置き（出所・表・規律）も一緒に移した。
+
+### 〔元の節〕コードの直せるところ（2026-12-04 の見直しで起票）
+
+出所: 2026-12-04 の見直し。code-as-doc（read-only・repo の写しに適用）の same-name-body 在庫で、同名かつ本体が同一（類似度 1.0）または近い（0.8 以上）宣言の組を 46 組観測し、実コードで裏取りしたもの。
+
+#### T-02 fetchmin 内の同一関数（`is_ip`・`policy_for`）を 1 つにする
+
+- status: `done`
+- archived: 2026-12-12
+- blockedBy: `—`
+- order: 1
+- 本文: `crates/fetchmin/src/cookie.rs:is_ip` と `crates/fetchmin/src/policy.rs:is_ip` が同一本体。`Jar::policy_for` と `EgressGuard::policy_for` も同一本体。同じ crate の中なので、片方へ寄せて他方は呼ぶだけにする。判定が片側だけ変わる改修を防ぐ。
+- 受入: ①`is_ip` の定義が fetchmin 内に 1 つ（`grep -n "fn is_ip" crates/fetchmin`）②`policy_for` の本体が 1 つ ③`tools/check.sh` 全通過・テスト件数が減らない
+- 結果 2026-12-04: `is_ip` は `crates/fetchmin/src/policy.rs:is_ip`（`pub(crate)`）の 1 定義にし、`cookie.rs` は import して使う。直接の単体テストが無かったので `is_ip_accepts_only_dotted_quad_of_short_digit_labels` を足した（変異 `== 4`→`>= 4` で赤になるのを確認して戻した）。**`policy_for` は寄せない**: 本体の字面は同じだが、`Jar` は `CookiePolicy`、`EgressGuard` は `EgressPolicy` を別の map から引く別の関数で、共有すると 1 行のために generic を足すことになる（code-as-doc の same-name-body が字面だけで「同一」と出した偽陽性）。受入②は「本体 1 つ」でなく「意味が別なので 2 つのまま」で閉じる。
+- 実測 2026-12-04: `tools/check.sh` 全通過・テスト 578 → 579
+- SoT: コード
+
+#### T-03 shell-host 永続テストの既知フレーク（env ベース TestProfile の競合）を直す
+
+- status: `done`
+- archived: 2026-12-12
+- blockedBy: `—`
+- order: 2
+- 本文: 並列実行で稀に shell-host の永続テストが落ちる（`--test-threads=1` では常に緑）。原因は env 変数でプロファイルを切り替える `TestProfile` がプロセス共有の環境を書き換えること（2026-08-29 handoff §6）。テストごとに独立したプロファイルを渡す形にし、gate を決定的にする。以降のタスクで何度もテストを回すので先に直す。
+- 受入: ①`TestProfile` がプロセス環境（`std::env::set_var`）を書かない ②`cargo test -p shell-host` のテストバイナリを 2 プロセス同時に 5 回走らせて全緑 ③テスト件数が減らない
+- 結果 2026-12-04: **原因は env でなく temp dir の名前だった。** `TestProfile` は Mutex で同一プロセス内を直列化していたが、dir 名がテスト名だけ（`$TMPDIR/lb_shell_*`）なので、同時に走る**別プロセス**（2 つの `cargo test`・worktree・agent の並走）が互いの dir を `remove_dir_all` で消していた。修正前のバイナリを 2 プロセス同時に走らせると `bookmark_and_history_decision_links_work_on_host` と `bookmark_persists_across_restart` が落ちるのを再現した。
+  - `EngineWorker::with_profile(Option<&Path>)` を足し、テストは dir を引数で渡す（`TestProfile::worker()`）。env の書き換えと `PROFILE_LOCK` は撤去した（直列化が無くなり shell-host のテストは約 40 秒 → 約 20 秒）。
+  - dir 名は `<name>.<pid>`。同じ形（固定名の temp dir）が `hal-host`（storage・net）と `hal-android`（storage・net）のテストにもあったので同様に pid を付けた。`.html` のファイルは拡張子で content-type を決めるので pid を拡張子の前に入れる。
+- 実測 2026-12-04: 修正後、shell-host のテストバイナリを 2 プロセス同時に 5 回 → 10/10 緑（25 passed）。`tools/check.sh` 全通過・579 件
+- SoT: コード・DEVELOPMENT §4.1（バグ族「テストの temp パスはプロセス間で一意に」）
+
+#### T-04 `HostNet` と `AndroidNet` の同一アクセサを共有化する
+
+- status: `done`
+- archived: 2026-12-12
+- blockedBy: `—`
+- order: 3
+- 本文: `cookie_policy_list`・`cookie_views`・`set_cookie_policy`・`set_egress_policy`・`set_egress_once`・`set_force_revalidate`・`take_pending_request`・`request_log` が `crates/hal-host/src/net.rs` と `crates/hal-android/src/net.rs` で本体同一。fetchmin の状態を包むだけの層なので、共有の no_std crate（fetchmin 側）へ寄せ、両 Net は委譲だけにする。共有 crate に寄せる範囲は「綴りだけでなく解釈と適用まで」「資源予算は寄せない」（DEVELOPMENT §4.1 系の教訓）に従う。
+- 受入: ①上記アクセサの本体が 1 か所 ②`tools/check.sh` 全通過（no_std 純度を含む）③`cargo build -p hal-android --target armv7-linux-androideabi` が通る ④テスト件数が減らない
+- 結果 2026-12-04: 新しい型 `fetchmin::NetState<S: StateStore>`（`crates/fetchmin/src/state.rs`）に、状態の束（state・jar・egress・log・armed・force_revalidate）と、上記アクセサ・`arm_egress_gate`・`fetch_spec`・fetch の前後処理（`begin_fetch`＝対話 gate の判定、`end_fetch`＝once の消去とログの詰め）・`mode()` を置いた。`HostNet` と `AndroidNet` は `NetState` を 1 つ持って委譲するだけになった（両 net.rs で 276 行減・73 行増）。
+  - 残したもの: `Net::fetch` の本体（host は file:// の記録、Android は logcat への出力と `run_fetch` のテスト口がある）と、connector・時刻・応答の写像。fetch は `NetState` の公開フィールドを借りて組む。
+  - ログの上限は**引数で渡す**（host 256・Android 64）。資源予算は OS 依存の量なので共有しない。
+  - `arm_egress_gate` は Android の意味（`None` で解除・**解除時は pending を消さない**）に揃えた。host の `HostNet::arm_egress_gate(&str)` は `Some` を渡すだけで挙動は不変。ただし **host shell は解除を呼ばない**（arm が次のナビまで残り、サブリソースの URL が偶然 top-level と一致すると gate が立つ）——両 shell の差なので T-05 で揃える。
+  - `cap_log_vec` とそのテストは fetchmin へ移した。
+- 実測 2026-12-04: 変更前後でテスト名の集合が一致（581 名・ignored 含む）。変異（`begin_fetch` の対話判定を常に false）で hal-android 3 件・hal-host 1 件が赤になり、共有した本体が両側のテストで縛られていることを確認して戻した。`tools/check.sh` 全通過・579 件。`cargo build -p hal-android --target armv7-linux-androideabi` 成功
+- SoT: コード（`crates/fetchmin/src/state.rs` のモジュール doc）
+
+#### T-05 両 shell に重複した制御（決定ハンドラ・`hit_image`・ブックマーク/履歴の load/save）を寄せる
+
+- status: `done`
+- archived: 2026-12-12
+- blockedBy: `—`
+- order: 4
+- 本文: （T-04 からの承継）host shell は `arm_egress_gate` を解除しない（Android は 1 ナビで解除）。両 shell の差なので揃える。
+  `crates/shell-host/src/main.rs` の `EngineWorker`/`App` と `crates/hal-android/src/session.rs` の `Session` で、`hit_image`(0.979)・`load_bookmarks`(0.964)・`handle_resend`(0.952)・`save_bookmarks`(0.944)・`handle_cookie_decision`(0.933)・`record_history`(0.923)・`handle_history_decision`(0.921) が近い本体（括弧内は類似度）。綴りの解釈は既に `pagemin` にあるが、解釈結果を状態へ適用する部分が両側に残っている。適用（純ロジック部分）を `shellmin` / `pagemin` へ寄せ、shell 固有（戻り値の型・再ナビ・永続 I/O）は各 shell に残す。何を寄せないかは着手時に本文へ追記する。移設は逐語コピー＋同居 commit で挙動保存を立証する（DEVELOPMENT §5.5）。
+- 受入: ①寄せた関数ごとに本体が 1 か所 ②移設前後でテスト関数名の集合を diff し、消えたテストの移設先が全てある ③`tools/check.sh` 全通過 ④Android ビルドが通る ⑤実機で回帰なし（**T-09 へ承継**）
+- 結果 2026-12-04: 寄せたもの（共有先 → 両 shell は 1 行の呼び出し）
+  - 永続の読み書き: `shellmin::{load, save, update}`＋trait `Persisted`（`crates/shellmin/src/persist.rs`）。キー・寛容な読み・「空でも remove せず put」・「変化が無ければ書かない」が 1 か所。ブックマークの追加/削除・履歴の記録/消去は `update` の 1 行になった。両 shell の `load_*` は型を固定する 1 行の別名として残した（呼び出し箇所とテストを書き換えないため）
+  - 画像プレースホルダの当たり判定: `engine::Frame::image_at`
+  - 再送の解釈・ログ参照・編集: `pagemin::resend_spec`（両 shell は `fetch_spec` で送るだけ）
+  - egress の arm の寿命: host shell も load 後に `arm_egress_gate(None)` で解除する（Android と同じ 1 ナビ）。`HostNet::arm_egress_gate` の引数を `Option<&str>` にした。意味は `NetState` のテスト `arm_makes_only_the_anchored_url_interactive_until_unarmed` で固定
+- 寄せなかったもの:
+  - `hit_link`: 意味が違う（Android は同一ページアンカーを返さない＝reload 化を防ぐ。host は `ClickAction::Anchor` でスクロールする）
+  - 決定ハンドラの振り分け（prefix 判定と `navigate`/`navigate_inner` への再ナビ）: 戻り値の型（`Option<UserEvent>` と JNI の `i32`）と再ナビの経路が shell 固有。中身（解釈・適用）は上で共有済みなので、残る重複は振り分けの数行だけ
+  - `handle_cookie_decision`: 既に `pagemin::parse_cookie_decision` と `set_cookie_policy` の 2 行
+- 実測 2026-12-04: テスト名の集合は追加 6・削除 0（`tools/check.sh` 全通過・579 → 585）。armv7 ビルド成功。変異: `image_at` を常に None → engine・hal-android が赤／`resend_spec` が編集を無視 → pagemin・hal-android が赤／`update` が書かない → shellmin・hal-android・shell-host が赤。**shell-host には hit_image と再送の編集を縛るテストが無い**（前の 2 つの変異で緑のまま）。共有元のテストで縛ったので shell 側の残りは 1 行の配線だけ
+- SoT: コード（各共有モジュールの doc）
+
+#### T-06 `starts_with_ignore_case` の重複（charsetmin・engine）を確認して寄せる
+
+- status: `done`
+- archived: 2026-12-12
+- blockedBy: `—`
+- order: 5
+- 本文: `crates/charsetmin/src/lib.rs` と `crates/engine/src/lib.rs` に類似度 0.81 の同名関数。意味が同じなら依存方向（engine → charsetmin が既にあるか）を確かめて 1 つにする。意味が違うなら名を分けて理由を本文に残す。
+- 受入: ①どちらかの結論が本文にある ②寄せた場合は定義 1 つ・`tools/check.sh` 全通過
+- 結果 2026-12-04: **寄せない。** 意味（ASCII 大小無視の前方一致）は同じだが、型が違い（charsetmin は `&[u8]`・engine は `&str`）、本体は 2 行、用途は charset 検出の `<meta` 探索と URL scheme（`data:`・`javascript:`）の判定で別。寄せると charset の crate に URL 判定用の公開 API が生える。code-as-doc の類似度 0.81 は字面の近さで、重複の害（片方だけ直す改修）が起きる規模ではない。
+- SoT: 本節
+
+#### T-07 clippy の既存 doc-debt を片付ける
+
+- status: `done`
+- archived: 2026-12-12
+- blockedBy: `—`
+- order: 6
+- 本文: 2026-12-04 の `cargo clippy --workspace --all-targets` で約 20 件（`chunks_exact` の定数幅・複雑な型・`repeat().take()`・`video_rect_px` 未使用〔host では android cfg の呼び手が見えない〕など）。挙動を変えない機械的な直しだけ行い、判断が要るものは本文に残す。
+- 受入: ①`cargo clippy --workspace --all-targets` の warning 0（残すものは理由つきで本文に列挙）②`tools/check.sh` 全通過
+- 結果 2026-12-04: host の `cargo clippy --workspace --all-targets` 19 件と armv7 の `cargo clippy -p hal-android --target armv7-linux-androideabi` 1 件を 0 にした。挙動を変えない直し（`sort_by_key`・範囲 for を slice の反復へ・`is_some_and`・`repeat_n`・冗長な closure・`assert!`・`to_vec`・型の別名 `CascadeKey`/`Handler`・match guard）。
+  - **理由つきで allow にしたもの**: ① `clippy::chunks_exact_to_as_chunks`（imagedec・paint・engine の crate 属性）——勧めの `as_chunks` は Rust 1.88 の API。言語機能・新しい std API への依存を増やさない方針（hal-android が trait upcasting を避けたのと同じ判断）② `hal-android/src/storage.rs` の `unnecessary_cast`——`c_char` は armv7 で u8・host で i8 なので target によって不要に見えるだけ ③ `video_rect_px` の dead_code（host のみ）——呼び手の `jni` は android target でだけ build される
+  - MSRV は宣言が無い。宣言するなら `clippy.toml` の `msrv` で①の allow を外せる（判断は user）
+  - clippy を `tools/check.sh` に入れて 0 を保つ（user 裁定 2026-12-04）→ 段 4/4 に `cargo clippy --workspace --all-targets -- -D warnings` を足した。違反を 1 件入れると gate が exit 101 で止まるのを確認。android target は NDK が要るので gate に入れず、APK ビルド時に手で回す
+- 実測 2026-12-04: clippy の警告 host 0・armv7 0、`tools/check.sh` 全通過（585 件・ビルド警告 0）
+- SoT: コード
+
+#### T-08 入口の文書を実装に追いつかせる（architecture 昇格）
+
+- status: `done`
+- archived: 2026-12-12
+- blockedBy: `—`
+- order: 7
+- 本文: README の crate 構成表と `architecture/00` に `storemin`・`pagemin`・`shellmin` が無い。`roadmap/README.md` の表に 22・23・24 が無く、06（残＝hal-android 配線）と 21（設2）の状態が古い。roadmap/24 は実3 検証済で昇格予約（architecture/01 のリンク契約・00 の crate 一覧・本 doc 撤去）が書かれている。DEVELOPMENT §2.5.1 の昇格チェックリストに従って片付ける。architecture は人間監修の層なので、変更点は完了報告で列挙する（デモ段階の特例 §5.1）。T-04/T-05 で crate の責務が変わるので、それらの後に行う。
+- 受入: ①README・architecture/00 の crate 一覧が `Cargo.toml` の members と一致 ②roadmap/README の表が roadmap/ の実ファイルと一致し状態が各 doc の状態行と一致 ③roadmap/24 の昇格予約 4 点が済む
+- SoT: README・architecture/00・01・roadmap/README・GLOSSARY
+- 結果 2026-12-04:
+  - crate 一覧: README と `architecture/00 §3` に `storemin`・`shellmin`・`pagemin` を足し、`fetchmin` に `NetState` を書いた。`architecture/00` に新節 **§3.1 両 shell が共有する crate**（解釈と適用まで寄せる・資源予算は寄せない・意味が違うものは寄せない）を置いた。GLOSSARY の「core 群」を `tools/check.sh` の `CORE` と一致させた
+  - roadmap/24 の昇格: ①`architecture/01 §7` に「内部生成ページの `about:` href は verbatim」の契約と理由を追記し、「http/https/file のみ」は基底がパースできるページに適用と明記 ②crate 一覧（上記）③GLOSSARY の在処を architecture へ張り替え ④roadmap/24 を撤去。§1（欠陥の実測）と §4（検証計画）は `implement/35` 付録 A へ、§5 の backlog は `04_backlog` へ移した。参照はコード 9 か所（Cargo.toml・コメント）と implement/35〜37・roadmap/21・22・memory を張り替え、日付つきの handoff は当時の記録として残した
+  - `roadmap/README.md`: 22・23 を足し、各行の状態を doc の状態行に合わせた（02 実装中・06 実3・20 設3=実3）。21・22・23 は**状態行そのものが設計時点のまま**（phasing は実装・検証済）なので「⚠️ T-14」と注記した
+  - 既存のリンク切れ 1 件（`04_backlog` の `GLOSSARY.md` 相対パス）を直した
+- 実測 2026-12-04: README・architecture/00 の crate 一覧と `Cargo.toml` の members の差 0（スクリプトで照合）。roadmap/ の実ファイルと索引の差 0。変更した 14 文書の相対リンク切れ 0。`tools/check.sh` 全通過
+- 承継: roadmap/06・20・21・22・23 の状態行の更新と architecture 昇格は T-14 へ
+
+### 〔元の節〕実機（KYV43）
+
+#### T-09 実機で回収分と T-04/T-05 の回帰を確認する
+
+- status: `done`（2026-12-05・手順 3 は T-11 へ承継）
+- archived: 2026-12-12
+- order: 8
+- 本文: 2026-08-29 handoff §5-1 の未実施分 ①A→B→BACK→⟳ で履歴が 2 行のまま ②BACK 由来のナビが gate されて「今回だけ許可」を押しても履歴が増えない ③「常に画像取得」トグル ON で blacklist 済み URL がサーバに来ない。加えて T-04/T-05 で触った経路（cookie/履歴/ブックマークの決定・再送・画像タップ）の回帰。再現手順と検証サーバは `implement/37 §8.3`。端末は KYV43、ネットワーク ADB で `10.88.115.107` に接続する（2026-12-04 user）。判別力は「修正だけ revert した APK で落ちる」まで確認する（DEVELOPMENT §4.1 系の教訓）。
+- 準備 2026-12-04: `android/build_apk.sh` は SDK から `platforms/android-34` が消えていて javac が 288 エラーで落ちた（API 面が引けない）。既定を `android-35` に直してビルド成功（`android/legacy_brother.apk`・1.5MB・commit `1f21e20` の時点のコード）。adb は `~/Library/Android/sdk/platform-tools/adb`（PATH に無い）。
+- 検証サーバ: `tools/device_verify_server.py`（前回は scratchpad にだけ置かれて消えていたので repo に置いた。経路と接続手順は docstring）。判定は受信ログ（標準出力と `/log`）で取る。
+- 手順（2026-12-04 起票）:
+  1. 履歴 ①: `/` → second → BACK → ⟳ → `about:history` が 2 行のまま（Page One・Second Page）
+  2. 履歴 ②: BACK で戻った先が gate される並び（`/redir` → 同意ページ）で「今回だけ許可」→ `about:history` の行が増えない
+  3. ③「常に画像取得」ON で blacklist 済み URL がサーバに来ない — **今は実機で作れない**: blacklist を作る UI が無く（T-11）、`debuggable` でないので state ファイルにも書けない。host と Android のテスト（wire で assert）では固定済み。T-11 で UI ができてから実機で確かめる
+  4. 回帰（T-04/T-05 で触った経路）: `/set` → `about:cookies` で 127.0.0.1 を Deny → 再訪で受信ログの cookie が `-`／`about:network` の再送（nocookie）で受信ログに cookie 無しの再送が 1 行／`/two` で画像タップ → その 1 枚だけ受信／ブックマーク追加・削除・履歴全消去（2 段）が一覧に反映し、force-stop 後も残る
+  5. 判別力: 1. を `navigate_reload` の record=false だけ戻した APK で踏み、履歴が 3 行になることを確認
+- 受入: ①手順 1・2・4 の各項目の合否が受信ログか画面で取れている ②手順 5 で revert APK が落ちる ③手順 3 は T-11 へ承継したことが本文にある
+- 実測 2026-12-05（KYV43・Android 7.1.2・USB 接続。ネットワーク ADB の `10.88.115.107:5555` は時間切れで繋がらず。APK は commit `22dd85a` のコード）:
+  - 接続: 端末は機内モードで Wi-Fi も無いので、ネットは gnirehtet（`brew install gnirehtet`・ADB 経由の逆テザリング・初回だけ端末で VPN 許可を**指で**押す＝adb の tap は効かない）で Mac から共有。T-09 自体は `adb reverse tcp:8099` だけで足りる
+  - 署名: 端末に入っていた APK と `android/debug.keystore` の署名が違い上書きできなかった（`INSTALL_FAILED_UPDATE_INCOMPATIBLE`）。user 了承の上で uninstall → install（端末内の state は消えた）
+  - 手順 1 ✅: 受信ログ `GET /second` → BACK で `GET /` → ⟳ で `GET /`。`about:history` は 2 行（Page One・Second Page）のまま
+  - 手順 2 ✅: `/redir` の並びでは BACK 先が着地先 `/landing`（同一 site＝gate が立たない）になり作れなかった。検証サーバに `/flip`（`/arm` の後だけ cross-site 302）を足し、`/flip` → second → `/arm` → BACK で同意ページ → 「今回だけ」。受信ログ `GET /flip`（BACK）→ `GET /flip`・`GET /landing?utm_source=verify&keep=1`（決定後の再ナビ）。履歴は前後とも 3 行（Second Page・Flip・Page One）で Landing が増えない
+  - 手順 4 ✅: cookie は Deny 前 `cookie=sid=1` → Deny 後 `cookie=-`／`about:network` の「cookie 無しで再送」で受信は 1 行・`cookie=-`／`/two` で画像 1 枚タップ → `GET /img/a.png` の 1 行だけ／ブックマーク追加・削除（1 タップ＝implement/37 の仕様どおり）・履歴全消去（確認ページ「9 件…元に戻せません」→ 消す）が force-stop 後も保たれた
+  - 判別力 ✅: `navigate_reload` の record を true に戻した APK で手順 1 → 履歴 3 行（Page One が 1 行増える）。`handle_egress_decision` の record を true に戻した APK で手順 2 → Landing が 1 行増える（3 → 4 行）。どちらも修正入りの APK を入れ直して終えた
+  - 気づき（不具合ではない）: 履歴の時刻は UTC 表示（implement/37 §8.3 の仕様どおり）。画面が 15 秒で消灯し、消灯中の tap は黙って落ちる（検証中は `screen_off_timeout` を延ばした）。アドレスバーへの `adb shell input text` は日本語 IME（iWnn）が変換してしまうので、about: ページは ≡ パネルから開く
+- SoT: implement/37 §8・handoff
+
+### 〔元の節〕機能（handoff 2026-08-29 §5 の残）
+
+#### T-10 host follow-up
+
+- status: `done`（2026-12-05・T-24〜T-27 に分けた）
+- archived: 2026-12-12
+- blockedBy: `—`
+- order: 10
+- 本文: 後続 hop の spec のログ化／same-site 再付与の enforce／内部ページの `#` アンカー／内部ページを履歴（戻るスタック）に積まないかの検討。着手時に個別タスクへ分ける。
+- 受入: 着手時に分けたタスクごとに書く
+- SoT: architecture/02 §6.4・04_backlog（roadmap/23・24 は撤去済み）
+- 結果 2026-12-05: T-24（後続 hop のログ）・T-25（内部ページの `#` アンカー）・T-26（内部ページと戻るスタック）・T-27（same-site の redirect で外した cookie が付け直る件）に分けた
+
+#### T-24 redirect の後続 hop で送ったものを通信ログに残す
+
+- status: `done`（2026-12-05）
+- archived: 2026-12-12
+- blockedBy: `—`
+- order: 10
+- 本文: `RequestRecord` は最初の hop の spec しか持たず、redirect の 2 hop 目以降に何を送ったか（same-site で jar から付け直った cookie・egress が剥がした後の query）が `about:network` で見えなかった。代わりに「原則 egress guard が抑止」という推測の文言で開示していた。
+- 受入: ①後続 hop の記録が wire に出したバイト列と一致（fetchmin のテスト）②`about:network` が hop 順に URL・cookie・param を出し、推測の文言を出さない（pagemin のテスト）③再送リンクは最初の hop だけ ④`tools/check.sh` 通過
+- SoT: architecture/02 §6.4
+- 結果 2026-12-05: `RequestRecord.later_hops`（hop 順・最大 `MAX_REDIRECTS` 件）を足し、fetchmin の観測者を全 hop を控える `SpecCapture` に替えた。httpmin は wire へ書く直前の spec を観測者に渡すので、strip 後・再付与込みの実送出が残る。`about:network` は「hop N: URL」と、その hop の cookie・param を並べる
+- 実測 2026-12-05: fetchmin `log_later_hops_match_wire`（3 hop・hop 2 は same-site で `sid=1` が付け直り・hop 3 は cross-site で `utm_source` を strip）で記録と wire が byte 一致。pagemin `network_page_lists_later_hop_sends` 通過
+
+#### T-25 内部ページの `#` アンカー
+
+- status: `done`（2026-12-05）
+- archived: 2026-12-12
+- blockedBy: `—`
+- order: 22
+- 本文: `about:` の内部ページは基底 URL として parse できないので、同一ページ内のアンカー（`#foo`）が効かない。`make_link` が生の `final_url` を持たないので、署名の変更が要る（04_backlog「内部ページの拡張」①）。内部ページは今のところ短く、困っている画面は無い。長い内部ページ（通信ログなど）に目次を付けるときに一緒にやる。
+- 受入: `about:` の内部ページで `<a href="#id">` が `anchor_y` 付きの LinkArea になる（両 shell は `anchor_y` でスクロールするので shell の変更は要らない）
+- SoT: architecture/01 §7・04_backlog
+- 結果 2026-12-05: `make_link` に生の `final_url` を渡し、基底がパースできず `about:` で始まるページでは href に `final_url`（fragment を除く）を載せた。それ以外のパース不能は今までどおり落とす。テスト `internal_page_anchor_links_resolve`。目次を付ける長い内部ページはまだ無い
+
+#### T-26 内部ページを戻るスタックに積むか
+
+- status: `done`（2026-12-05・今のまま積む）
+- archived: 2026-12-12
+- blockedBy: `—`
+- order: 10
+- 本文: `about:network`・`about:history` などの内部ページを開くと、host・Android とも通常のページと同じく戻るスタックに積む。積まないようにするか検討した。
+- 受入: 判断と理由が本文にある
+- SoT: 本台帳
+- 結果 2026-12-05: **今のまま積む**（判断は自分でした。挙動を変えないので裁定を待たない）。理由: ①Firefox・Chrome も `about:` ページを履歴に積み、戻るで元のページへ帰れるのが利用者の期待どおり ②積まないと「通信ログ → 再送 → 戻る」で一覧へ帰れない ③egress の同意画面はすでに積んでいない（host は `show_egress_consent` が overlay に置くだけ）。履歴の消去の確認ページ `about:history-clear` は通常の遷移として積まれるが、戻ると履歴一覧へ帰れるのでこれも今のままでよい。閲覧履歴（`about:history`）に内部ページを残さないのは既存どおり（`navigate_records_history_but_not_internal_pages`）
+
+### 〔元の節〕標準適合（2026-12-04 起票）
+
+出所: 2026-12-04 の見直し。DEVELOPMENT §1「spec カバレッジは現役・安定を先に」と roadmap/19 §4 は**どの spec を参照するか**を決めているが、**どこまで適合しているかを測る手段**が repo に無い。各 crate の doc は「〇〇のサブセット」と宣言するだけで、範囲の内側で何割通るか・範囲の外を踏んだとき安全に倒れるかは、手書きの単体テストしか根拠が無い。ブラウザの標準には**公開の適合テスト集**があるので、それで測る。
+
+| 領域 | crate | 参照 spec | 公開テスト集（ライセンス） |
+|---|---|---|---|
+| URL | urlmin | WHATWG URL（主要ブラウザの実装基準）／RFC 3986（現行の宣言） | WPT `url/resources/urltestdata.json`（BSD-3-Clause） |
+| 文字コード | charsetmin | WHATWG Encoding（label 表・Shift_JIS/EUC-JP の decoder） | WPT `encoding/`（`legacy-mb-japanese/` ほか・BSD-3-Clause） |
+| HTML パース | html | WHATWG HTML §13.2（tokenizer・tree construction） | html5lib-tests `tokenizer/`・`tree-construction/`（MIT） |
+| HTTP キャッシュ | fetchmin | RFC 9111 | httpwg cache-tests（BSD-3-Clause） |
+| Cookie | fetchmin | RFC 6265（bis） | WPT `cookies/`（http-state の後継・BSD-3-Clause） |
+| CSS・レイアウト | css・style・layout | CSS 2.1 | W3C CSS 2.1 test suite・Acid1/Acid2（reftest） |
+| TLS | hal-host・hal-android | RFC 8446・証明書検証（RFC 5280） | badssl.com の負例ホスト群 |
+
+共通の規律:
+- テスト集は**宣言したサブセットで分母を切る**。範囲外のケースは「通らなくてよい」が「panic せず・安全側に倒れる」ことは測る（鉄律＝壊れた入力で落ちない）。範囲の切り方（除外の規則）は測る前に書く。
+- 結果は**一致率（分子/分母）**で `実測` 行に書く。率そのものを上げることは目的にしない。落ちたケースから、現役サイトに効くもの・安全に効くものを起票する。
+- テスト集を repo に取り込むか（vendor）・実行時に取りに行くかは T-15 で決める。決まるまでは scratchpad の写しで測る。
+
+#### T-17 urlmin を WPT の URL テストで測る（RFC 3986 と WHATWG URL の差を洗う）
+
+- status: `done`
+- archived: 2026-12-12
+- blockedBy: `—`
+- order: 11
+- 本文: urlmin は RFC 3986 のサブセットだが、主要ブラウザとサーバ側の多くの URL ライブラリは WHATWG URL に従う。両者は `\` の扱い・前後の空白と制御文字の除去・host の正規化（大文字・末尾 `.`・数値 IPv4 の別表記）・既定 port の省略・percent-encode の集合で異なる。**host の解釈がずれると egress/cookie/site policy の判定先がずれる**ので、安全の面でも測る価値が高い。`urltestdata.json` の各ケース（input・base → href と各成分、または failure）を urlmin に通し、一致・不一致・範囲外を分類する。
+- 受入: ①全ケースを分類した表（一致・不一致・範囲外・panic）②panic 0 ③不一致のうち host 成分に関わるものの一覧と、それぞれ「直す／WHATWG に寄せない理由」の判断 ④直すものは起票
+- SoT: architecture/01 §7（宣言の更新）・本台帳
+- 範囲の切り方（測る前に固定）: base・input・期待 href の scheme がすべて http/https/file（base 無し・scheme 無しの input は可）。fragment だけの input は契約（クリック無視）ゆえ範囲外。比較は fragment を除いた href と host 成分。
+- 結果 2026-12-04: 安全に効き、かつ RFC 3986 と WHATWG URL が一致して定めるものを直した（`architecture/01 §7` に契約を追記・closure `url-conformance`）。
+  - userinfo を host に含めていた（`http://good.com@evil.com/` の host が `good.com@evil.com`）→ 捨てる。接続は DNS 失敗で閉じていたが、policy・cookie・表示の判定先がずれていた
+  - 数値形式の IPv4（`0x7f.1`・`2130706433`・`127.1`）が名前扱いだった → dotted-quad に正規化・不正なら拒否。OS の resolver は 127.0.0.1 として繋ぐので、per-host policy を別表記で迂回できた
+  - 範囲外の port（`:65536`）が `None` に落ちて**既定 port へ黙って繋いでいた** → 拒否
+  - 絶対 URL の path の dot-segment を除いていなかった・相対解決では逆に空セグメント（`//`）まで潰していた → RFC 3986 §5.2.4 どおりに直した（Wayback 形式の `/web/2020/https://…` が壊れない）
+  - 既定 port を省いていなかった・空の port を host に含めていた → 直した
+- 実測 2026-12-04（WPT `27bce59` の urltestdata.json・915 件・範囲外 323 件を除く 592 件）: 修正前 一致 145・正しく拒否 57（計 202）→ 修正後 一致 173・正しく拒否 104（計 277）。panic 0。修正で一致から外れたのは 8 件で、全部 userinfo を含む期待 href（host は一致・資格情報を捨てる意図どおり）。単体テストは WPT の期待値から 4 件（18 件中）。`tools/check.sh` 全通過
+- 残る不一致 315 件の内訳: file: の細部（Windows ドライブ文字など）99・host の Unicode/percent（IDNA・禁止文字）78・IPv6 リテラル 33・path/query の percent-encode 集合 26・scheme の後の `/` の数の寛容（`http:example.com`）22・userinfo を捨てる（意図）22・`\` を `/` 扱い 12・その他 19・空の参照/空の query 4。採否は T-22 へ
+
+#### T-22 URL と文字コードの WHATWG 寄せの採否を決める（T-17・T-18 の残り）
+
+- status: `done`
+- archived: 2026-12-12
+- blockedBy: `—`
+- order: 15
+- 本文: T-17 で直さなかった差。主要ブラウザは WHATWG URL に従うので、寄せるほど実サイトで同じ URL に着く。一方で urlmin の契約（RFC 3986 サブセット）を広げることになる。おすすめを付ける。
+  1. **`\` を `/` として扱う**（http/https）: 実ページの href に混ざることがある。今は同一 host の path として解決されるので安全側。**おすすめ: 寄せる**（小さい・全ブラウザ共通）
+  2. **非 ASCII の path/query を percent-encode する**: 今は UTF-8 のまま wire に出している（RFC 9112 の request-target は ASCII のみ）。バイト列は同じなので多くのサーバは通る。**おすすめ: wire に出す直前（httpmin の request line）だけで encode し、`Url` の表示は日本語のまま**にする（アドレスバーと履歴が `%E6…` にならない）
+  3. **IDNA（日本語ドメイン→punycode・全角英数と `。` の正規化）**: `日本語.jp` に繋がらない。UTS #46 の表が要り、no_std の容量予算に効く。**おすすめ: backlog に起票し、表の大きさを見てから決める**
+  4. **空の参照（`href=""`）を基底に解決する**: 今は契約で「クリック無視」。ブラウザは同じページを再読込する。**おすすめ: 今の契約のまま**（誤タップで再取得しない方が軽量ブラウザに合う）
+  5. **IPv6 リテラル**: roadmap/02 の既知の非対応。backlog のまま
+  6. **scheme の後の `/` の数の寛容**（`http:example.com`）・**host の禁止文字の拒否**（`%`・`[` など）: 実サイトでまれ。後者は拒否しても安全側なので、1 と一緒に入れてよい
+  7. **charset 宣言の無い文書の fallback**（T-18）: 今は UTF-8 固定。日本語環境のブラウザは Shift_JIS 系に倒すか自動判定する。**おすすめ: UTF-8 として不正なバイト列が出たら Shift_JIS/EUC-JP を試す最小の判定を backlog に起票**
+  8. **ISO-2022-JP・windows-1252** は宣言済みの範囲外のまま（label で来ても UTF-8 として読む）。**おすすめ: backlog のまま**
+- 受入: 1〜8 の各々に採否が書かれ、採るものは起票されている
+- SoT: architecture/01 §2・§7・roadmap/04_backlog
+- 裁定 2026-12-04: user「おすすめで行きましょう」＝1〜8 すべておすすめどおり
+- 結果 2026-12-04: 1（`\` を `/`）と 6 の後半（host の禁止文字の拒否）を urlmin に、2（非 ASCII は wire でだけ encode）を httpmin の `to_wire` に入れた。3（IDNA）・5（IPv6）・7（宣言の無い文書の推定）・8 は backlog の「標準適合の残り」行。4（空の参照）は今の契約のまま。6 の前半（`http:example.com` の寛容）は採らない（実サイトでまれ）。契約は architecture/01 §7
+- 実測 2026-12-04: WPT 範囲内 592 件で期待どおり 277 → 387。新たに外れた 4 件は IPv6 リテラル（以前も DNS に `[2001::1]` を名前として流して失敗していた＝拒否に変わっただけ）。単体テスト 3 件追加
+
+#### T-18 charsetmin を WHATWG Encoding と WPT で測る
+
+- status: `done`
+- archived: 2026-12-12
+- blockedBy: `—`
+- order: 12
+- 本文: 検出の入口（HTTP の charset・`<meta>`）は **label 文字列**で来る。WHATWG Encoding の label 表（`sjis`・`x-sjis`・`windows-31j`・`ms932`・`csshiftjis`・`x-euc-jp` など）をどこまで受けるか、未知の label で UTF-8 fallback に倒れるかを測る。decoder は WPT `encoding/legacy-mb-japanese/` の期待値（不正バイト列の U+FFFD 置換の位置と個数を含む）と突き合わせる。
+- 受入: ①Shift_JIS・EUC-JP の label 全件の受否表 ②decoder の一致率（分母＝範囲内のケース）③不一致の分類と起票
+- SoT: architecture/01 §2・本台帳
+- 測り方: WPT `encoding/legacy-mb-japanese/` は index から期待値を作る形式なので、同じことを直接した。WHATWG の `index-jis0208.txt`（2024-09-18 版）と Encoding Standard の decoder アルゴリズムを Python で書き写した参照 decoder で、全 1 バイト（256）・全 2 バイト（65,536）・lead 域＋任意＋`A`（32,768）の列の期待値を作り、`charsetmin::decode` と突き合わせた。EUC-JP の `0x8F`（JIS X 0212）始まりの 544 件は宣言済みの範囲外として除いた。
+- 結果 2026-12-04:
+  - **文字の割り当ての差は 0**（正しいバイト列はすべて一致）
+  - 差はエラー処理だけだった: Shift_JIS は未定義の 2 バイトの trail が ASCII のとき**その英字を消していた**（1,820 件）。EUC-JP は非 ASCII の不正 trail で FFFD を 2 つ出していた（6,522 件）→ WHATWG どおりに直した
+  - label: WHATWG の表のうち `csshiftjis`・`ms_kanji`・`cseucpkdfmtjapanese`・UTF-8 の別名 4 つが無く、UTF-8 fallback に落ちていた → 足した（`architecture/01 §2`・closure `charset-conformance`）
+- 実測 2026-12-04: Shift_JIS 98,560/98,560・EUC-JP 98,016/98,016 一致（修正前 96,740・91,494）。単体テスト 3 件追加。`tools/check.sh` 全通過
+- 残（採否は T-22 の 7・8）: ①**宣言の無い文書の fallback**。WHATWG はロケール依存で、日本語環境のブラウザは Shift_JIS 系に倒す（実際は自動判定）。こちらは UTF-8 固定なので、charset 宣言の無い古い日本語ページが化ける。おすすめ: UTF-8 として不正なバイト列が出たら Shift_JIS/EUC-JP を試す最小の判定を backlog に起票 ②**ISO-2022-JP・windows-1252（西欧）**は宣言済みの範囲外のまま。label で来ても UTF-8 として読むので化ける
+
+#### T-16 html を html5lib-tests で測る
+
+- status: `done`
+- archived: 2026-12-12
+- blockedBy: `—`
+- order: 13
+- 本文: html は「WHATWG の完全なエラー回復は求めない」と宣言している。tokenizer テスト（状態遷移・文字参照・属性）と tree-construction テスト（暗黙の終了・入れ子の修復）を通し、**範囲内の一致率**と、範囲外で panic・無限ループ・巨大メモリを起こさないこと（roadmap/19 の資源予算）を測る。範囲外の切り方（`<script>` の扱い・foreign content・template など）を先に書く。
+- 受入: ①tokenizer・tree-construction それぞれの一致率 ②panic・時間超過 0 ③現役サイトで効く不一致（例: 暗黙の `</p>`・テーブルの foster parenting）の起票
+- SoT: architecture/01 §2・本台帳
+- 範囲の切り方（測る前に固定）: `<script>`（中身を捨てる契約）・foreign content（svg/math）・template・frameset・RCDATA/RAWTEXT 要素（textarea/title/xmp/plaintext/iframe/noembed/noframes/noscript）・CDATA を含むケース、tokenizer の Data state 以外の初期状態・`doubleEscaped`、tree の `#document-fragment`・`#script-on` は範囲外。tree は html/head/body を外して子を持ち上げ、DOCTYPE と空白だけの Text を落として比較（このパーサは html/head/body を補わない契約）。tokenizer は private なので、計測側がソースを `#[path]` で取り込んだ（repo は無改変）。
+- 結果 2026-12-04: 実サイトの表示に効き安く直せる 4 点を直した（`architecture/01 §2`・closure `html-conformance`）
+  - `<?xml version="1.0"?>` で始まる XHTML 文書で、宣言が**本文に文字として出ていた** → 捨てる
+  - タグ名を英数字で切っていた → カスタム要素 `<my-app>` が要素 `my`＋属性 `-app` に割れていた
+  - `<pre>` 直後の改行を捨てず、コードの先頭に空行が出ていた
+  - 数値参照 `&#146;`（’）・`&#150;`（–）など 0x80–0x9F を制御文字にしていた（Word 由来の古いページで化ける）。0・範囲外・桁あふれも WHATWG どおり U+FFFD に
+- 実測 2026-12-04（html5lib-tests `c5495c5`・WPT `27bce59`）: tokenizer 範囲内 6,696 件で 一致 4,193 → 4,301。tree 範囲内 992 件で 一致 455 → 500。ケース単位で悪化 0・改善 145。panic 0・200ms 超 0。単体テスト 4 件追加。`tools/check.sh` 全通過
+- 残る不一致: tokenizer は名前付き参照 2,232（`namedEntities.test` の表全件）・その他 147・タグ名の細部 16。tree は html の外のコメント位置など 145・table（foster parenting・暗黙 tbody）124・書式要素の修復（adoption agency）66・ブロックと `<p>` の暗黙クローズ 51・名前付き参照 30・head 内要素 24・select 21・リスト 12・その他 19。採否は T-23 へ
+
+#### T-23 HTML パーサの WHATWG 寄せの採否を決める（T-16 の残り）
+
+- status: `done`
+- archived: 2026-12-12
+- blockedBy: `—`
+- order: 16
+- 本文: T-16 で直さなかった差。architecture/01 §2 は「WHATWG の完全なエラー回復は求めない」と宣言しているので、寄せるかは表示への効き目と容量で決める。おすすめを付ける。
+  1. **名前付き文字参照**: 今は 6 個だけ。`&copy;`・`&hellip;`・`&mdash;`・`&raquo;`・`&yen;`・`&rarr;` などが**文字のまま表示される**。WHATWG の表は 2,231 個で、名前と code point の表にすると数十 KB。**おすすめ: 実サイトでよく出る 100〜250 個に絞って入れる**（全件は容量の割に効かない）。`;` 無しの旧形式（`&nbsp`・`&copy`）もこのとき一緒に
+  2. **table の foster parenting と暗黙の `<tbody>`**（124 件）: `<table>` 直下の文字や要素が表の前に出ない。レイアウトの table 実装の前提に関わる。**おすすめ: 暗黙の tbody だけ先に入れ、foster parenting は実サイトで崩れを見てから**
+  3. **書式要素の入れ子の修復（adoption agency）**（66 件）: `<b><p>x</b>y</p>` のような誤った入れ子で太字の範囲がずれる。アルゴリズムが大きい。**おすすめ: backlog**
+  4. **`<p>` の暗黙クローズの対象を WHATWG の全リストへ**（51 件の一部）・`<button>`・`<li>` の入れ子: 表の追加だけで済むものが多い。**おすすめ: 入れる**（安い）
+  5. **html の外のコメント位置・head 内要素の移動**（169 件）: 描画に出ない。**おすすめ: 対応しない**
+- 受入: 1〜5 の各々に採否が書かれ、採るものは起票されている
+- SoT: architecture/01 §2・roadmap/04_backlog
+- 裁定 2026-12-04: user「おすすめで行きましょう」＝1〜5 すべておすすめどおり
+- 結果 2026-12-04: 1（名前付き参照を HTML 4.01 の集合＋旧形式へ・`entity_table.rs` は WHATWG `entities.json` から生成・`lang`/`rang` は WHATWG の値）・2 の前半（暗黙の tbody/tr）・4（`<p>` を閉じる要素の全リスト・button scope・`<li>`/`<dd>`/`<dt>`・`<button>`）を入れた。2 の作業中に、`</td></tr>` を省いた表で**次の行が前のセルの中に入れ子になる**既存の不具合を見つけ、同じ「in table」規則で直した。2 の後半（foster parenting）と 3 は backlog、5 は対応しない。契約は architecture/01 §2
+- 実測 2026-12-04: tokenizer 4,301 → 4,680・tree 500 → 583（範囲内 6,696・992）。前回比でケース単位の悪化 0・改善 461。単体テスト 5 件追加
+
+#### T-21 TLS の負例を badssl.com で確かめる（host・実機）
+
+- status: `done`（2026-12-05）
+- archived: 2026-12-12
+- blockedBy: `—`
+- order: 14
+- 本文: 期限切れ・host 名不一致・自己署名・未知のルート・失効・弱い鍵/古いプロトコルの各ホストへ繋ぎ、**全部拒否する**ことを確かめる（rustls の既定に任せている前提の確認）。拒否したときに shell がどう表示するかも見る。実機は T-09 の後に同じ手順で行う。
+- 受入: host で負例ホスト全件が接続拒否・正例（`badssl.com` 本体など）が接続成功。実機は T-09 後に同じ表を埋める
+- SoT: roadmap/02（TLS）・本台帳
+- 結果 2026-12-04（host・`hal_host::HostNet` から直接・badssl.com の負例 25・正例 11）:
+  - **負例 25 件中 24 件を拒否**（期限切れ・host 名不一致・自己署名・未知のルート・中間証明書の欠落・SHA-1 中間・RC4・3DES・NULL・DH 480/512/1024・既知の不正ルート 6 種・TLS 1.0/1.1）
+  - 接続したのは `revoked`（失効した証明書）の 1 件。**失効を確認していない**（rustls の既定・curl の既定も同じく接続する）
+  - 正例 11 件中 9 件に接続。`sha384`・`sha512` は curl でも検証に失敗する＝badssl.com 側の証明書の不備で、こちらの問題ではない
+  - 初回はタイムアウトが多発したが badssl.com 側の遅延（同じ時間帯に curl もタイムアウト）。タイムアウトだけ 2 回まで再試行して取り直した
+  - 表示: host は「通信エラー: Tls」、Android はエラーコード -3。**拒否の理由（期限切れか host 名不一致か）が利用者に分からない**
+- 結果 2026-12-05（実機・KYV43 の legacy_brother で各 URL を `am start` で開き、logcat の `AndroidNet::fetch` の結果を拾う。ネットは gnirehtet で Mac から共有＝経路は host と同じ）:
+  - **負例 25 件中 24 件を拒否**（`fetch error=Tls`）。接続したのは host と同じく `revoked` の 1 件だけ
+  - 正例 11 件中 9 件に接続。`sha384`・`sha512` は host・curl と同じく失敗（badssl.com 側の不備）
+  - 表示: 拒否は navigate のエラーコード -3（Tls）。理由は host と同じく分からない（backlog「標準適合の残り」）
+  - 巡回の途中で `no-common-name` が「接続」と出たが、logcat の消去が間に合わず直前の `revoked` の行を拾った読み違いだった。URL で絞って単独で取り直すと拒否（証明書は 2020-06-22 に期限切れ・curl も期限切れで拒否）。巡回スクリプトは scratchpad の使い捨てで repo には置いていない
+- 見つけたこと（起票は T-15 の表と一緒に判断）: ①失効確認（OCSP/CRL）をするか。軽量ブラウザとして通信が増える・Chrome も OCSP を常用しない。**おすすめ: しない**（理由を architecture/02 に書く）②TLS エラーの理由を表示するか（rustls のエラー種別を `NetError` に載せる必要がある＝hal 契約の変更）③rustls を 0.23.48 以上に上げると `rustls::crypto::ring::default_provider` が非推奨（耐量子の鍵交換が無い）になる。上げるときに provider の選び方を見直す
+- 裁定 2026-12-04（おすすめどおり）: ①失効確認はしない（理由を architecture/02 §3 に書いた）。②TLS エラーの理由の表示・③rustls 更新時の provider は backlog の「標準適合の残り」行。計測器は `tools/conformance/src/bin/tls.rs`（`bash tools/conformance.sh --tls`）
+
+#### T-15 適合の測り方を roadmap に起票し、テスト集の取り込み方を決める
+
+- status: `done`
+- archived: 2026-12-12
+- blockedBy: `—`
+- order: 17
+- 本文: T-16〜T-18・T-21 の結果をまとめ、領域ごとの「参照 spec・宣言したサブセット・一致率・既知の不一致」を 1 枚の表にした roadmap doc を起票する。テスト集を repo に vendor するか（ライセンスは MIT/BSD-3 で可・サイズとリポジトリの肥大が論点）、`tools/` のスクリプトが版を固定して取りに行くか、`tools/check.sh` に入れるか（入れるなら一致率の下限を gate にする）を決める。**どれにするかは user が決める**。
+- 受入: roadmap doc があり、表が T-16〜T-18・T-21 の実測と一致する。取り込み方の決定が DEVELOPMENT か roadmap に書かれる
+- SoT: roadmap（新規）・DEVELOPMENT
+- 決定 2026-12-04（user「おすすめで」を受け、おすすめを示していなかったこの項は次の案で実装）: テスト集は **vendor しない**（WPT の tree テストだけで数 MB・ライセンス表記が増える）。計測器を `tools/conformance/`（本体 workspace の外・lock は本体と同じ版にそろえた）に置き、`tools/conformance.sh` が**版を固定して** `.data/`（追跡しない）へ取り、下限と比べる。ネットワークが要るので `tools/check.sh` には入れない
+- 結果 2026-12-04: roadmap/25 を起票（領域ごとの表・測り方の規律・採った判断・残り）。DEVELOPMENT への吸収は運用が安定してから（roadmap/25 の昇格先予約）
+- 実測 2026-12-04: `bash tools/conformance.sh` が全下限以上で exit 0。urlmin の数値 IPv4 正規化を一時的に外すと 387 → 336 で exit 1（下限が働くことを確認・元に戻した）
+
+#### T-19 HTTP キャッシュと Cookie を httpwg cache-tests と WPT で測る
+
+- status: `done`（2026-12-05）
+- archived: 2026-12-12
+- blockedBy: `—`
+- order: 19
+- 本文: どちらもテスト用サーバを立てて UA 側の振る舞いを観測する形式。fetchmin は host で単体の connector を差し替えられるので、テストサーバの応答を再生する harness を作れば実機なしで測れる。RFC 9111・6265 のうち実装した範囲で一致率を出す。
+- 受入: 範囲内の一致率と不一致の分類・起票
+- SoT: roadmap/25 §1・`tools/conformance.sh`（roadmap/06 は architecture/02 §5 へ昇格済み）
+- 結果 2026-12-05:
+  - 計測器: `tools/conformance/src/bin/cache.rs`（cache-tests のサーバ `handle-test.mjs` を模擬 Connector として再現し、模擬時刻で fetchmin の `fetch` を回す。判定の種類と依存は `results.mjs` に合わせた）と `cookies.rs`（http-state の parser テスト）。cache-tests の定義は JS なので `export_cache_tests.mjs`（node）で JSON にする。`conformance.sh` に組み込み、下限を固定した
+  - Cookie は WPT の `cookies/` を使わなかった（大半が `document.cookie` と fetch を使う JS のテストで、このブラウザでは走らない）。代わりに http-state の parser テストを使った
+  - 直したもの（fetchmin）: ①HTTP の日付を 3 形式だけ受ける（Cookie 用の寛容な解析で、不正な Expires を未来と読んでいた・required 8 件）②delta-seconds の桁あふれを 2^31 に・Age はリストの先頭・不正は無視（required 3 件）③保存時の年齢に apparent_age を入れる（check）④空の Cookie Path が前の Path を上書きする（http-state PATH0030）。計測器の誤り 1 件（キャッシュから返した要求の「前の応答ヘッダ」）も直した
+  - 残り: required の 1 件は、範囲外にした「ヘッダの保持」テストへの依存で不合格になるもの。optimal の 9 件（200 以外の heuristic キャッシュ 8・stale-while-revalidate 1）は 04_backlog「標準適合の残り」⑧へ。check（挙動の観察）は合否ではない
+- 実測 2026-12-05: Cookie 214/214（修正前 213）・optional 4/4・panic 0。HTTP キャッシュ required 67/68（修正前 55）・optimal 61/74（修正前 57）・check yes 23/56・panic 0。範囲外は cache-tests 480 件のうち 282 件（内訳は計測器の出力）。Expires の解析だけを元に戻すミュータントで required 59 となり、`conformance.sh` が下限割れで失敗することを確かめた。`tools/check.sh` 通過
