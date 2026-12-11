@@ -139,6 +139,7 @@
 - 裁定 2026-12-04 user: 「作って」（LICENSE を置く）
 - 結果 2026-12-04: `LICENSE`（MIT・Copyright (c) 2026 milky-sun。著作権者は commit の作者・年は初 commit の 2026-07-16）を置いた。uBlock の写しは**残し**、MIT の対象外（GPL-3.0・同梱の `LICENSE.txt`）であることを `LICENSE` 末尾・README・`docs/reference/README.md`（新設の目録）に明記した。crate と APK には取り込まれていない（`crates`・`android`・`tools` に uBlock への参照 0 件・設計の参照は roadmap/23 の 1 か所だけ）。DEVELOPMENT §2.1 の routing に `docs/reference/` の行を足した
 - 判断 2026-12-12（Claude・T-13-1 を閉じた）: **B＝作業木から外し、upstream へのリンクと版だけにする。履歴は書き換えない。** 起票時の推奨は「今は非公開なので残し、公開する時点で B」だったが、確かめると origin（GitHub）は**既に公開**だった（認証なしの `git ls-remote` が通る）。写しは GPL-3.0 の同梱で配布の違反ではないが、MIT の repo に同居すると取り違える余地が残るので、推奨の条件どおり B にした。履歴からも消す C（`git filter-repo`＋force push）は取り消せず他の clone と食い違うので、Claude はしない（要るなら user が決める）
+- 結果 2026-12-12: 写し（1049 file）を追跡から外し（`git rm --cached`）、手元の file は残して `.gitignore` に足した（2026-07 の handoff では元々「user の参照素材・commit 対象外」の未追跡だった）。`docs/reference/README.md` を upstream のリンクと版（`dist/version` 1.72.3.9）と履歴の在処の目録にし、LICENSE・README・DEVELOPMENT §2.1・architecture/02 の参考文献を直した
 
 ### T-14 検証済みの roadmap（06・20・21・22・23）を Repo 接地で状態更新し architecture へ昇格する
 

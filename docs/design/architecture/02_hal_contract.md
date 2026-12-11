@@ -280,4 +280,4 @@ freshness・egress 分類はすべて既に no_std 純粋計算（fetchmin）で
 - RFC 9110 §8.8（検証子 ETag/Last-Modified）: <https://www.rfc-editor.org/rfc/rfc9110#section-8.8>
 - Public Suffix List（不採用の対象）: <https://publicsuffix.org/>
 - Netscape cookies.txt 書式（永続化書式の先例）: <https://curl.se/docs/http-cookies.html>
-- devtools の先例（Copy as cURL・Edit and Resend）と uBlock Origin（`docs/reference/uBlock-master`＝ユーザーの参照素材・フィルタとブロックの意匠。§6.4 と [`roadmap/22`](../roadmap/22_resource_filter.md) の参考）
+- devtools の先例（Copy as cURL・Edit and Resend）と uBlock Origin（<https://github.com/gorhill/uBlock>・版は [`docs/reference/README.md`](../../reference/README.md)＝ユーザーの参照素材・フィルタとブロックの意匠。§6.4 と [`roadmap/22`](../roadmap/22_resource_filter.md) の参考）

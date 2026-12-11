@@ -144,4 +144,4 @@ tools/        補助スクリプト
 
 ## ライセンス
 
-[MIT](LICENSE)。ただし `docs/reference/uBlock-master/` は第三者（uBlock Origin）の素材の写しで、MIT の対象外（GPL-3.0・同梱の `LICENSE.txt` に従う）。設計の参考に置いているだけで、crate にも APK にも取り込まない（[`docs/reference/README.md`](docs/reference/README.md)）。`vendor/fontdue/` は第三者の crate（fontdue 0.9.3）を改修した写しで、crate と APK に取り込む。ライセンスは上流のまま（MIT OR Apache-2.0 OR Zlib・同梱の `LICENSE-*`）。改修の中身は [`vendor/fontdue/LEGACY_BROTHER.md`](vendor/fontdue/LEGACY_BROTHER.md)。
+[MIT](LICENSE)。設計の参考にした第三者の素材は upstream へのリンクだけを [`docs/reference/README.md`](docs/reference/README.md) に置く（uBlock Origin の写しは 2026-12-12 に作業木から外した。それより前の commit には GPL-3.0 のまま含まれる）。`vendor/fontdue/` は第三者の crate（fontdue 0.9.3）を改修した写しで、crate と APK に取り込む。ライセンスは上流のまま（MIT OR Apache-2.0 OR Zlib・同梱の `LICENSE-*`）。改修の中身は [`vendor/fontdue/LEGACY_BROTHER.md`](vendor/fontdue/LEGACY_BROTHER.md)。

@@ -24,11 +24,13 @@ SOFTWARE.
 
 Third-party material
 
-docs/reference/uBlock-master/ is an unmodified copy of uBlock Origin
+Commits from 0eb62c7 up to (but not including) the removal on 2026-12-12 contain
+docs/reference/uBlock-master/, an unmodified copy of uBlock Origin
 (https://github.com/gorhill/uBlock), kept only as design reference material.
-It is NOT covered by the MIT License above: it remains under its own license,
-the GNU General Public License v3.0 (see docs/reference/uBlock-master/LICENSE.txt).
-No part of it is compiled into or distributed with the crates or the Android APK.
+That copy is NOT covered by the MIT License above: it remains under its own
+license, the GNU General Public License v3.0 (LICENSE.txt in that directory).
+No part of it was ever compiled into or distributed with the crates or the
+Android APK. The current tree no longer contains it.
 
 vendor/fontdue/ is a modified copy of fontdue 0.9.3
 (https://github.com/mooman219/fontdue), used in place of the crates.io release

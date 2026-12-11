@@ -13,3 +13,6 @@ tools/conformance/.data
 # 実機動画再生の検証専用素材（外部由来 CC0・追跡しない）
 tests/sample.mp4
 tools/fontdue_compare/target
+
+# 第三者の参照素材の手元の写し（repo に入れない・目録は docs/reference/README.md・T-13 2026-12-12）
+docs/reference/uBlock-master/
