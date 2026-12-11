@@ -1539,6 +1539,7 @@ dependencies = [
 name = "shellmin"
 version = "0.1.0"
 dependencies = [
+ "dom",
  "engine",
  "hal",
  "storemin",

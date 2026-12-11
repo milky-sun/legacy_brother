@@ -16,3 +16,7 @@ storemin = { path = "../storemin" }
 # 片方の shell が適用を忘れてもテストが全緑になる（implement/37 §1.1）
 engine = { path = "../engine" }
 hal = { path = "../hal" }
+
+[dev-dependencies]
+# フォームのテストで要素を名前で探す
+dom = { path = "../dom" }
