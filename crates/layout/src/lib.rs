@@ -187,13 +187,87 @@ pub fn layout(
         failed,
     };
     let width = viewport_width.max(0.0);
-    let y = layout_children(&mut ctx, &mut tree, dom.root(), 0.0, 0.0, width, 0);
-    tree.height = y.max(0.0);
+    let f = layout_children(
+        &mut ctx, &mut tree, dom.root(), 0.0, 0.0, width, 0, Collapse::default(),
+    );
+    tree.height = (f.end + f.pending.resolve()).max(0.0);
     tree
 }
 
+/// 相殺中の縦マージン（CSS 2.1 §8.3.1）。隣り合うマージンの正の最大と負の最小（絶対値の
+/// 最大）を別々に持ち、確定値はその和（正だけなら最大・負だけなら最小・混在なら和）。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Collapse {
+    pos: f32,
+    neg: f32,
+}
+
+impl Collapse {
+    fn of(m: f32) -> Self {
+        Collapse::default().join_margin(m)
+    }
+    fn join_margin(mut self, m: f32) -> Self {
+        if m > 0.0 {
+            self.pos = self.pos.max(m);
+        } else {
+            self.neg = self.neg.min(m);
+        }
+        self
+    }
+    fn resolve(self) -> f32 {
+        self.pos + self.neg
+    }
+}
+
+/// 縦に積んだ結果（[`layout_children`]・[`layout_block`]）。
+struct Flow {
+    /// 置いた中身の下端（相殺中のマージンを含まない）。何も置かなければ入口の y のまま
+    end: f32,
+    /// 下端の後ろに続く、まだ相殺できるマージン（次の兄弟の上マージン・親の下マージンと相殺する）
+    pending: Collapse,
+    /// 最初に中身を置いたとき、入口から持ち込んだ相殺中のマージンを確定した値。
+    /// `None`＝何も置いていない（マージンはすべて `pending` へ素通りした＝空の箱）
+    consumed: Option<f32>,
+}
+
+/// 子のマージンが自分のマージンと相殺しない箱（新しい block formatting context を作る）。
+/// engine には float・overflow・inline-block が無いので、ルート要素（`html`）だけ
+/// （表のセルは [`layout_table`] が自分で確定する）。
+fn is_bfc_root(ctx: &Ctx, node: NodeId) -> bool {
+    matches!(&ctx.dom.node(node).kind, NodeKind::Element(el) if el.name == "html")
+}
+
+/// 連続する inline の子を行に流す。行を 1 つでも置いたら、持ち込んだ相殺中のマージンを
+/// 確定してその下から置く（空白だけのグループは何も置かず、マージンは素通りする）。
+#[allow(clippy::too_many_arguments)]
+fn flush_inline(
+    ctx: &mut Ctx,
+    tree: &mut LayoutTree,
+    group: &mut Vec<NodeId>,
+    x: f32,
+    width: f32,
+    pos: &mut f32,
+    pending: &mut Collapse,
+    consumed: &mut Option<f32>,
+) {
+    if group.is_empty() {
+        return;
+    }
+    let r = pending.resolve();
+    let top = *pos + r;
+    let after = inline::flush_group(ctx, tree, group, x, top, width);
+    group.clear();
+    if after > top {
+        consumed.get_or_insert(r);
+        *pos = after;
+        *pending = Collapse::default();
+    }
+}
+
 /// コンテナの子を縦に積む。連続する inline レベルの子はグループ化して
-/// インライン整形へ。戻り値は次の y。
+/// インライン整形へ。縦マージンは隣どうし・親子で相殺する（CSS 2.1 §8.3.1・[`Collapse`]）。
+/// `incoming` は入口で相殺中のマージン（前の兄弟の下マージンや、上端の開いた親の上マージン）。
+#[allow(clippy::too_many_arguments)]
 fn layout_children(
     ctx: &mut Ctx,
     tree: &mut LayoutTree,
@@ -202,11 +276,18 @@ fn layout_children(
     y: f32,
     width: f32,
     depth: usize,
-) -> f32 {
+    incoming: Collapse,
+) -> Flow {
     if depth > MAX_DEPTH {
-        return y;
+        return Flow {
+            end: y,
+            pending: incoming,
+            consumed: None,
+        };
     }
-    let mut cur_y = y;
+    let mut pos = y;
+    let mut pending = incoming;
+    let mut consumed: Option<f32> = None;
     let mut group: Vec<NodeId> = Vec::new();
     for &child in ctx.dom.children(node) {
         match &ctx.dom.node(child).kind {
@@ -224,33 +305,57 @@ fn layout_children(
                     // table は display:none 以外は格子配置へ委譲（architecture/01）。
                     // None の後に置くことで table{display:none} は隠れる。
                     _ if is_table => {
-                        cur_y = inline::flush_group(
-                            ctx, tree, &group, x, cur_y, width,
+                        flush_inline(
+                            ctx, tree, &mut group, x, width, &mut pos, &mut pending,
+                            &mut consumed,
                         );
-                        group.clear();
-                        cur_y = layout_table(
-                            ctx, tree, child, x, cur_y, width, depth + 1,
+                        // table のマージンは兄弟・親とは相殺するが、中身とは相殺しない
+                        // （border-box の上端を確定してから格子を置く）
+                        let m = ctx.styles[child.index()].margin;
+                        let r = pending.join_margin(m.top).resolve();
+                        let after = layout_table(
+                            ctx, tree, child, x, pos + r - m.top, width, depth + 1,
                         );
+                        consumed.get_or_insert(r);
+                        pos = after - m.bottom;
+                        pending = Collapse::of(m.bottom);
                     }
                     _ if force_inline => group.push(child),
                     Display::Inline => group.push(child),
                     Display::Block => {
-                        cur_y = inline::flush_group(
-                            ctx, tree, &group, x, cur_y, width,
+                        flush_inline(
+                            ctx, tree, &mut group, x, width, &mut pos, &mut pending,
+                            &mut consumed,
                         );
-                        group.clear();
-                        cur_y = layout_block(
-                            ctx, tree, child, x, cur_y, width, depth + 1,
+                        let b = layout_block(
+                            ctx, tree, child, x, pos, width, depth + 1, pending,
                         );
+                        if let Some(c) = b.consumed {
+                            consumed.get_or_insert(c);
+                            pos = b.end;
+                        }
+                        pending = b.pending;
                     }
                 }
             }
         }
     }
-    inline::flush_group(ctx, tree, &group, x, cur_y, width)
+    flush_inline(
+        ctx, tree, &mut group, x, width, &mut pos, &mut pending, &mut consumed,
+    );
+    Flow {
+        end: pos,
+        pending,
+        consumed,
+    }
 }
 
-/// ブロック要素 1 つのレイアウト。戻り値は margin 込みの次の y。
+/// ブロック要素 1 つのレイアウト。`y` は前の中身の下端（相殺中のマージンを含まない）、
+/// `incoming` はそこで相殺中のマージン。上の border・padding が無ければ上マージンは最初の子と、
+/// 下の border・padding が無ければ下マージンは最後の子と相殺する（CSS 2.1 §8.3.1。height の
+/// 指定は engine に無いので、高さで相殺が止まることは無い）。中身も border・padding も無い箱は
+/// 上下のマージンが素通りする（`consumed: None`）。
+#[allow(clippy::too_many_arguments)]
 fn layout_block(
     ctx: &mut Ctx,
     tree: &mut LayoutTree,
@@ -259,7 +364,8 @@ fn layout_block(
     y: f32,
     container_width: f32,
     depth: usize,
-) -> f32 {
+    incoming: Collapse,
+) -> Flow {
     let st = ctx.styles[node.index()].clone();
     let margin = st.margin;
     let border = st.border_width;
@@ -279,9 +385,13 @@ fn layout_block(
     };
 
     let border_x = container_x + margin.left;
-    let border_y = y + margin.top;
     let content_x = border_x + border.left + padding.left;
-    let content_y = border_y + border.top + padding.top;
+    let border_w =
+        border.left + padding.left + content_width + padding.right + border.right;
+    let bfc = is_bfc_root(ctx, node);
+    let top_open = !bfc && border.top == 0.0 && padding.top == 0.0;
+    let bottom_open = !bfc && border.bottom == 0.0 && padding.bottom == 0.0;
+    let top = incoming.join_margin(margin.top);
 
     // 背景は子より先に描く必要があるため、先に枠を予約して後で矩形を確定
     let block_index = tree.blocks.len();
@@ -293,12 +403,57 @@ fn layout_block(
         border_color: st.border_color,
     });
 
-    let after = layout_children(
-        ctx, tree, node, content_x, content_y, content_width, depth,
-    );
-    let content_height = (after - content_y).max(0.0);
-    let border_w =
-        border.left + padding.left + content_width + padding.right + border.right;
+    // 上端が開いていれば、上マージンを子へ持ち込み、最初の中身の所で確定させる
+    // （border-box の上端＝最初の中身の上端）。閉じていればここで確定する。
+    let (border_y, inner) = if top_open {
+        let f = layout_children(ctx, tree, node, content_x, y, content_width, depth, top);
+        match f.consumed {
+            Some(c) => (y + c, f),
+            None if bottom_open => {
+                // 空の箱: 上下のマージンと子のマージンがすべて素通りする
+                let pending = f.pending.join_margin(margin.bottom);
+                tree.blocks[block_index].border_rect = Rect {
+                    x: border_x,
+                    y: y + pending.resolve(),
+                    w: border_w,
+                    h: 0.0,
+                };
+                return Flow {
+                    end: y,
+                    pending,
+                    consumed: None,
+                };
+            }
+            None => {
+                // 中身は無いが下に border・padding がある: 持ち込んだマージンをここで確定
+                let r = f.pending.resolve();
+                (
+                    y + r,
+                    Flow {
+                        end: y + r,
+                        pending: Collapse::default(),
+                        consumed: Some(r),
+                    },
+                )
+            }
+        }
+    } else {
+        let border_y = y + top.resolve();
+        let content_y = border_y + border.top + padding.top;
+        let f = layout_children(
+            ctx, tree, node, content_x, content_y, content_width, depth, Collapse::default(),
+        );
+        (border_y, f)
+    };
+    let content_y = border_y + border.top + padding.top;
+    // 下端が開いていれば、最後の子の下マージンは自分の下マージンと相殺して外へ出る。
+    // 閉じていれば中で確定する。
+    let (content_end, pending) = if bottom_open {
+        (inner.end, inner.pending.join_margin(margin.bottom))
+    } else {
+        (inner.end + inner.pending.resolve(), Collapse::of(margin.bottom))
+    };
+    let content_height = (content_end - content_y).max(0.0);
     let border_h =
         border.top + padding.top + content_height + padding.bottom + border.bottom;
     tree.blocks[block_index].border_rect = Rect {
@@ -307,7 +462,11 @@ fn layout_block(
         w: border_w,
         h: border_h,
     };
-    border_y + border_h + margin.bottom
+    Flow {
+        end: border_y + border_h,
+        pending,
+        consumed: Some(border_y - y),
+    }
 }
 
 /// `<table>` の格子レイアウト（architecture/01 table-layout）。行×列に配置し、
@@ -482,10 +641,12 @@ fn layout_table(
                 border_width: cb,
                 border_color: cb_color,
             });
-            let after = layout_children(
+            // セルは新しい block formatting context＝中のマージンはセルの外へ出ない
+            let f = layout_children(
                 ctx, tree, node_id, ccontent_x, ccontent_y, cell_content_w,
-                depth + 1,
+                depth + 1, Collapse::default(),
             );
+            let after = f.end + f.pending.resolve();
             let cell_content_h = (after - ccontent_y).max(0.0);
             let cell_bh =
                 cb.top + cp.top + cell_content_h + cp.bottom + cb.bottom;
@@ -801,11 +962,110 @@ mod tests {
         );
         let runs = &t.runs;
         assert_eq!(runs.len(), 2);
-        // p1: margin.top 5 → 行 y=5..17、margin.bottom 5 → 22。
-        // p2: 22 + margin.top 5 = 27 開始。height = 27+12+5 = 44
+        // p1: margin.top 5 → 行 y=5..17。p1 の下 5 と p2 の上 5 は相殺して 5（CSS 2.1 §8.3.1）
+        // → p2 は 22 開始。最後の下マージン 5 は外へ出て height = 22+12+5 = 39
+        // （2026-12-12 以前は足し算で 27・44 だった）
         assert!(close(runs[0].rect.y, 5.0), "y0={}", runs[0].rect.y);
-        assert!(close(runs[1].rect.y, 27.0), "y1={}", runs[1].rect.y);
+        assert!(close(runs[1].rect.y, 22.0), "y1={}", runs[1].rect.y);
+        assert!(close(t.height, 39.0), "h={}", t.height);
+    }
+
+    /// 要素名 → border_rect（最初の 1 つ）
+    fn rect_of(dom: &Dom, t: &LayoutTree, name: &str) -> Rect {
+        let names = name_map(dom);
+        t.blocks
+            .iter()
+            .find(|b| names.get(&b.node).map(|n| n.as_str()) == Some(name))
+            .map(|b| b.border_rect)
+            .unwrap_or_else(|| panic!("{name} の箱が無い"))
+    }
+
+    #[test]
+    fn sibling_margins_collapse_to_the_larger() {
+        // 下 20 と上 8 → 20（大きい方）。行の高さは 12
+        let (_, t) = lay(
+            "<body><p>a</p><h1>b</h1></body>",
+            "body{margin:0;font-size:10px} p{margin:0 0 20px;padding:0} h1{margin:8px 0 0;padding:0;font-size:10px}",
+            100.0,
+        );
+        assert!(close(t.runs[1].rect.y, 12.0 + 20.0), "y1={}", t.runs[1].rect.y);
+    }
+
+    #[test]
+    fn negative_margins_collapse_as_max_plus_min() {
+        // 下 20 と上 -5 → 15。下 -4 と上 -10 → -10
+        let (_, t) = lay(
+            "<body><p>a</p><h1>b</h1></body>",
+            "body{margin:0;font-size:10px} p{margin:0 0 20px;padding:0} h1{margin:-5px 0 0;padding:0;font-size:10px}",
+            100.0,
+        );
+        assert!(close(t.runs[1].rect.y, 12.0 + 15.0), "y1={}", t.runs[1].rect.y);
+        let (_, t) = lay(
+            "<body><p>a</p><h1>b</h1></body>",
+            "body{margin:0;font-size:10px} p{margin:0 0 -4px;padding:0} h1{margin:-10px 0 0;padding:0;font-size:10px}",
+            100.0,
+        );
+        assert!(close(t.runs[1].rect.y, 12.0 - 10.0), "y1={}", t.runs[1].rect.y);
+    }
+
+    #[test]
+    fn parent_and_first_last_child_collapse_unless_border() {
+        // div（上下 10）と中の p（上下 16）: 境界が無ければ相殺して 16 が div の外に出る。
+        // div の border-box は p の行にぴったり（y=16・高さ 12）。後ろの h1 は 16+12+16 から
+        let css = "body{margin:0;font-size:10px} div{margin:10px 0;padding:0}                    p{margin:16px 0;padding:0} h1{margin:0;padding:0;font-size:10px}";
+        let (dom, t) = lay("<body><div><p>a</p></div><h1>b</h1></body>", css, 100.0);
+        let d = rect_of(&dom, &t, "div");
+        assert!(close(d.y, 16.0) && close(d.h, 12.0), "div={d:?}");
+        assert!(close(t.runs[0].rect.y, 16.0));
+        assert!(close(t.runs[1].rect.y, 44.0), "h1={}", t.runs[1].rect.y);
+        // div に border があると親子は相殺しない: div は 10 から・p は 10+1+16
+        let css_b = "body{margin:0;font-size:10px} div{margin:10px 0;padding:0;border:1px solid black}                      p{margin:16px 0;padding:0} h1{margin:0;padding:0;font-size:10px}";
+        let (dom, t) = lay("<body><div><p>a</p></div><h1>b</h1></body>", css_b, 100.0);
+        let d = rect_of(&dom, &t, "div");
+        assert!(close(d.y, 10.0), "div={d:?}");
+        assert!(close(t.runs[0].rect.y, 27.0), "p={}", t.runs[0].rect.y);
+        // div の高さ = 1+16+12+16+1 = 46、その下に div の下マージン 10
+        assert!(close(d.h, 46.0), "div={d:?}");
+        assert!(close(t.runs[1].rect.y, 10.0 + 46.0 + 10.0), "h1={}", t.runs[1].rect.y);
+    }
+
+    #[test]
+    fn empty_block_margins_collapse_through() {
+        // 空の div（上 30・下 5）は前後の p のマージン（10）と 1 つに相殺して 30
+        let (_, t) = lay(
+            "<body><p>a</p><div></div><p>b</p></body>",
+            "body{margin:0;font-size:10px} p{margin:10px 0;padding:0} div{margin:30px 0 5px;padding:0}",
+            100.0,
+        );
+        assert!(close(t.runs[0].rect.y, 10.0));
+        assert!(close(t.runs[1].rect.y, 10.0 + 12.0 + 30.0), "y1={}", t.runs[1].rect.y);
+    }
+
+    #[test]
+    fn body_margin_collapses_with_first_child_but_html_does_not() {
+        // body（8）と最初の p（16）は相殺して 16。html は BFC の根＝中と相殺しない
+        let (_, t) = lay(
+            "<html><body><p>a</p></body></html>",
+            "html{margin:0;padding:0} body{margin:8px;font-size:10px} p{margin:16px 0;padding:0}",
+            100.0,
+        );
+        assert!(close(t.runs[0].rect.y, 16.0), "y={}", t.runs[0].rect.y);
+        // 末尾も同じく 16 が出て、html で止まる: 16+12+16
         assert!(close(t.height, 44.0), "h={}", t.height);
+    }
+
+    #[test]
+    fn table_margins_collapse_with_siblings_not_cell_content() {
+        let css = "body{margin:0;font-size:10px} p{margin:20px 0;padding:0}                    table{margin:8px 0;padding:0;border:0} tr,td{margin:0;padding:0;border:0}";
+        let (dom, t) = lay("<body><p>a</p><table><tr><td><p>b</p></td></tr></table></body>", css, 100.0);
+        let tb = rect_of(&dom, &t, "table");
+        // 最初の p は 20..32。p の下 20 と table の上 8 → 20。table は 32+20=52 から
+        assert!(close(tb.y, 52.0), "table={tb:?}");
+        // セルの中の p の上 20 はセルの外へ出ない（セルは BFC）: 52+20
+        assert!(close(t.runs[1].rect.y, 72.0), "cell p={}", t.runs[1].rect.y);
+        // セルの高さ = 20+12+20、table の下 8
+        assert!(close(tb.h, 52.0), "table={tb:?}");
+        assert!(close(t.height, 52.0 + 52.0 + 8.0), "h={}", t.height);
     }
 
     // table セルの padding/border を 0 にして幾何を予測可能にする

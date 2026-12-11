@@ -32,7 +32,7 @@ MIN_HTML_TREE=583     # WPT tree construction 範囲内 992 件のうち一致
 MIN_COOKIE_OK=214     # http-state parser 範囲内 214 件のうち一致（2026-12-05）
 MIN_CACHE_REQ=67      # cache-tests 範囲内の required 68 件のうち合格（2026-12-05）
 MIN_CACHE_OPT=61      # cache-tests 範囲内の optimal 74 件のうち合格（2026-12-05）
-MIN_CSS_OK=122        # WPT css/CSS2 reftest 範囲内 213 件のうち一致（2026-12-05）
+MIN_CSS_OK=182        # WPT css/CSS2 reftest 範囲内 213 件のうち一致（2026-12-05 は 122・2026-12-12 にマージンの相殺で 182＝T-32）
 
 fetch() { # url → path（無ければ取る）
   [ -s "$2" ] && return 0
