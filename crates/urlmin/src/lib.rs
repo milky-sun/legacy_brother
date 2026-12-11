@@ -113,16 +113,23 @@ impl Url {
         if r.is_empty() {
             return None; // fragment のみ・空
         }
-        // 絶対 URL
-        if r.contains("://") {
-            return Url::parse(r);
-        }
-        // scheme のある参照（URL Standard: `scheme:` で始まれば相対でない）。基底と同じ
-        // special scheme の `http:foo` だけは相対として読む（URL Standard の special relative）。
-        // それ以外（`javascript:`・`mailto:`・`tel:`・`data:` など）はこの型で表せないので None
+        // scheme のある参照（URL Standard: `scheme:` で始まれば相対でない）。
+        // - `scheme://…` は絶対 URL（**先頭の scheme で判定**する。query に `://` を含む相対参照
+        //   `/url?q=https://…` を絶対と取り違えない）
+        // - 基底と同じ special scheme の `http:foo` は相対として読む（URL Standard の special relative）
+        // - 基底と違う special scheme の `http:foo` は `http://foo`（special authority）
+        // - それ以外（`javascript:`・`mailto:`・`tel:`・`data:` など）はこの型で表せないので None
         // （2026-12-12: 以前は相対パスとして基底のディレクトリへ合成していた）
         let mut r = r;
         if let Some(scheme) = scheme_prefix(r) {
+            let rest = &r[scheme.len() + 1..];
+            if rest.starts_with("//") {
+                return Url::parse(r);
+            }
+            let special = ["http", "https"].iter().any(|s| scheme.eq_ignore_ascii_case(s));
+            if special && !scheme.eq_ignore_ascii_case(&self.scheme) {
+                return Url::parse(&format!("{scheme}://{}", rest.trim_start_matches('/')));
+            }
             if scheme.eq_ignore_ascii_case(&self.scheme) && self.scheme != "file" {
                 r = &r[scheme.len() + 1..];
                 if r.is_empty() {
@@ -434,11 +441,25 @@ mod tests {
         assert_eq!(base.resolve("JavaScript:alert(1)"), None);
         // 基底と同じ special scheme は相対として読む
         assert_eq!(base.resolve("https:c").unwrap().to_string(), "https://example.com/a/c");
-        assert_eq!(base.resolve("http:c"), None, "別の scheme は絶対 URL として読めない形");
+        // 基底と違う special scheme は special authority（`http://c/`・URL Standard）
+        assert_eq!(base.resolve("http:c").unwrap().to_string(), "http://c/");
         // `:` を含むが scheme でない相対パス（先頭が数字・`/` の後）
         assert_eq!(base.resolve("./a:b").unwrap().to_string(), "https://example.com/a/a:b");
         assert_eq!(base.resolve("1:2").unwrap().to_string(), "https://example.com/a/1:2", "数字で始まるのは scheme でない");
     }
+    /// 絶対かは先頭の scheme で決める（query の `://` で取り違えない）・別の special scheme の
+    /// `http:c` は `http://c/`（URL Standard の special authority）
+    #[test]
+    fn resolve_query_with_url_inside_stays_relative() {
+        let base = Url::parse("https://example.com/a/b").unwrap();
+        let r = |s: &str| base.resolve(s).map(|u| alloc::string::ToString::to_string(&u));
+        assert_eq!(r("/url?q=https://other.com/x").as_deref(), Some("https://example.com/url?q=https://other.com/x"));
+        assert_eq!(r("redir?u=http://a.b/").as_deref(), Some("https://example.com/a/redir?u=http://a.b/"));
+        assert_eq!(r("http://other.com/p?n=https://x").as_deref(), Some("http://other.com/p?n=https://x"));
+        assert_eq!(r("http:c").as_deref(), Some("http://c/"));
+        assert_eq!(r("https:c").as_deref(), Some("https://example.com/a/c"));
+    }
+
 
     #[test]
     fn resolve_absolute_and_scheme_relative() {
