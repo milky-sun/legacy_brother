@@ -4,6 +4,8 @@
 
 #![cfg_attr(all(not(test), not(feature = "std"), feature = "hashbrown"), no_std)]
 #![allow(dead_code)]
+// legacy_brother: vendor した上流のコードの警告（非推奨の定数・不要な transmute など）は直さず黙らせる。
+#![allow(warnings)]
 #![allow(clippy::style)]
 #![allow(clippy::complexity)]
 #![allow(clippy::misnamed_getters)]

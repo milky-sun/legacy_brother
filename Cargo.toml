@@ -21,8 +21,14 @@ members = [
     "crates/hal-host",
     "crates/shell-host",
 ]
+# vendor した crate は workspace のメンバーにしない（[patch.crates-io] で差し替えるだけ）
+exclude = ["vendor/fontdue"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
+
+# fontdue の遅延版（全グリフの輪郭を前もって作らない・docs/Task.md T-29・vendor/fontdue/LEGACY_BROTHER.md）
+[patch.crates-io]
+fontdue = { path = "vendor/fontdue" }

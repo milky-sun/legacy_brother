@@ -23,3 +23,7 @@ png = "0.18"
 serde_json = "1"
 
 [workspace]
+
+# fontdue の遅延版（全グリフの輪郭を前もって作らない・docs/Task.md T-29・vendor/fontdue/LEGACY_BROTHER.md）
+[patch.crates-io]
+fontdue = { path = "../../vendor/fontdue" }

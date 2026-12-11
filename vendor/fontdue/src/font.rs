@@ -2,12 +2,11 @@ use crate::layout::GlyphRasterConfig;
 use crate::math::{Geometry, Line};
 use crate::platform::{as_i32, ceil, floor, fract, is_negative};
 use crate::raster::Raster;
-use crate::table::{load_gsub, TableKern};
+use crate::table::TableKern;
 use crate::unicode;
 use crate::FontResult;
-use crate::{HashMap, HashSet};
+use crate::HashMap;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::*;
 use core::hash::{Hash, Hasher};
 use core::mem;
@@ -189,7 +188,10 @@ impl Default for FontSettings {
 pub struct Font {
     name: Option<String>,
     units_per_em: f32,
-    glyphs: Vec<Glyph>,
+    // legacy_brother: 全グリフの輪郭を前もって作らない（CJK フォントで数百 MB になるため）。
+    // フォントのバイト列を持ち、グリフが要るたびに `glyph` でその 1 つだけ作る。
+    data: Vec<u8>,
+    glyph_count: u16,
     char_to_glyph: HashMap<char, NonZeroU16>,
     horizontal_line_metrics: Option<LineMetrics>,
     horizontal_kern: Option<HashMap<u32, i16>>,
@@ -257,15 +259,12 @@ impl Font {
 
         // Collect all the unique codepoint to glyph mappings.
         let glyph_count = face.number_of_glyphs();
-        let mut indices_to_load = HashSet::with_capacity(glyph_count as usize);
         let mut char_to_glyph = HashMap::with_capacity(glyph_count as usize);
-        indices_to_load.insert(0u16);
         if let Some(subtable) = face.tables().cmap {
             for subtable in subtable.subtables {
                 subtable.codepoints(|codepoint| {
                     if let Some(mapping) = subtable.glyph_index(codepoint) {
                         if let Some(mapping) = NonZeroU16::new(mapping.0) {
-                            indices_to_load.insert(mapping.get());
                             char_to_glyph.insert(unsafe { mem::transmute::<u32, char>(codepoint) }, mapping);
                         }
                     }
@@ -273,51 +272,11 @@ impl Font {
             }
         }
 
-        // If the gsub table exists and the user needs it, add all of its glyphs to the glyphs we should load.
-        if settings.load_substitutions {
-            load_gsub(&face, &mut indices_to_load);
-        }
-
         let units_per_em = face.units_per_em() as f32;
 
-        // Parse and store all unique codepoints.
-        let mut glyphs: Vec<Glyph> = vec::from_elem(Glyph::default(), glyph_count as usize);
-
-        let generate_glyph = |index: u16| -> Result<Glyph, &'static str> {
-            if index >= glyph_count {
-                return Err("Attempted to map a codepoint out of bounds.");
-            }
-
-            let mut glyph = Glyph::default();
-            let glyph_id = GlyphId(index);
-            if let Some(advance_width) = face.glyph_hor_advance(glyph_id) {
-                glyph.advance_width = advance_width as f32;
-            }
-            if let Some(advance_height) = face.glyph_ver_advance(glyph_id) {
-                glyph.advance_height = advance_height as f32;
-            }
-
-            let mut geometry = Geometry::new(settings.scale, units_per_em);
-            face.outline_glyph(glyph_id, &mut geometry);
-            geometry.finalize(&mut glyph);
-            Ok(glyph)
-        };
-
-        #[cfg(not(feature = "parallel"))]
-        for index in indices_to_load {
-            glyphs[index as usize] = generate_glyph(index)?;
-        }
-
-        #[cfg(feature = "parallel")]
-        {
-            let generated: Vec<(u16, Glyph)> = indices_to_load
-                .into_par_iter()
-                .map(|index| Ok((index, generate_glyph(index)?)))
-                .collect::<Result<_, _>>()?;
-            for (index, glyph) in generated {
-                glyphs[index as usize] = glyph;
-            }
-        }
+        // legacy_brother: 上流はここで cmap（と gsub）が指す全グリフの輪郭を作って持つ。
+        // 遅延版は作らない（`glyph` が要るたびに作る）。`settings.load_substitutions` は
+        // 読み込む範囲を広げるだけの設定なので、遅延版では意味を持たない。
 
         // New line metrics.
         let horizontal_line_metrics =
@@ -334,7 +293,8 @@ impl Font {
 
         Ok(Font {
             name,
-            glyphs,
+            data: Vec::from(&*data),
+            glyph_count,
             char_to_glyph,
             units_per_em,
             horizontal_line_metrics,
@@ -343,6 +303,33 @@ impl Font {
             settings,
             hash,
         })
+    }
+
+    /// legacy_brother: グリフ `index` の輪郭を作る（上流の `from_bytes` の `generate_glyph` と同じ手順）。
+    /// 上流との違い: ①上流が前もって作らなかったグリフ（cmap にも gsub にも無い）は既定値のままだったが、
+    /// 遅延版は輪郭を作る（文字から引く経路では出ない）②グリフ数以上の index は、上流では `from_bytes`
+    /// が Err（cmap・gsub が指すとき）か panic（`*_indexed` に直接渡したとき）だったが、遅延版は空のグリフ。
+    fn glyph(&self, index: u16) -> Glyph {
+        let mut glyph = Glyph::default();
+        if index >= self.glyph_count {
+            return glyph;
+        }
+        // from_bytes で一度 parse できたバイト列なので失敗しない。失敗したら空のグリフ。
+        let face = match Face::parse(&self.data, self.settings.collection_index) {
+            Ok(f) => f,
+            Err(_) => return glyph,
+        };
+        let glyph_id = GlyphId(index);
+        if let Some(advance_width) = face.glyph_hor_advance(glyph_id) {
+            glyph.advance_width = advance_width as f32;
+        }
+        if let Some(advance_height) = face.glyph_ver_advance(glyph_id) {
+            glyph.advance_height = advance_height as f32;
+        }
+        let mut geometry = Geometry::new(self.settings.scale, self.units_per_em);
+        face.outline_glyph(glyph_id, &mut geometry);
+        geometry.finalize(&mut glyph);
+        glyph
     }
 
     /// Returns the font's face name if it has one. It is from `Name ID 4` (Full Name) in the name table.
@@ -462,7 +449,7 @@ impl Font {
     ///
     /// * `Metrics` - Sizing and positioning metadata for the glyph.
     pub fn metrics_indexed(&self, index: u16, px: f32) -> Metrics {
-        let glyph = &self.glyphs[index as usize];
+        let glyph = &self.glyph(index);
         let scale = self.scale_factor(px);
         let (metrics, _, _) = self.metrics_raw(scale, glyph, 0.0);
         metrics
@@ -586,7 +573,7 @@ impl Font {
         if px <= 0.0 {
             return (Metrics::default(), Vec::new());
         }
-        let glyph = &self.glyphs[index as usize];
+        let glyph = &self.glyph(index);
         let scale = self.scale_factor(px);
         let (metrics, offset_x, offset_y) = self.metrics_raw(scale, glyph, 0.0);
         let mut canvas = Raster::new(metrics.width, metrics.height);
@@ -614,7 +601,7 @@ impl Font {
         if px <= 0.0 {
             return (Metrics::default(), Vec::new());
         }
-        let glyph = &self.glyphs[index as usize];
+        let glyph = &self.glyph(index);
         let scale = self.scale_factor(px);
         let (metrics, offset_x, offset_y) = self.metrics_raw(scale, glyph, 0.0);
         let mut canvas = Raster::new(metrics.width * 3, metrics.height);
@@ -638,6 +625,6 @@ impl Font {
 
     /// Gets the total glyphs in the font.
     pub fn glyph_count(&self) -> u16 {
-        self.glyphs.len() as u16
+        self.glyph_count
     }
 }
