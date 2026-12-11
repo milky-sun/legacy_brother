@@ -27,7 +27,8 @@
   - 符号化は **UTF-8 だけ**（HTML Standard は文書の文字コードで送るが、engine は符号化器を持たない）。Shift_JIS・EUC-JP のページの検索は文字化けし得る → 04_backlog
   - shell: host はクリックの判定をリンク → 部品 → 画像の順にし、文字入力を押すとキー入力をその欄へ向ける（Enter で送信・Esc で終える・ツールバーに「入力中」）。Android は文字入力でダイアログ（送信／OK／取消・IME の確定も送信）。どちらも選択は押すたびに次の選択肢へ（一覧は出さない簡略）。送信の URL はリンクと同じ移動の経路（Android は `loadUrl`＝履歴と egress の gate を含む）
   - 検証: engine の単体テスト（URL Standard の urlencoded・entry list の順と除外・空の action・POST・formmethod・javascript:・チェック／ラジオ／選択・form の外と disabled）・layout の配置・hal-android の Session（押す → 初期値 → 送信の URL）。host は `tools/autoshot/t28_form.txt` で `/form` → `/search` を端から端まで撮った（検証サーバのログ `GET /search?q=rust+%E8%A8%80%E8%AA%9E&lang=ja&src=form` と `...&exact=on&lang=en&src=form&btn=2`）
-  - あわせて直した既存の不具合: urlmin が `scheme:` のある参照（`javascript:`・`mailto:` など）を相対パスとして解決し、実ページのそれらが `https://host/dir/javascript:…` への 404 リンクになっていた（URL Standard どおり相対でないとし、リンクにしない）
+  - **レビュー（独立・2026-12-12・REQUEST_CHANGES の後に対応）**: ①Enter の送信（implicit submission）は既定ボタン（最初の送信ボタン）を押したのと同じにした（HTML Standard §4.10.21.2。`formmethod=post` の既定ボタンなら Enter でも送らない＝パスワードを URL に乗せない・disabled なら送らない・既定ボタンが無く妨げる欄が 2 つ以上なら送らない）②部品の node は文書を跨ぐと別の要素を指すので、`Document.serial`（通し番号）と組の `ControlRef` にし、engine は文書が替わっていれば何もしない（読込中・戻った後の取り違え）。リンクの移動もクリックした文書の通し番号を持ち、参照元はその文書が表示中のときだけ ③readonly・maxlength・不正な method は GET ④操作の解釈は `shellmin::press_control`・`commit_text` に寄せた（両 shell 共通）⑤Android のナビ失敗ログの URL は query を伏せる
+  - あわせて直した既存の不具合: urlmin が `scheme:` のある参照（`javascript:`・`mailto:` など）を相対パスとして解決し、実ページのそれらが `https://host/dir/javascript:…` への 404 リンクになっていた（URL Standard どおり相対でないとし、リンクにしない）。また、query に `://` を含む相対参照（`/url?q=https://…`）を絶対 URL と取り違えて押せなかった（先頭の scheme で判定する）
 
 ### 2.2 `forms-post` — POST で送るフォーム（ログイン）
 
