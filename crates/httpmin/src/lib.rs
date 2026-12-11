@@ -194,6 +194,11 @@ pub fn fetch_with(
     mut opts: FetchOptions<'_>,
 ) -> Result<FetchResponse, FetchError> {
     let mut current = Url::parse(url).ok_or(FetchError::Io)?;
+    // 利用者が Cookie を外した再送（credentials mode "omit"）は、連鎖の全 hop で jar を
+    // 読みも書きもしない（`RequestSpec::omit_credentials`・T-27）
+    if opts.initial_spec.is_some_and(|s| s.omit_credentials) {
+        opts.jar = None;
+    }
     // 直前 hop の URL（egress 分類の from・hop 0 は None＝top-level ゆえ gate 対象外）
     let mut prev: Option<Url> = None;
     for hop in 0..=MAX_REDIRECTS {

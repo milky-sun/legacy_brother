@@ -128,15 +128,16 @@ pub fn network_page(log: &[RequestRecord]) -> String {
             // 後続 hop の送出は表示 spec（first-hop）と異なり得る。spec が Cookie/QueryParam
             // を運ぶ redirect の strip 再送は、cross-site 追跡 hop なら egress guard が実際に
             // 抑止する（enforce・fetch_spec を非対話で通す）。ただし宛先を AlwaysAllow にして
-            // いれば classify は Auto ゆえ抑止されず、same-site 遷移も egress 対象外で cookie が
-            // 再付与される。network_page は宛先 policy を持たないため、宛先非依存で真になる
+            // いれば classify は Auto ゆえ抑止されない。cookie を外した再送は、same-site 遷移を
+            // 含む全 hop で jar を使わない（T-27・`RequestSpec::omit_credentials`）。
+            // network_page は宛先 policy を持たないため、宛先非依存で真になる
             // hedge 文言で開示する（設計レビュー Major＝AlwaysAllow 先で断定を虚偽にしない）。
             let sensitive = has_cookie || has_param;
             let note = if !rec.later_hops.is_empty() {
                 // 後続 hop の実送出を下に列挙する（T-24）ので、推測の hedge 文言は要らない。
                 "（リダイレクト・後続 hop の送出は下）"
             } else if sensitive {
-                "（リダイレクト有り・strip 再送時 cross-site 追跡は原則 egress guard が抑止〔AlwaysAllow 指定先は除く〕／same-site は cookie 再付与）"
+                "（リダイレクト有り・strip 再送時 cross-site 追跡は原則 egress guard が抑止〔AlwaysAllow 指定先は除く〕／cookie 無しの再送は全 hop で cookie を付けない）"
             } else {
                 "（リダイレクト・表示 spec は元リクエスト）"
             };
@@ -436,7 +437,7 @@ mod tests {
     #[test]
     fn network_page_redirect_warns_when_sensitive() {
         // redirect＋Cookie を運ぶ spec には enforce/残余の明示開示（Major-1 恒久解の開示＝
-        // cross-site 抑止・AlwaysAllow 除外・same-site 再付与を宛先非依存で真になる文言で出す）。
+        // cross-site 抑止・AlwaysAllow 除外・cookie 無し再送の全 hop を宛先非依存で真になる文言で出す）。
         let u = Url::parse("http://e.jp/start").unwrap();
         let spec = build_spec(&u, 80, 80, Some("sid=abc"), &[]);
         let rec = RequestRecord {

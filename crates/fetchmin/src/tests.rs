@@ -956,16 +956,17 @@ fn log_marks_real_redirect() {
 
 #[test]
 fn log_later_hops_match_wire() {
-    // 後続 hop の記録は wire に出したものと一致する（T-24）: same-site で jar から付け直った
+    // 後続 hop の記録は wire に出したものと一致する（T-24）: same-site で jar から付けた
     // cookie も、cross-site で egress が剥がした後の query も、実送出どおりに残る。
+    // hop0 は Cookie を外していない（omit でない）spec の再送＝後続 hop は jar を使う（T-27 以降、
+    // Cookie を外した再送は後続 hop にも付けない＝fetch_spec_nocookie_resend_omits_credentials_on_whole_chain）。
     let mut store = MockStore::default();
     let mut jar = Jar::new();
     let mut c0 = MockConnector::new(vec![
         "HTTP/1.1 200 OK\r\nSet-Cookie: sid=1; Max-Age=1000\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
     ]);
     fetch(&mut store, &mut jar, &mut c0, NOW, "http://e.com/a", Mode::Normal, None, None).unwrap();
-    let base = httpmin::spec::build_spec(&url("http://e.com/a"), 80, 80, Some("sid=1"), &[]);
-    let stripped = httpmin::spec::strip(base, true, false);
+    let stripped = httpmin::spec::build_spec(&url("http://e.com/a"), 80, 80, None, &[]);
     let mut c = MockConnector::new(vec![
         "HTTP/1.1 302 Found\r\nLocation: http://e.com/b\r\nContent-Length: 0\r\n\r\n",
         "HTTP/1.1 302 Found\r\nLocation: http://tracker.com/land?utm_source=ad&keep=1\r\nContent-Length: 0\r\n\r\n",
@@ -982,7 +983,7 @@ fn log_later_hops_match_wire() {
         let wire = String::from_utf8(httpmin::spec::to_wire(hop).unwrap()).unwrap();
         assert_eq!(wire, c.request_text(i + 1), "hop {} の記録は wire と一致", i + 2);
     }
-    assert!(c.request_text(1).contains("Cookie: sid=1"), "same-site で付け直る（記録にも出る）");
+    assert!(c.request_text(1).contains("Cookie: sid=1"), "same-site で jar から付く（記録にも出る）");
     assert!(!c.request_text(2).contains("utm_source"), "cross-site は strip 後を記録");
 }
 
@@ -1154,9 +1155,10 @@ fn fetch_spec_cross_site_redirect_strips_tracking_param() {
 }
 
 #[test]
-fn fetch_spec_same_site_redirect_readds_cookie() {
-    // same-site redirect は egress 対象外（Auto）＝後続 hop に jar cookie が再付与される
-    // （honest 挙動の固定・§2-3＝警告で開示する残余）。hop0 は strip 済みで cookie 無し。
+fn fetch_spec_nocookie_resend_omits_credentials_on_whole_chain() {
+    // 「cookie 無しで再送」＝Fetch の credentials mode "omit"（T-27・2026-12-12）。
+    // same-site redirect の後続 hop にも jar の cookie を付けず、応答の Set-Cookie も jar に入れない
+    // （以前は後続 hop で付け直っていた＝このテストの旧名 fetch_spec_same_site_redirect_readds_cookie）。
     let mut store = MockStore::default();
     let mut jar = Jar::new();
     let mut c0 = MockConnector::new(vec![
@@ -1166,17 +1168,41 @@ fn fetch_spec_same_site_redirect_readds_cookie() {
     let base = httpmin::spec::build_spec(&url("http://e.com/a"), 80, 80, Some("sid=1"), &[]);
     let stripped = httpmin::spec::strip(base, true, false); // hop0 は cookie strip
     let mut c = MockConnector::new(vec![
-        "HTTP/1.1 302 Found\r\nLocation: http://e.com/b\r\nContent-Length: 0\r\n\r\n",
-        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+        "HTTP/1.1 302 Found\r\nLocation: http://e.com/b\r\nSet-Cookie: sid=LOGGEDOUT; Max-Age=1000\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nSet-Cookie: other=2; Max-Age=1000\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
     ]);
     let mut guard = EgressGuard::default();
     fetch_spec(&mut store, &mut jar, &mut c, NOW + 1, &stripped, None, Some(&mut guard)).unwrap();
     assert!(!c.request_text(0).contains("Cookie:"), "hop0 は strip 済み: {}", c.request_text(0));
     assert!(
-        c.request_text(1).contains("Cookie: sid=1"),
-        "same-site redirect は cookie 再付与（egress 対象外）: {}",
+        !c.request_text(1).contains("Cookie:"),
+        "same-site redirect の後続 hop にも付けない: {}",
         c.request_text(1)
     );
+    // jar は変わらない（ログイン中の sid=1 を再送の応答が上書きしない・other=2 も入らない）
+    let mut c2 = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    fetch(&mut store, &mut jar, &mut c2, NOW + 2, "http://e.com/a", Mode::Normal, None, None).unwrap();
+    let req = c2.request_text(0);
+    assert!(req.contains("Cookie: sid=1"), "jar の sid=1 が残る: {req}");
+    assert!(!req.contains("LOGGEDOUT") && !req.contains("other=2"), "再送の Set-Cookie は保存しない: {req}");
+}
+
+#[test]
+fn fetch_spec_asis_resend_without_cookie_still_uses_jar() {
+    // もともと Cookie の無い spec の「そのまま再送」は omit ではない＝後続 hop は jar を使い、
+    // Set-Cookie も保存する（strip・DropHeader だけが omit を立てる）。
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let spec = httpmin::spec::build_spec(&url("http://e.com/a"), 80, 80, None, &[]);
+    assert!(!spec.omit_credentials);
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 302 Found\r\nLocation: http://e.com/b\r\nSet-Cookie: sid=1; Max-Age=1000\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    fetch_spec(&mut store, &mut jar, &mut c, NOW, &spec, None, None).unwrap();
+    assert!(c.request_text(1).contains("Cookie: sid=1"), "後続 hop は jar を使う: {}", c.request_text(1));
 }
 
 #[test]

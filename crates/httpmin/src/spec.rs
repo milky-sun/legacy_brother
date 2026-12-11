@@ -120,6 +120,13 @@ pub struct RequestSpec {
     pub url: Url,
     pub query: Query,
     pub headers: Vec<Header>,
+    /// 利用者が Cookie を外した（Fetch の credentials mode "omit" に当たる）。立っていると
+    /// [`crate::fetch_with`] は**連鎖の全 hop で** jar の Cookie を付けず、応答の Set-Cookie も
+    /// jar に入れない（Fetch: redirect は同じ request で main fetch をやり直し、includeCredentials
+    /// は各 hop で mode から決まる・Set-Cookie の保存は includeCredentials が真のときだけ）。
+    /// 「もともと Cookie が無かった」spec とは区別する（その再送は通常どおり jar を使う）。
+    /// 立てるのは [`strip`] の `drop_cookies` と `Edit::DropHeader("Cookie")`（T-27・2026-12-12）。
+    pub omit_credentials: bool,
 }
 
 /// shell からの per-item 編集操作（UI は差分を渡すだけ・純関数で適用）。
@@ -194,6 +201,7 @@ pub fn build_spec(
         query: Query::from_raw(url.query.clone()),
         url: url.clone(),
         headers,
+        omit_credentials: false,
     }
 }
 
@@ -293,6 +301,7 @@ pub fn request_url(spec: &RequestSpec) -> String {
 pub fn strip(mut spec: RequestSpec, drop_cookies: bool, drop_query_params: bool) -> RequestSpec {
     if drop_cookies {
         spec.headers.retain(|h| h.source != Source::Cookie);
+        spec.omit_credentials = true;
     }
     if drop_query_params {
         let before = spec.query.params.len();
@@ -309,6 +318,9 @@ pub fn apply_edit(mut spec: RequestSpec, edit: &Edit) -> RequestSpec {
     match edit {
         Edit::DropHeader(name) => {
             spec.headers.retain(|h| !h.name.eq_ignore_ascii_case(name));
+            if name.eq_ignore_ascii_case("cookie") {
+                spec.omit_credentials = true;
+            }
         }
         Edit::SetHeader { name, value } => {
             if let Some(h) = spec

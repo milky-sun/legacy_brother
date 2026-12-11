@@ -289,6 +289,18 @@ fn drop_header_is_case_insensitive() {
 }
 
 #[test]
+fn dropping_cookie_sets_omit_credentials() {
+    // T-27: Cookie を外す編集だけが omit を立てる（他のヘッダ・param の編集は立てない）
+    let base = spec_for("http://e.com/a?x=1", Some("sid=1"), &[]);
+    assert!(!base.omit_credentials);
+    assert!(strip(base.clone(), true, false).omit_credentials);
+    assert!(!strip(base.clone(), false, true).omit_credentials);
+    assert!(apply_edit(base.clone(), &Edit::DropHeader(String::from("COOKIE"))).omit_credentials);
+    assert!(!apply_edit(base.clone(), &Edit::DropHeader(String::from("Accept"))).omit_credentials);
+    assert!(!apply_edit(base, &Edit::DropParamAt(0)).omit_credentials);
+}
+
+#[test]
 fn strip_cookies_only_keeps_query() {
     let spec = spec_for("http://h/p?utm=x", Some("c=1"), &[]);
     let stripped = strip(spec, true, false);
