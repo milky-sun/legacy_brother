@@ -1,6 +1,6 @@
 # フォーム・POST と Referer — 送出の種類を GET の外へ広げる [2026-12-5-forms-referer]
 
-> 状態: 設1（設計の枠と裁定待ち。T-12 から起票・2026-12-05） · 最終更新: 2026-12-05 · SoT: このdoc
+> 状態: 設1（設計の枠と判断。T-12 から起票・2026-12-05・判断 2026-12-12） · 最終更新: 2026-12-12 · SoT: このdoc
 > **核心**: engine はフォームを持たない（`<form>`・`<input>` は描かず、送れない）。httpmin の送出は GET だけで、`Method` と由来 `Source::Referer` は枠だけある（[`architecture/02 §6`](../architecture/02_hal_contract.md)）。検索窓とログインが使えないのが、現役サイトを読むうえでの最大の欠け。フォームの送信と Referer の送出は、どちらも「何を外へ送るか」を広げる変更で、architecture/02 §5.5 が「フォーム対応（POST）を入れる時が再訪の期限」とした CSRF・SameSite の判断と一緒に決める。
 > **昇格先予約**: 実装・検証後に [`architecture/01 §4・§8`](../architecture/01_engine_pipeline.md)（フォーム部品のレイアウトと engine API）・[`architecture/02 §5.5・§6`](../architecture/02_hal_contract.md)（POST・SameSite・Referer の送出）へ吸収。closure `forms-get`・`forms-post`・`referer` を [`GLOSSARY`](../GLOSSARY.md) へ。
 > 前提 doc: [`architecture/02 §5.5`](../architecture/02_hal_contract.md)（意図的逸脱とセキュリティ境界）・§6（RequestSpec と由来）・[`04_backlog`](04_backlog.md)「SameSite 判定・third-party 制限」「サイトごとの制御の残り」④・「戻るの境界付き Document キャッシュ」（POST の再訪）。
@@ -31,12 +31,23 @@
 ### 2.3 `referer` — Referer の送出
 
 - 今は送らない（追跡の面が最も小さい）。送らないと困るのは、画像の直リンク防止（Referer が自サイトでない画像要求を拒む）と、サーバ側の CSRF 検査（Referer か Origin を見る）。
-- `RequestSpec` に `Source::Referer` の値を作る経路を足し、`about:network` で見えるようにする（由来の表示は既にある）。送る範囲は裁定待ち（§3）。
+- `RequestSpec` に `Source::Referer` の値を作る経路を足し、`about:network` で見えるようにする（由来の表示は既にある）。送る範囲は §3。
 
-## 3. 判断（裁定待ち） [2026-12-5-forms-referer]
+## 3. 判断 [2026-12-12-forms-referer-decided]
 
-- フォームをどこまで入れるか: [`pending-decision/T-28-1.md`](../../../pending-decision/T-28-1.md)（推奨: `forms-get` を先に入れ、`forms-post` は SameSite とまとめて次の段で）。
-- Referer をどこへ送るか: [`pending-decision/T-28-2.md`](../../../pending-decision/T-28-2.md)（推奨: 同じサイト〔`site_key` が同じ〕には fragment を除いた URL、別サイトには送らない）。
+2026-12-05 に裁定待ち（T-28-1・T-28-2）として起票し、2026-12-12 に Claude が標準を調べて決めた（user 指示「標準や資料を調べて、自分で判断できるなら進めて」。経緯と根拠の全文は [`docs/Task.md`](../../Task.md) T-28）。
+
+- フォームは **`forms-get` を先に入れ、`forms-post` は SameSite とまとめて次の段で**。GET の送信は HTML Standard の form submission で「action の URL の query を書き換えて navigate する」だけで、Net の trait も CSRF の面も変えない。
+- Referer は **一般のブラウザの既定（`strict-origin-when-cross-origin`・W3C Referrer Policy §3）より常に少なく送る**:
+
+  | 要求の宛先（その hop の URL） | 送るもの |
+  |---|---|
+  | 同じ origin | 参照元の URL（fragment・userinfo を除く） |
+  | 同じサイト（`site_key` が同じ）の別 origin | 参照元の origin だけ（`https://www.example.jp/`） |
+  | 別サイト | 送らない |
+  | 参照元が https で宛先が http | 送らない |
+
+  redirect の各 hop で、その hop の URL に対して判定し直す。起票時の推奨（同じサイトには URL 全体）は、同じサイトの別 origin へ既定のブラウザより多く渡すので採らなかった。直リンク防止はふつう Referer のホストを見るので origin で足りる。ページの `Referrer-Policy`・`<meta name=referrer>` は当面読まない（読むなら「より絞る」向きだけを効かせる）。
 
 ## 4. 検証の方針 [2026-12-5-forms-referer]
 

@@ -26,23 +26,23 @@
 ### T-27 same-site の redirect で、外した cookie が jar から付け直る件
 
 - status: `open`
-- blockedBy: `user`
+- blockedBy: `—`
 - order: 11
-- pending: [`pending-decision/T-27-1.md`](../pending-decision/T-27-1.md)（「cookie 無しで再送」の後、同じサイト内の redirect でも cookie を付けないようにするか）
 - 本文: 04_backlog「サイトごとの制御の残り」⑤。T-24 で、付け直った cookie は `about:network` の hop ごとの表示で見えるようになった。
-- 受入: 裁定に沿って書く
+- 判断 2026-12-12（Claude・user 指示「標準を調べて自分で判断できるなら進めて」で T-27-1 を閉じた）: **B＝再送の連鎖では後続の hop も cookie を付けず、応答の Set-Cookie も jar に保存しない。** 根拠は Fetch Standard: 「cookie 無しで再送」は credentials mode "omit" に当たる。redirect は同じ request で main fetch をやり直すので mode は連鎖の全 hop に残り、HTTP-network-or-cache fetch の includeCredentials は各 hop で false になる（Cookie を付けない）。HTTP-network fetch は Set-Cookie の保存を「includeCredentials が true なら」に限る。起票時の推奨 A（保存は続ける）は、再送の応答がログイン中の cookie を上書き・削除して**元のログイン状態を壊し得る**ので採らない（「ログインしていない状態ならどう見えるか」を見る用途で、見ただけで状態が変わるのは逆）
+- 受入: ①再送の連鎖で same-site の 2 hop 目に Cookie が付かない（wire で確認）②再送の応答の Set-Cookie が jar に入らない ③通常の閲覧（再送でない取得）の cookie の送受は変わらない ④`tools/check.sh` 通過
 - SoT: architecture/02 §6.4
 
 ### T-11 blacklist の作成 UI（P2 policy-panel の残）
 
 - status: `open`
-- blockedBy: `user`
+- blockedBy: `—`
 - order: 18
-- pending: [`pending-decision/T-11-1.md`](../pending-decision/T-11-1.md)（明示の「全取得」でも blacklist を守るか）
 - 本文: `add_blacklist_url`／`promotion_suggestions` に production の呼び手が無い。あわせて「ユーザー明示の全取得が blacklist を上書きする」非対称を再判断する（両 shell 対称）。
 - 受入: ①両 shell で、表示中のページの画像をブロック・一覧から外す・昇格提案を適用できる（同じ pagemin のページ）②ブロックした URL を自動取得が取らない（wire で確認）③全取得の扱いが裁定どおり ④`tools/check.sh` 通過 ⑤実機でパネルの「ブロック」から操作できる
 - SoT: architecture/02 §6.5・roadmap/22
 - 状態 2026-12-05: ①②④⑤は済み。③は裁定待ち（T-11-1）。
+- 判断 2026-12-12（Claude・T-11-1 を閉じた）: **A＝「全取得」（host の Cmd+I・Android の「全取得」・「常に全取得」の ON 化）は blacklist を守る。1 枚ずつのタップ取得は blacklist に関わらず取る。** 標準の決めは無い（利用者の設定の解釈の問題）。先例の uBlock Origin は、ブロックした要求を利用者が個別に許可するまで一切通さず、「まとめて許可」の操作はフィルタを素通りしない。blacklist は利用者自身の明示の決定で、「全取得」はそれを 1 件ずつ覆す意図までは持たない。1 枚だけ見たいときの逃げ道はタップ取得に残る
   - 作ったもの: 内部ページ `about:blocklist`（`pagemin::blocklist`）。開いた時点のページを対象（host と画像候補）として shell が控え、決定リンク `about:block/<add|remove|promote>/<idx>` の後も控えを使う。shellmin に `remove_blacklist_at`・`apply_promotion`（覆われる `Exact` を消す）を足した。入口は host が Cmd+J、Android がパネルの「ブロック」
   - 一覧ページには「全取得とタップの 1 枚取得はブロックに関わらず取得する」と今の挙動を書いた。裁定で変えたら文言も直す
 - 実測 2026-12-05: shellmin `remove_blacklist_at_and_prune`・`apply_promotion_drops_covered_exacts`、pagemin の blocklist 5 件、shell-host `blocklist_links_work_on_host`、hal-android `blocklist_add_is_respected_by_autofetch_on_the_wire`（ブロックした `ads.png` を再起動後の自動取得が取らない）が通過。控えの使い回しを外すミュータントは host のテストが検出（Android は決定後に内部再ナビで戻るので控えを取り直さない）
@@ -104,12 +104,22 @@
 - 判断 2026-12-12（user 指示「ADB＋screenshot などで自分で確かめて」）: shell-host は Mac の窓なので ADB は使えない。代わりに shell-host に自動操作を足した（`LB_AUTOSHOT=<命令の file>`・`LB_AUTOSHOT_OUT=<dir>`。命令の例は `tools/autoshot/t30_long.txt`。命令は `nav`・`wait_loaded`・`scroll`・`scroll_to`・`click_anchor`・`click_href`・`shot`・`exit`）。`shot` は窓へ出すのと**同じ関数**（`compose_window`）で組んだ画素を書くので、画面収録の権限なしに UI の本当の経路（帯の描き直し・クリック・worker の待ち）を撮れる。④用に検証サーバへ `/slow`（既定 5 秒待って返す）を足した
 - 結果 2026-12-12（1800×1400・倍率 2）: ①〜④すべて ✅。①`scroll_to end` で scroll=max=40030・緑の「END」が写る ③`click_anchor`（「末尾へ」）で scroll=40030 へ飛び、「END」が写る ②3000・3000・9000・−7000 px の一気のスクロールの直後に撮って、ページ部の白一色の行の最長は 73 行（段落の間）④`/slow?s=6` を押して読込中（ツールバーに「[読込中]」）の間に 5000・−12000 px スクロールしても描ける（同じく最長 73 行）。**負の対照**: 帯の描き直しを止めた版では、②④の 6 枚がページ部全面白（1340/1340 行）になり、物差しが欠陥を拾うことを確かめた（①③の 2 枚は、初回の移動の結果が遅れて届いて帯が作り直され、負の対照でも白くならなかった＝①③は scroll 値と「END」の写りで判定した）
 
+### T-32 ブロックの縦マージンの相殺（CSS 2.1 §8.3.1）
+
+- status: `open`
+- blockedBy: `—`
+- order: 12
+- 本文: T-20-1 の判断（T-20 の本文）。engine はブロックの縦マージンを足し算で積むので、`p` の段落が続くと間がブラウザの約 2 倍になる。§8.3.1 のうち float・clearance に関わらない部分を入れる: 隣り合う兄弟・親（border・padding・高さの指定が無いとき）と最初/最後の子・空のブロックの上下。負のマージンは「正の最大＋負の最小（絶対値の最大）」。ルート要素（`html`）と、新しい block formatting context を作る箱（table のセル・`overflow` が visible でない箱）は子と相殺しない
+- 受入: ①layout の単体テスト（兄弟・親子・空・負・border で止まる）②WPT css/CSS2 reftest の一致数が 122 から増え、`conformance.sh` の下限を上げる③画像の取得前後でレイアウトが跳ねない約束（architecture/01 §9）のテストが通る ④`tools/check.sh` 通過 ⑤architecture/01 §4 に書く
+- SoT: architecture/01 §4
+
 ### T-28 フォーム・POST と Referer
 
 - status: `open`
-- blockedBy: `user`
+- blockedBy: `—`
 - order: 23
-- pending: [`pending-decision/T-28-1.md`](../pending-decision/T-28-1.md)（フォームを GET の検索窓だけ先に入れるか、POST まで一度に入れるか）・[`pending-decision/T-28-2.md`](../pending-decision/T-28-2.md)（Referer をどこへ送るか）
+- 判断 2026-12-12（Claude・T-28-1 を閉じた）: **A＝GET で送るフォームを先に入れ、POST は SameSite の判定とまとめて次の段で。** GET の送信は HTML Standard の form submission で「action の URL の query を書き換えて navigate する」だけで、`hal::Net` の trait も CSRF の面も変えない。POST は architecture/02 §5.5 の再訪（SameSite・third-party）と「戻る・再読み込みで再送しない」をまとめて入れる必要があり、段を分けた方が検証しやすい
+- 判断 2026-12-12（Claude・T-28-2 を閉じた）: **起票時の選択肢のどれでもなく「一般のブラウザの既定（`strict-origin-when-cross-origin`）より常に少なく送る」規則にする**: 同じ origin には URL（fragment と userinfo を除く）・同じサイトの別 origin には origin だけ・別サイトには送らない・https から http へは送らない。redirect の各 hop で、その hop の URL に対して判定し直す。根拠: Referrer Policy の既定は `strict-origin-when-cross-origin`（W3C Referrer Policy §3・Fetch main fetch）。推奨だった A は「同じサイトの別 origin に URL 全体」を送り、既定のブラウザより**多く**渡す場合がある（例: `www.example.jp/news/1?q=…` の path と query が `img.example.jp` へ）。直リンク防止はふつう Referer のホストを見るので origin で足り、自サイトの CSRF 検査も同じ origin の送信なら URL 全体が届く。別サイトに何も渡さないのは「最小送出」（DEVELOPMENT §1.2）どおりで、既定のブラウザより少ない。ページの `Referrer-Policy`・`<meta name=referrer>` は当面読まない（読むなら「より絞る」向きだけを効かせる）
 - 本文: T-12 から分けた。フォーム部品・GET の送信・POST（`hal::Net` の trait の変更と SameSite の判定）・Referer の送出。設計の枠は [`roadmap/27`](design/roadmap/27_forms_referer.md)。
 - 受入: 裁定に沿って roadmap/27 の closure ごとに書く
 - SoT: roadmap/27・architecture/02 §5.5・§6
@@ -128,7 +138,7 @@
 - SoT: README・DEVELOPMENT §2.1
 - 裁定 2026-12-04 user: 「作って」（LICENSE を置く）
 - 結果 2026-12-04: `LICENSE`（MIT・Copyright (c) 2026 milky-sun。著作権者は commit の作者・年は初 commit の 2026-07-16）を置いた。uBlock の写しは**残し**、MIT の対象外（GPL-3.0・同梱の `LICENSE.txt`）であることを `LICENSE` 末尾・README・`docs/reference/README.md`（新設の目録）に明記した。crate と APK には取り込まれていない（`crates`・`android`・`tools` に uBlock への参照 0 件・設計の参照は roadmap/23 の 1 か所だけ）。DEVELOPMENT §2.1 の routing に `docs/reference/` の行を足した
-- pending: [`pending-decision/T-13-1.md`](../pending-decision/T-13-1.md)（uBlock の写し・1049 ファイル・15MB を repo から外してリンクだけにするか。今は外していない）
+- 判断 2026-12-12（Claude・T-13-1 を閉じた）: **B＝作業木から外し、upstream へのリンクと版だけにする。履歴は書き換えない。** 起票時の推奨は「今は非公開なので残し、公開する時点で B」だったが、確かめると origin（GitHub）は**既に公開**だった（認証なしの `git ls-remote` が通る）。写しは GPL-3.0 の同梱で配布の違反ではないが、MIT の repo に同居すると取り違える余地が残るので、推奨の条件どおり B にした。履歴からも消す C（`git filter-repo`＋force push）は取り消せず他の clone と食い違うので、Claude はしない（要るなら user が決める）
 
 ### T-14 検証済みの roadmap（06・20・21・22・23）を Repo 接地で状態更新し architecture へ昇格する
 
@@ -159,7 +169,7 @@
 - 結果 2026-12-05:
   - 計測器: `tools/conformance/src/bin/reftest.rs`（WPT `css/CSS2` の reftest。テストと参照を engine で CSS 幅 800・倍率 1 で描き、800×600 を画素で比べる。書体は全テスト Ahem）。範囲は engine の対応セットだけでできたテスト（非対応プロパティ・`>` `+` `~` `:` `[` `*`・@font-face 以外の @ 規則・script・flags=http は範囲外。EOF で閉じていないブロックの中身も調べる）。`conformance.sh` に組み込み、下限を固定した。範囲外は 6,305 件のうち 6,092 件（多い理由: 非対応セレクタ 3,951・height 3,726・position 1,421・font 1,289）
   - 直したもの（バグ・すべてこの task で直した）: css ①区切りを文字列・エスケープ・入れ子の外だけにする（`color{;color:red}`・`\/*`）②構文として無効なセレクタ（`body,,div`・`#1digit`・`.6ident`）でルールごと捨てる ③識別子のエスケープの復号 ④改行で閉じた文字列・`! fail` の宣言を捨てる ⑤EOF で括弧を閉じる。style ⑥長さの単位 ex・in・cm・mm・pt・pc と font-size: 0 ⑦rgb() の百分率とクランプ・`# ff0000` の拒否 ⑧font-weight の不正な値と明示の `inherit` ⑨グループの詳細度を「マッチしたうちの最大」に
-  - 残りの不一致 91 件の分類（すべて宣言済みの簡略か範囲の外の前提）: **縦の間隔だけ違う 61 件**（マージンの相殺をしない。syntax 43・selectors 15・cascade 2・media 1。修正が当たって色が合ったテストの多くがここへ移った）→ 裁定待ち T-20-1。そのほか 30 件: display の inline-block・table-*（box-display 5・color/font-family-applies-to 11・normal-flow 3・visuren 1）・block-in-inline と split-inner-inline 2・背景画像 `url()` 5・text-indent の参照（参照側が非対応の寸法を使う）2・XHTML の大文字小文字の区別 1（case-sensitive-007＝engine は全文書を HTML として読む）
+  - 残りの不一致 91 件の分類（すべて宣言済みの簡略か範囲の外の前提）: **縦の間隔だけ違う 61 件**（マージンの相殺をしない。syntax 43・selectors 15・cascade 2・media 1。修正が当たって色が合ったテストの多くがここへ移った）→ 裁定待ちだった T-20-1（2026-12-12 に入れると判断・T-32）。そのほか 30 件: display の inline-block・table-*（box-display 5・color/font-family-applies-to 11・normal-flow 3・visuren 1）・block-in-inline と split-inner-inline 2・背景画像 `url()` 5・text-indent の参照（参照側が非対応の寸法を使う）2・XHTML の大文字小文字の区別 1（case-sensitive-007＝engine は全文書を HTML として読む）
   - Acid1/Acid2 を `render_fixture` で 1 枚ずつ撮った（画像は repo に入れない）。Acid1: float を持たないので箱が縦に積まれる（色・枠・余白・文字は出る）。Acid2: 顔は描けない（position・float・height・`:hover` などが非対応）。赤い面と「ERROR」が見え、全体像の目安としては「CSS2.1 の配置モデルの大半が無い」状態
 - 実測 2026-12-05: 範囲内 213 件のうち一致 122（計測開始時 83・単位の修正で 118・構文の修正で 122）・panic 0・2 秒超 0。`tools/check.sh`・`tools/conformance.sh` 通過
-- pending: [`pending-decision/T-20-1.md`](../pending-decision/T-20-1.md)（ブロックの縦マージンの相殺を入れるか）
+- 判断 2026-12-12（Claude・T-20-1 を閉じた）: **A＝CSS 2.1 §8.3.1 のうち float・clearance に関わらない部分（兄弟・親と最初/最後の子・空のブロック・負のマージン）の相殺を入れる。** 標準そのものの規則で、相殺しないのは engine の簡略にすぎない。実装は T-32
