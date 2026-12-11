@@ -78,6 +78,21 @@ pub struct Document {
     pub loaded_by_url: alloc::collections::BTreeMap<String, Option<usize>>,
     /// デコード済み RGBA の累積バイト（MAX_DECODED_IMAGE_BYTES の会計・dedup 後）
     pub decoded_bytes: usize,
+    /// 文書ごとの通し番号（作るたびに変わる）。フォーム部品の node（arena index）は文書を
+    /// 跨ぐと別の要素を指すので、[`ControlRef`] がこの番号と組になり、違う文書では効かない
+    pub serial: u32,
+}
+
+/// 文書の通し番号の元（プロセスで 1 つ。Engine が複数あっても重ならない）
+static DOC_SERIAL: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
+
+/// フォーム部品の指し先: 文書の通し番号と部品の node の組（architecture/01 §4 forms-get）。
+/// shell はクリック時に [`ControlArea::target`] で受け取り、そのまま engine へ返す。
+/// 読込中や戻った後など、その間に文書が替わっていれば engine は何もしない
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ControlRef {
+    pub doc: u32,
+    pub node: usize,
 }
 
 /// render の出力（GLOSSARY: Frame）
@@ -139,6 +154,9 @@ pub struct Page {
     pub controls: Vec<ControlArea>,
     /// レイアウトの高さの上限で切ったか
     pub truncated: bool,
+    /// 元の文書の通し番号（[`Document::serial`]）。shell が「クリックしたときの文書」を
+    /// worker へ伝えるのに使う（その間に文書が替わったかを確かめる）
+    pub doc: u32,
     /// 作ったときの画像ストアの写し（`Arc` の複製だけで画素は複写しない）。帯の描画は
     /// これを読むので、`Page` だけで描ける（Document を持たないスレッドでも描ける）
     images: Vec<Arc<imagedec::RgbaImage>>,
@@ -161,9 +179,18 @@ impl Page {
 #[derive(Debug, Clone)]
 pub struct ControlArea {
     pub rect: Rect,
-    /// 部品の dom arena index（[`Engine::activate_control`] などに渡す）
+    /// 部品の dom arena index
     pub node: usize,
+    /// 部品の文書の通し番号（[`Document::serial`]）
+    pub doc: u32,
     pub kind: layout::ControlKind,
+}
+
+impl ControlArea {
+    /// [`Engine::activate_control`] などに渡す指し先
+    pub fn target(&self) -> ControlRef {
+        ControlRef { doc: self.doc, node: self.node }
+    }
 }
 
 /// 未取得画像プレースホルダの hit 領域（architecture/01 §9）。
@@ -324,6 +351,7 @@ impl Engine {
             img_load: alloc::collections::BTreeMap::new(),
             loaded_by_url: alloc::collections::BTreeMap::new(),
             decoded_bytes: 0,
+            serial: DOC_SERIAL.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
         }
     }
 
@@ -411,6 +439,7 @@ impl Engine {
             .map(|c| ControlArea {
                 rect: c.rect,
                 node: c.node,
+                doc: doc.serial,
                 kind: c.kind,
             })
             .collect();
@@ -441,6 +470,7 @@ impl Engine {
             image_areas,
             controls,
             truncated: wanted > MAX_LAYOUT_HEIGHT_PX,
+            doc: doc.serial,
             images: doc.images.clone(),
         }
     }
@@ -1065,6 +1095,48 @@ mod tests {
             }
             Err(NetError::Dns)
         }
+    }
+
+    /// 参照元を記録する Net（Referer の配線・roadmap/27 §3）
+    #[allow(clippy::type_complexity)]
+    struct RefNet {
+        log: RefCell<Vec<(String, Option<String>)>>,
+    }
+    impl Net for RefNet {
+        fn fetch(&self, url: &str) -> Result<Response, NetError> {
+            self.fetch_from(url, None)
+        }
+        fn fetch_from(&self, url: &str, referrer: Option<&str>) -> Result<Response, NetError> {
+            self.log.borrow_mut().push((String::from(url), referrer.map(String::from)));
+            let (ct, body) = if url.ends_with(".css") {
+                ("text/css", "p{color:red}")
+            } else {
+                ("text/html", "<link rel=stylesheet href=s.css><p>x</p>")
+            };
+            Ok(Response {
+                body: body.as_bytes().to_vec(),
+                final_url: String::from(url),
+                content_type: Some(String::from(ct)),
+            })
+        }
+    }
+
+    /// `load_from` は参照元を本体の取得へ、文書の CSS は文書の最終 URL を参照元にして渡す
+    #[test]
+    fn load_from_passes_referrer_and_css_uses_document_url() {
+        let net = RefNet { log: RefCell::new(Vec::new()) };
+        let mut e = Engine::new();
+        e.load_from("https://ex.jp/dir/p", Some("https://prev.jp/x"), &net).unwrap();
+        e.load("https://ex.jp/dir/q", &net).unwrap();
+        assert_eq!(
+            *net.log.borrow(),
+            alloc::vec![
+                (String::from("https://ex.jp/dir/p"), Some(String::from("https://prev.jp/x"))),
+                (String::from("https://ex.jp/dir/s.css"), Some(String::from("https://ex.jp/dir/p"))),
+                (String::from("https://ex.jp/dir/q"), None),
+                (String::from("https://ex.jp/dir/s.css"), Some(String::from("https://ex.jp/dir/q"))),
+            ]
+        );
     }
 
     fn load_font_bytes() -> Option<Vec<u8>> {

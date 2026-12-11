@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use dom::{Dom, NodeId, NodeKind};
 use urlmin::Url;
 
-use crate::{Document, Engine};
+use crate::{ControlRef, Document, Engine};
 
 /// [`Engine::activate_control`] の結果＝shell がすること。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +61,24 @@ fn is_text_like(ty: &str) -> bool {
     !matches!(
         ty,
         "hidden" | "submit" | "reset" | "button" | "image" | "file" | "checkbox" | "radio"
+    )
+}
+
+/// 指し先の部品（文書が替わっていれば None＝何もしない）
+fn node_of(doc: &Document, at: ControlRef) -> Option<NodeId> {
+    if at.doc != doc.serial {
+        return None;
+    }
+    doc.dom.id(at.node)
+}
+
+/// implicit submission を妨げる欄の type（HTML Standard §4.10.21.2。既定ボタンが無い form で
+/// これが 2 つ以上あれば Enter で送らない）
+fn blocks_implicit(ty: &str) -> bool {
+    matches!(
+        ty,
+        "text" | "search" | "url" | "tel" | "email" | "password" | "date" | "month" | "week"
+            | "time" | "datetime-local" | "number"
     )
 }
 
@@ -258,10 +276,11 @@ fn submission(doc: &Document, form: NodeId, submitter: Option<NodeId>) -> Contro
             .or_else(|| attr(dom, form, name))
             .map(String::from)
     };
+    // 不正な値の既定は GET（HTML Standard の method 属性）。post と dialog は送らない
     let method = pick("method", "formmethod")
         .map(|m| m.trim().to_ascii_lowercase())
         .unwrap_or_else(|| String::from("get"));
-    if method != "get" {
+    if method == "post" || method == "dialog" {
         return ControlAction::Unsupported;
     }
     let Some(base) = Url::parse(&doc.final_url) else {
@@ -269,7 +288,8 @@ fn submission(doc: &Document, form: NodeId, submitter: Option<NodeId>) -> Contro
     };
     let action = pick("action", "formaction").unwrap_or_default();
     let action = action.trim();
-    // urlmin は未知の scheme（`javascript:` など）を相対パスとして解決するので、先に弾く
+    // 別の scheme（`javascript:`・`mailto:` など）は送らない。urlmin も同じ scheme 以外は
+    // 解決しないが、「送らない」を form の側でも明示しておく（resolve の挙動に頼らない）
     if foreign_scheme(action) {
         return ControlAction::Unsupported;
     }
@@ -291,8 +311,8 @@ fn submission(doc: &Document, form: NodeId, submitter: Option<NodeId>) -> Contro
 impl Engine {
     /// フォーム部品を押した／タップした（`Page::control_at` の node）。shell は結果の
     /// [`ControlAction`] に従う。チェック・ラジオはここで状態を変える（`Changed`）。
-    pub fn activate_control(&self, doc: &mut Document, node: usize) -> ControlAction {
-        let Some(id) = doc.dom.id(node) else {
+    pub fn activate_control(&self, doc: &mut Document, at: ControlRef) -> ControlAction {
+        let Some(id) = node_of(doc, at) else {
             return ControlAction::None;
         };
         if is_disabled(&doc.dom, id) {
@@ -334,6 +354,8 @@ impl Engine {
                         ControlAction::Changed
                     }
                     "hidden" | "image" | "file" | "reset" | "button" => ControlAction::None,
+                    // readonly は編集できない（送信には入る）
+                    _ if attr(&doc.dom, id, "readonly").is_some() => ControlAction::None,
                     _ => ControlAction::EditText {
                         value: String::from(attr(&doc.dom, id, "value").unwrap_or("")),
                         password: ty == "password",
@@ -361,21 +383,28 @@ impl Engine {
 
     /// 文字入力の値を変える（[`ControlAction::EditText`] の後）。文字入力でなければ false。
     /// 改行は落とす（1 行の入力）
-    pub fn set_control_value(&self, doc: &mut Document, node: usize, value: &str) -> bool {
-        let Some(id) = doc.dom.id(node) else {
+    pub fn set_control_value(&self, doc: &mut Document, at: ControlRef, value: &str) -> bool {
+        let Some(id) = node_of(doc, at) else {
             return false;
         };
-        if element_name(&doc.dom, id) != Some("input") || !is_text_like(&input_type(&doc.dom, id)) {
+        if element_name(&doc.dom, id) != Some("input")
+            || !is_text_like(&input_type(&doc.dom, id))
+            || attr(&doc.dom, id, "readonly").is_some()
+        {
             return false;
         }
-        let v: String = value.chars().filter(|&c| c != '\r' && c != '\n').collect();
+        // maxlength（文字数）を超えた分は落とす
+        let max = attr(&doc.dom, id, "maxlength")
+            .and_then(|m| m.trim().parse::<usize>().ok())
+            .unwrap_or(usize::MAX);
+        let v: String = value.chars().filter(|&c| c != '\r' && c != '\n').take(max).collect();
         doc.dom.set_attr(id, "value", &v);
         true
     }
 
     /// `select` の選択肢を選ぶ（[`ControlAction::Choose`] の index）。範囲外なら false
-    pub fn select_option(&self, doc: &mut Document, node: usize, index: usize) -> bool {
-        let Some(id) = doc.dom.id(node) else {
+    pub fn select_option(&self, doc: &mut Document, at: ControlRef, index: usize) -> bool {
+        let Some(id) = node_of(doc, at) else {
             return false;
         };
         if element_name(&doc.dom, id) != Some("select") {
@@ -392,16 +421,45 @@ impl Engine {
         true
     }
 
-    /// 文字入力で確定した（Enter）ときの送信（HTML Standard の implicit submission）。
-    /// 部品の form を送信ボタン無しで送る。form の外の部品・未対応の method は
-    /// `None`・`Unsupported`
-    pub fn submit_form(&self, doc: &Document, node: usize) -> ControlAction {
-        let Some(id) = doc.dom.id(node) else {
+    /// 文字入力で確定した（Enter）ときの送信（HTML Standard §4.10.21.2 implicit submission）。
+    /// form に**既定ボタン**（文書順で最初の送信ボタン）があれば、それを押したのと同じ
+    /// （name=value が entry に入り、`formmethod`・`formaction` が効く。disabled なら送らない）。
+    /// 既定ボタンが無いときは、implicit submission を妨げる欄が 1 つのときだけ送る。
+    /// form の外の部品・送らないときは `None`、未対応の method・既定ボタンが画像なら `Unsupported`
+    pub fn submit_form(&self, doc: &Document, at: ControlRef) -> ControlAction {
+        let dom = &doc.dom;
+        let Some(id) = node_of(doc, at) else {
             return ControlAction::None;
         };
-        match form_of(&doc.dom, id) {
-            Some(f) => submission(doc, f, None),
-            None => ControlAction::None,
+        let Some(f) = form_of(dom, id) else {
+            return ControlAction::None;
+        };
+        let mine: Vec<NodeId> =
+            descendants(dom, f).into_iter().filter(|&c| form_of(dom, c) == Some(f)).collect();
+        let default_button = mine.iter().copied().find(|&c| {
+            is_submit_button(dom, c)
+                || (element_name(dom, c) == Some("input") && input_type(dom, c) == "image")
+        });
+        match default_button {
+            Some(b) if is_disabled(dom, b) => ControlAction::None,
+            // 画像の送信ボタン（座標を送る）は未対応
+            Some(b) if element_name(dom, b) == Some("input") && input_type(dom, b) == "image" => {
+                ControlAction::Unsupported
+            }
+            Some(b) => submission(doc, f, Some(b)),
+            None => {
+                let blocking = mine
+                    .iter()
+                    .filter(|&&c| {
+                        element_name(dom, c) == Some("input") && blocks_implicit(&input_type(dom, c))
+                    })
+                    .count();
+                if blocking > 1 {
+                    ControlAction::None
+                } else {
+                    submission(doc, f, None)
+                }
+            }
         }
     }
 }
@@ -417,13 +475,29 @@ mod tests {
         (e, d)
     }
 
-    fn find(d: &Document, pred: impl Fn(&dom::Element) -> bool) -> usize {
-        (0..d.dom.node_count())
+    fn find(d: &Document, pred: impl Fn(&dom::Element) -> bool) -> ControlRef {
+        let node = (0..d.dom.node_count())
             .find(|&i| {
                 let id = d.dom.id(i).unwrap();
                 matches!(&d.dom.node(id).kind, NodeKind::Element(e) if pred(e))
             })
-            .expect("要素が無い")
+            .expect("要素が無い");
+        ControlRef { doc: d.serial, node }
+    }
+
+    /// 別の文書（読込中に替わった・戻った）の指し先では何もしない（レビュー M-2）
+    #[test]
+    fn control_ref_of_another_document_does_nothing() {
+        let (e, mut a) = doc(r#"<form action=/a><input name=q value=x><input type=submit></form>"#);
+        let (_, mut b) = doc(r#"<form action=/b><input name=q value=y><input type=submit></form>"#);
+        assert_ne!(a.serial, b.serial);
+        let qa = find(&a, |el| el.attr("name") == Some("q"));
+        let go_a = find(&a, |el| el.attr("type") == Some("submit"));
+        // 同じ形の文書なので node は同じ index だが、b には効かない
+        assert_eq!(e.activate_control(&mut b, go_a), ControlAction::None);
+        assert!(!e.set_control_value(&mut b, qa, "leak"));
+        assert_eq!(e.submit_form(&b, qa), ControlAction::None);
+        assert_eq!(e.activate_control(&mut a, go_a), ControlAction::Navigate(String::from("https://ex.jp/a?q=x")));
     }
 
     #[test]
@@ -458,12 +532,62 @@ mod tests {
         let go = find(&d, |el| el.attr("name") == Some("go"));
         let want = "https://ex.jp/search?lang=ja&q=rust+%E8%A8%80%E8%AA%9E&c1=on&s=b&go=%E6%A4%9C%E7%B4%A2";
         assert_eq!(e.activate_control(&mut d, go), ControlAction::Navigate(want.to_string()));
-        // Enter での送信は送信ボタンの entry を含まない
+        // Enter での送信は既定ボタン（最初の送信ボタン＝go）を押したのと同じ
+        assert_eq!(e.submit_form(&d, q), ControlAction::Navigate(want.to_string()));
+    }
+
+    /// implicit submission（HTML Standard §4.10.21.2）: 既定ボタンの formmethod が効く
+    /// （POST のログインフォームで Enter を押してもパスワードを URL に乗せない）・disabled の
+    /// 既定ボタンなら送らない・既定ボタンが無く妨げる欄が 2 つなら送らない・1 つなら送る
+    #[test]
+    fn enter_acts_as_default_button_or_not_at_all() {
+        let (e, d) = doc(
+            r#"<form action=/login><input name=u value=a><input type=password name=pw value=s>
+               <button formmethod=post>Login</button></form>"#,
+        );
+        let pw = find(&d, |el| el.attr("name") == Some("pw"));
+        assert_eq!(e.submit_form(&d, pw), ControlAction::Unsupported);
+        let (e, d) = doc(
+            r#"<form action=/s><input name=q value=a><input type=submit disabled name=g value=1>
+               <input type=submit name=h value=2></form>"#,
+        );
+        let q = find(&d, |el| el.attr("name") == Some("q"));
+        assert_eq!(e.submit_form(&d, q), ControlAction::None);
+        let (e, d) = doc(r#"<form action=/s><input name=a><input type=password name=b></form>"#);
+        let a = find(&d, |el| el.attr("name") == Some("a"));
+        assert_eq!(e.submit_form(&d, a), ControlAction::None);
+        let (e, d) = doc(r#"<form action=/s><input name=a value=1><input type=checkbox name=c></form>"#);
+        let a = find(&d, |el| el.attr("name") == Some("a"));
+        assert_eq!(e.submit_form(&d, a), ControlAction::Navigate(String::from("https://ex.jp/s?a=1")));
+        // 不正な method は GET（HTML Standard の既定）
+        let (e, d) = doc(r#"<form action=/s method=put><input name=a value=1></form>"#);
+        let a = find(&d, |el| el.name == "input");
+        assert_eq!(e.submit_form(&d, a), ControlAction::Navigate(String::from("https://ex.jp/s?a=1")));
+    }
+
+    /// readonly は編集できない（送信には入る）・maxlength を超えた分は落とす
+    #[test]
+    fn readonly_and_maxlength() {
+        let (e, mut d) = doc(
+            r#"<form action=/s><input name=r value=x readonly><input name=m maxlength=3></form>"#,
+        );
+        let r = find(&d, |el| el.attr("name") == Some("r"));
+        let m = find(&d, |el| el.attr("name") == Some("m"));
+        assert_eq!(e.activate_control(&mut d, r), ControlAction::None);
+        assert!(!e.set_control_value(&mut d, r, "y"));
+        assert!(e.set_control_value(&mut d, m, "あいうえ"));
         assert_eq!(
-            e.submit_form(&d, q),
-            ControlAction::Navigate(String::from(
-                "https://ex.jp/search?lang=ja&q=rust+%E8%A8%80%E8%AA%9E&c1=on&s=b"
-            ))
+            e.submit_form(&d, m),
+            ControlAction::None // 妨げる欄が 2 つ（r と m）で既定ボタン無し
+        );
+        let (e, mut d) = doc(
+            r#"<form action=/s><input name=r value=x readonly><input name=m maxlength=3><button>Go</button></form>"#,
+        );
+        let m = find(&d, |el| el.attr("name") == Some("m"));
+        assert!(e.set_control_value(&mut d, m, "あいうえ"));
+        assert_eq!(
+            e.submit_form(&d, m),
+            ControlAction::Navigate(String::from("https://ex.jp/s?r=x&m=%E3%81%82%E3%81%84%E3%81%86"))
         );
     }
 
@@ -534,6 +658,7 @@ mod tests {
         let q = find(&d, |el| el.attr("name") == Some("q"));
         assert_eq!(e.activate_control(&mut d, q), ControlAction::None);
         assert!(!e.set_control_value(&mut d, s, "x"), "送信ボタンは文字入力でない");
-        assert_eq!(e.activate_control(&mut d, 999_999), ControlAction::None);
+        let far = ControlRef { doc: d.serial, node: 999_999 };
+        assert_eq!(e.activate_control(&mut d, far), ControlAction::None);
     }
 }
