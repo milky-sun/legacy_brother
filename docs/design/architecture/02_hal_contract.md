@@ -1,6 +1,6 @@
 # HAL 契約 — OS 依存の境界 [2026-7-16-index]
 
-> 状態: 実3 検証済 · 最終更新: 2026-12-05 · SoT: このdoc（ホスト実装・HTTP 状態層〔§5〕・サイトごとのポリシーと送出の制御〔§6〕まで検証済〔Android 配線を含む〕。Android 実装の残りは roadmap/02 で育成中）
+> 状態: 実3 検証済 · 最終更新: 2026-12-12 · SoT: このdoc（ホスト実装・HTTP 状態層〔§5〕・サイトごとのポリシーと送出の制御〔§6〕まで検証済〔Android 配線を含む〕。Android 実装の残りは roadmap/02 で育成中）
 > **核心**: エンジンと shell が借りる OS 機能を trait に**列挙**し（＝「厳選 syscall」の実体）、実装をプラットフォームごとに差し替える。借り手は trait の向こうを一切知らない。
 > 全体像は [`00_overview.md`](00_overview.md)。呼び手（エンジン側）の契約は [`01 §engine API`](01_engine_pipeline.md)。
 
@@ -257,8 +257,8 @@ freshness・egress 分類はすべて既に no_std 純粋計算（fetchmin）で
 - `httpmin::spec` の no_std のデータ型。1 回の送出を method（今は GET だけ）・URL・query・headers で表し、各項目に**由来**（`Intrinsic`・`Cookie`・`QueryParam`・`Conditional`・`UserEdited`。`Referer` は将来の枠）を付ける。由来があるので、UI は「親ページが焼き込んだ param」「jar 由来の cookie」を分けて見せられる。
 - **wire への直列化は `build_spec` → `to_wire` の 1 か所**。未編集なら生の query をそのまま載せ（分解して組み直すと byte が変わり得る）、編集されたときだけ組み直す。**CR/LF などの wire 注入の検査は `to_wire` で毎回かける**（`UserEdited` は信頼できない入力）。非 ASCII の path・query はここでだけ percent-encode する（[`01 §7`](01_engine_pipeline.md)）。
 - 操作は純関数: `strip`（egress の「外して行く」）・`apply_edit`（今の UI が使うのは `DropParamAt` と cookie の除去）・`to_curl`（外部ツールへ渡す書き出し）。
-- **再送**は Net 実装の `fetch_spec(spec)`。最初の hop は spec を verbatim に送る。redirect で cross-site へ出たときは、ユーザーが外した cookie・param を付け直さない（same-site では jar から付け直る）。
-- **通信ログ**: fetch ごとに `RequestRecord`（最初の hop の spec・redirect の 2 hop 目以降に実際に送った spec〔egress の strip 後・jar の再付与込み＝wire と一致〕・status・サイズ・キャッシュの別・redirect の印）を `fetchmin::NetState` に残す（上限件数は Net 実装の構築時に決め、古いものから捨てる）。内部ページ `about:network` が一覧と再送のリンク（そのまま／cookie 無しで／param を外して）を出す。
+- **再送**は Net 実装の `fetch_spec(spec)`。最初の hop は spec を verbatim に送る。redirect で cross-site へ出たときは、ユーザーが外した param を付け直さない。**cookie を外した再送**（`strip`・`Edit::DropHeader("Cookie")` が `RequestSpec::omit_credentials` を立てる）は Fetch の credentials mode "omit" に当たり、same-site を含む**連鎖の全 hop で** jar の cookie を付けず、応答の Set-Cookie も jar に入れない（2026-12-12・T-27。以前は same-site の hop で jar から付け直っていた）。
+- **通信ログ**: fetch ごとに `RequestRecord`（最初の hop の spec・redirect の 2 hop 目以降に実際に送った spec〔egress の strip 後・jar から付けた cookie 込み＝wire と一致〕・status・サイズ・キャッシュの別・redirect の印）を `fetchmin::NetState` に残す（上限件数は Net 実装の構築時に決め、古いものから捨てる）。内部ページ `about:network` が一覧と再送のリンク（そのまま／cookie 無しで／param を外して）を出す。
 
 ### 6.5 画像の取得のサイトごとのポリシー [2026-12-5-site-policy][2026-12-5-resource-filter]
 

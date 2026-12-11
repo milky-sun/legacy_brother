@@ -25,12 +25,14 @@
 
 ### T-27 same-site の redirect で、外した cookie が jar から付け直る件
 
-- status: `open`
+- status: `done`（2026-12-12）
 - blockedBy: `—`
 - order: 11
 - 本文: 04_backlog「サイトごとの制御の残り」⑤。T-24 で、付け直った cookie は `about:network` の hop ごとの表示で見えるようになった。
 - 判断 2026-12-12（Claude・user 指示「標準を調べて自分で判断できるなら進めて」で T-27-1 を閉じた）: **B＝再送の連鎖では後続の hop も cookie を付けず、応答の Set-Cookie も jar に保存しない。** 根拠は Fetch Standard: 「cookie 無しで再送」は credentials mode "omit" に当たる。redirect は同じ request で main fetch をやり直すので mode は連鎖の全 hop に残り、HTTP-network-or-cache fetch の includeCredentials は各 hop で false になる（Cookie を付けない）。HTTP-network fetch は Set-Cookie の保存を「includeCredentials が true なら」に限る。起票時の推奨 A（保存は続ける）は、再送の応答がログイン中の cookie を上書き・削除して**元のログイン状態を壊し得る**ので採らない（「ログインしていない状態ならどう見えるか」を見る用途で、見ただけで状態が変わるのは逆）
 - 受入: ①再送の連鎖で same-site の 2 hop 目に Cookie が付かない（wire で確認）②再送の応答の Set-Cookie が jar に入らない ③通常の閲覧（再送でない取得）の cookie の送受は変わらない ④`tools/check.sh` 通過
+- 結果 2026-12-12: `RequestSpec` に `omit_credentials`（Fetch の credentials mode "omit"）を足した。立てるのは Cookie を外す編集（`strip` の `drop_cookies`・`Edit::DropHeader("Cookie")`）だけで、もともと Cookie の無い spec の「そのまま再送」は立てない（区別しないと、cross-site の AlwaysAllow 先へ cookie を運ぶ既存の契約まで変わる）。httpmin `fetch_with` は hop 0 の spec にこれが立っていれば連鎖の全 hop で jar を外す。両 shell は fetchmin の `fetch_spec` を通るので、どちらも同じに変わる。`about:network` の開示文・architecture/02 §6.4 を直した
+- 実測 2026-12-12: fetchmin `fetch_spec_nocookie_resend_omits_credentials_on_whole_chain`（hop 2 に Cookie なし・再送の応答の `Set-Cookie: sid=LOGGEDOUT` と `other=2` が jar に入らず、次の通常の取得で `sid=1` が付く）・`fetch_spec_asis_resend_without_cookie_still_uses_jar`・httpmin `dropping_cookie_sets_omit_credentials`。`opts.jar = None` を消す負の対照で前者が落ちる。旧 `fetch_spec_same_site_redirect_readds_cookie` は置き換え、`log_later_hops_match_wire` は omit でない再送に替えて「jar から付けた cookie が記録に出る」を保った
 - SoT: architecture/02 §6.4
 
 ### T-11 blacklist の作成 UI（P2 policy-panel の残）
