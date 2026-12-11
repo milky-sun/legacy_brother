@@ -366,10 +366,7 @@ pub fn fetch(
     fetch_from(store, jar, connector, now_unix, url, None, mode, log, egress)
 }
 
-/// [`fetch`] に参照元を添える（Referer・roadmap/27 §3）。`referrer` は要求を起こした文書の
-/// 最終 URL（リンク・フォームの移動、文書の CSS・画像）。None・http(s) 以外なら送らない。
-/// 送る値は redirect の各 hop で [`RefererPolicy`] が決め直す。キャッシュの鍵には入れない
-/// （fresh ヒットはネットに出ないので Referer も出ない）
+/// [`fetch`] に参照元を添える（トップレベルの GET の移動）。[`fetch_req`] の近道
 #[allow(clippy::too_many_arguments)]
 pub fn fetch_from(
     store: &mut dyn StateStore,
@@ -379,14 +376,50 @@ pub fn fetch_from(
     url: &str,
     referrer: Option<&str>,
     mode: Mode,
+    log: Option<&mut Vec<RequestRecord>>,
+    egress: Option<&mut EgressGuard>,
+) -> Result<FetchResponse, FetchError> {
+    let req = Req { url, initiator: referrer, top_level: true, post: None };
+    fetch_req(store, jar, connector, now_unix, &req, mode, log, egress)
+}
+
+/// 1 つの要求（roadmap/27 §3.1）
+#[derive(Debug, Clone, Copy)]
+pub struct Req<'a> {
+    pub url: &'a str,
+    /// 要求を起こした文書の最終 URL（リンク・フォームの移動、文書の CSS・画像）。Referer・
+    /// Origin・SameSite の判定の基準。None＝文書の無い移動（アドレスバー・ブックマーク・戻る）
+    pub initiator: Option<&'a str>,
+    /// トップレベルの移動（文書の取得）か。CSS・画像は false
+    pub top_level: bool,
+    /// POST の body と Content-Type。None なら GET
+    pub post: Option<(&'a [u8], &'a str)>,
+}
+
+/// 要求を送る（Referer・Origin・SameSite・POST を含む。roadmap/27 §3・§3.1）。
+/// Referer は redirect の各 hop で [`RefererPolicy`] が決め直す。参照元はキャッシュの鍵に入れない
+/// （fresh ヒットはネットに出ないので Referer も出ない）。POST はキャッシュを引かず・保存せず、
+/// 成功したらその URL の保存を無効にする（RFC 9111 §4.4）
+#[allow(clippy::too_many_arguments)]
+pub fn fetch_req(
+    store: &mut dyn StateStore,
+    jar: &mut Jar,
+    connector: &mut dyn Connector,
+    now_unix: u64,
+    req: &Req<'_>,
+    mode: Mode,
     mut log: Option<&mut Vec<RequestRecord>>,
     egress: Option<&mut EgressGuard>,
 ) -> Result<FetchResponse, FetchError> {
-    let referer = referrer.and_then(RefererPolicy::new);
+    let url = req.url;
+    let referer = req.initiator.and_then(RefererPolicy::new);
+    let initiator = req.initiator.and_then(Url::parse);
     jar.set_now(now_unix);
-    let keyed = cache::cache_key(url);
     let mut index = load_index(store);
     let mut index_dirty = false;
+    // POST はキャッシュを使わない。成功したらこの鍵の保存を消す（下）
+    let post_key = req.post.and_then(|_| cache::cache_key(url));
+    let keyed = if req.post.is_some() { None } else { cache::cache_key(url) };
 
     // lookup（hash 衝突は URL 照合で miss 扱い→上書きされる）
     let mut entry: Option<CacheEntry> = None;
@@ -447,6 +480,10 @@ pub fn fetch_from(
             egress: egress.map(|g| g as &mut dyn EgressHook),
             initial_spec: None,
             referer: referer.as_ref().map(|r| r as &dyn httpmin::RefererSource),
+            method: if req.post.is_some() { httpmin::spec::Method::Post } else { httpmin::spec::Method::Get },
+            body: req.post,
+            initiator: initiator.as_ref(),
+            top_level: req.top_level,
         },
     ) {
         Ok(r) => r,
@@ -544,6 +581,14 @@ pub fn fetch_from(
             capture.take(),
         );
         return Ok(res);
+    }
+
+    // POST の成功（2xx・3xx）はその URL の保存を無効にする（RFC 9111 §4.4）
+    if let Some((key, _)) = &post_key {
+        if res.status < 400 && drop_index(&mut index, key) {
+            store.remove(key);
+            index_dirty = true;
+        }
     }
 
     // 通常応答: 保存判定（architecture/02 §5.6 保存条件）
@@ -664,6 +709,7 @@ pub fn fetch_spec(
             egress: egress.map(|g| g as &mut dyn EgressHook),
             initial_spec: Some(&cleaned),
             referer: None, // 再送は spec が全て（Referer も spec に入っていれば載る）
+            ..FetchOptions::default()
         },
     ) {
         Ok(r) => r,
@@ -756,6 +802,7 @@ fn entry_to_response(e: &CacheEntry) -> FetchResponse {
         headers,
         body: e.body.clone(),
         final_url: e.url.clone(),
+        post_result: false,
     }
 }
 

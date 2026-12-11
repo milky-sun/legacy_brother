@@ -9,7 +9,6 @@
 //! - **tracking denylist**: 既知の代表集合を落とすヒューリスティック（網羅は不可能）。
 
 use alloc::string::String;
-use alloc::vec::Vec;
 
 use httpmin::EgressVerdict;
 use urlmin::Url;
@@ -193,41 +192,15 @@ impl httpmin::RefererSource for RefererPolicy {
     }
 }
 
-/// 同一登録ドメイン近似（PSL 不採用・誤分類は安全側 false=cross-site へ）。
-///
-/// host 完全一致 ∨ ドット境界付き dotted-suffix（`www.example.com` ⊃ `example.com`）。
-/// **素の `ends_with` は使わない**（`notevil.com`⊅`evil.com`）——`cookie.rs` の
-/// `domain_match` と同じドット境界ガードを双方向に適用。IP は等価のみ。
+/// 同一登録ドメイン近似（定義は `urlmin::same_site`。httpmin の SameSite・Origin の判定と
+/// 1 つに保つため urlmin に置いた・2026-12-12）
 pub fn same_site(a: &Url, b: &Url) -> bool {
-    let ha = a.host.as_str();
-    let hb = b.host.as_str();
-    if ha.eq_ignore_ascii_case(hb) {
-        return true;
-    }
-    if is_ip(ha) || is_ip(hb) {
-        return false; // IP は完全一致のみ same-site
-    }
-    dotted_suffix(ha, hb) || dotted_suffix(hb, ha)
+    urlmin::same_site(a, b)
 }
 
-/// host が base の dotted-suffix か（`host="www.example.com", base="example.com"` → true）。
-/// base は 2 ラベル以上（ドットを含む）＝bare TLD 一致（`foo.com` vs `com`）を弾く。
-fn dotted_suffix(host: &str, base: &str) -> bool {
-    host.len() > base.len()
-        && base.contains('.')
-        && host.ends_with(base)
-        && host.as_bytes()[host.len() - base.len() - 1] == b'.'
-}
-
-/// IPv4 dotted-quad か（IPv6 ブラケットは urlmin 非対応——roadmap/02 注記）。
-/// **cookie の domain 判定（`cookie.rs`）と same-site 判定の唯一の定義**——2 つが別基準に
-/// ずれると「cookie は IP 扱い・egress は名前扱い」の食い違いが生じるため 1 つに保つ。
+/// IPv4 dotted-quad か（定義は `urlmin::is_ip_host`）
 pub(crate) fn is_ip(host: &str) -> bool {
-    let parts: Vec<&str> = host.split('.').collect();
-    parts.len() == 4
-        && parts
-            .iter()
-            .all(|p| !p.is_empty() && p.len() <= 3 && p.bytes().all(|b| b.is_ascii_digit()))
+    urlmin::is_ip_host(host)
 }
 
 /// query に denylist の追跡パラメータが 1 つでも含まれるか（key 大小無視）。

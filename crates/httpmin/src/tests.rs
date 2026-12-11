@@ -546,13 +546,13 @@ impl MockJar {
 }
 
 impl CookieJar for MockJar {
-    fn cookie_header(&mut self, url: &Url) -> Option<String> {
+    fn cookie_header(&mut self, url: &Url, _: CookieContext) -> Option<String> {
         self.send
             .iter()
             .find(|(h, _)| *h == url.host)
             .map(|(_, v)| String::from(*v))
     }
-    fn store(&mut self, url: &Url, set_cookie_value: &str) {
+    fn store(&mut self, url: &Url, set_cookie_value: &str, _: CookieContext) {
         self.stored
             .push((format!("{url}"), String::from(set_cookie_value)));
     }
@@ -651,6 +651,7 @@ fn first_hop_headers_not_carried_to_redirect() {
             egress: None,
             initial_spec: None,
             referer: None,
+            ..FetchOptions::default()
         },
     )
     .unwrap();
@@ -675,6 +676,7 @@ fn injected_header_with_crlf_is_rejected() {
             egress: None,
             initial_spec: None,
             referer: None,
+            ..FetchOptions::default()
         },
     );
     assert_eq!(r, Err(FetchError::Io));
@@ -682,10 +684,10 @@ fn injected_header_with_crlf_is_rejected() {
     // jar の返す Cookie 値も同じガードを通る
     struct EvilJar;
     impl CookieJar for EvilJar {
-        fn cookie_header(&mut self, _: &Url) -> Option<String> {
+        fn cookie_header(&mut self, _: &Url, _: CookieContext) -> Option<String> {
             Some(String::from("a=1\r\nEvil: 1"))
         }
-        fn store(&mut self, _: &Url, _: &str) {}
+        fn store(&mut self, _: &Url, _: &str, _: CookieContext) {}
     }
     let mut c2 = MockConnector::new(vec![resp(
         "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
@@ -882,6 +884,7 @@ fn egress_opts(eg: &mut MockEgress) -> FetchOptions<'_> {
         egress: Some(eg),
         initial_spec: None,
         referer: None,
+        ..FetchOptions::default()
     }
 }
 

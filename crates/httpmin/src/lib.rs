@@ -65,10 +65,29 @@ pub trait Connector {
 /// 現在時刻は持ち回らない: 呼び手が fetch_with の前に jar へ now を注入しておく契約。
 pub trait CookieJar {
     /// この URL へ送る `Cookie:` ヘッダ値（"a=1; b=2" 形式）。無ければ None。
-    /// &mut は送出記録（last_access＝LRU 根拠）の更新のため。
-    fn cookie_header(&mut self, url: &Url) -> Option<String>;
+    /// &mut は送出記録（last_access＝LRU 根拠）の更新のため。`ctx` は SameSite の判定に使う
+    /// 要求の文脈（RFC 6265bis §5.8.3）
+    fn cookie_header(&mut self, url: &Url, ctx: CookieContext) -> Option<String>;
     /// 応答の `Set-Cookie` 1 本ぶんの受理判定・格納（fold せず 1 本ずつ渡る）。
-    fn store(&mut self, url: &Url, set_cookie_value: &str);
+    fn store(&mut self, url: &Url, set_cookie_value: &str, ctx: CookieContext);
+}
+
+/// Cookie の SameSite の判定に要る、要求の文脈（RFC 6265bis §5.2・§5.8.3。hop ごとに決まる）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CookieContext {
+    /// 同じサイトの要求か（要求を起こした文書と、この hop の URL。redirect の途中で一度でも
+    /// 別サイトを通ったら以後は false＝Fetch の redirect-taint）
+    pub same_site: bool,
+    /// 安全な method（GET）か
+    pub safe_method: bool,
+    /// トップレベルの移動（文書の取得）か。CSS・画像は false
+    pub top_level: bool,
+}
+
+impl CookieContext {
+    /// 文書の無い移動（アドレスバー・ブックマーク）の GET と同じ＝どの Cookie も送れる文脈
+    pub const SAME_SITE_NAVIGATION: CookieContext =
+        CookieContext { same_site: true, safe_method: true, top_level: true };
 }
 
 /// 送出直前の [`spec::RequestSpec`] を観測する注入面（architecture/02 §6.4 の hook 位置）。
@@ -131,6 +150,16 @@ pub struct FetchOptions<'a> {
     /// Referer の決め手（None＝送らない＝既定挙動不変）。redirect の**各 hop で**その hop の URL に
     /// 対して問い直す（roadmap/27 §3）。hop 0 で `initial_spec` を送るときは問わない（spec が全て）
     pub referer: Option<&'a dyn RefererSource>,
+    /// 最初の hop の method（既定 GET）。redirect で Fetch §4.5 どおりに変わる
+    pub method: spec::Method,
+    /// POST の body と Content-Type（roadmap/27 §3.1）。**spec には入れない**（通信ログ・再送に
+    /// 残さない）。method が GET に変わった hop からは送らない
+    pub body: Option<(&'a [u8], &'a str)>,
+    /// 要求を起こした文書の URL（SameSite と Origin の判定の基準）。None＝文書の無い移動
+    /// （アドレスバー・ブックマーク）で、同じサイト扱い
+    pub initiator: Option<&'a Url>,
+    /// トップレベルの移動（文書の取得）か。CSS・画像は false（Lax の Cookie を別サイトへ送らない）
+    pub top_level: bool,
 }
 
 /// Referer の値を hop ごとに決める（規則は呼び手＝fetchmin の `RefererPolicy`。httpmin は
@@ -178,6 +207,8 @@ pub struct FetchResponse {
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     pub final_url: String,
+    /// 最後の hop が POST だった（フォームの送信の結果。戻る・再読み込みで再送しない目印）
+    pub post_result: bool,
 }
 
 impl FetchResponse {
@@ -211,6 +242,16 @@ pub fn fetch_with(
     }
     // 直前 hop の URL（egress 分類の from・hop 0 は None＝top-level ゆえ gate 対象外）
     let mut prev: Option<Url> = None;
+    // method と body は redirect で変わる（Fetch §4.5 step 12）
+    let mut method = opts.method;
+    let mut body = opts.body;
+    // POST の再送（initial_spec）は body を持たないので送らない（request-spec の forward は
+    // POST を再送しない・roadmap/27 §3.1）
+    if opts.initial_spec.is_some_and(|s| s.method != spec::Method::Get) {
+        return Err(FetchError::Io);
+    }
+    // 一度でも別サイトの hop を通ったか（Fetch の redirect-taint）
+    let mut tainted = false;
     for hop in 0..=MAX_REDIRECTS {
         // request 行・Host 行への注入ガード（CR/LF・制御文字。ureq は http::Uri の
         // parse で暗黙に弾いている——wire 直書きの本実装は明示ガード。redirect の
@@ -229,11 +270,24 @@ pub fn fetch_with(
         // hop 0 で initial_spec 指定時は jar cookie を算出しない（wire に載らず・cookie_header の
         // LRU last_access bump も起こさない＝再送 privacy／無駄計算回避・architecture/02 §6.4）。
         let use_init = hop == 0 && opts.initial_spec.is_some();
+        // SameSite の文脈（RFC 6265bis §5.2・§5.8.3）。文書の無い移動は同じサイト
+        let same_site = match opts.initiator {
+            None => true,
+            Some(init) => !tainted && urlmin::same_site(init, &current),
+        };
+        if !same_site {
+            tainted = true;
+        }
+        let ctx = CookieContext {
+            same_site,
+            safe_method: method == spec::Method::Get,
+            top_level: opts.top_level,
+        };
         let mut cookie = if use_init {
             None
         } else {
             match opts.jar.as_mut() {
-                Some(jar) => jar.cookie_header(&current),
+                Some(jar) => jar.cookie_header(&current, ctx),
                 None => None,
             }
         };
@@ -284,6 +338,27 @@ pub fn fetch_with(
             (0, Some(init)) => init.clone(),
             _ => {
                 let mut s = spec::build_spec(&current, port, default_port, cookie.as_deref(), extra);
+                s.method = method;
+                if method != spec::Method::Get {
+                    // Origin（Fetch §3.2: GET/HEAD 以外の各 hop）
+                    s.headers.push(spec::Header {
+                        name: String::from("Origin"),
+                        value: origin_header(opts.initiator, &current),
+                        source: spec::Source::Intrinsic,
+                    });
+                }
+                if let Some((b, ct)) = body {
+                    s.headers.push(spec::Header {
+                        name: String::from("Content-Type"),
+                        value: String::from(ct),
+                        source: spec::Source::Intrinsic,
+                    });
+                    s.headers.push(spec::Header {
+                        name: String::from("Content-Length"),
+                        value: format!("{}", b.len()),
+                        source: spec::Source::Intrinsic,
+                    });
+                }
                 if let Some(v) = referer {
                     s.headers.push(spec::Header {
                         name: String::from("Referer"),
@@ -299,6 +374,9 @@ pub fn fetch_with(
         }
         let wire = spec::to_wire(&spec)?;
         stream.write_all(&wire)?;
+        if let Some((b, _)) = body {
+            stream.write_all(b)?;
+        }
         let (head, mut leftover) = read_head(stream.as_mut())?;
         let head = skip_interim(stream.as_mut(), head, &mut leftover)?;
 
@@ -309,13 +387,22 @@ pub fn fetch_with(
         if let Some(jar) = opts.jar.as_mut() {
             for (n, v) in &head.headers {
                 if n.eq_ignore_ascii_case("set-cookie") {
-                    jar.store(&current, v);
+                    jar.store(&current, v, ctx);
                 }
             }
         }
 
         // リダイレクトは body のデコード前に判定（3xx の body は使わない）
         if let Some(next) = redirect_target(&head, &current)? {
+            // Fetch §4.5 step 12: 301/302 の POST と 303 の GET/HEAD 以外は GET にし、body と
+            // request-body の見出しを落とす（見出しは次の hop の spec を組み直すので付かない）。
+            // 307/308 は method と body を保つ
+            let to_get = (matches!(head.status, 301 | 302) && method == spec::Method::Post)
+                || (head.status == 303 && method != spec::Method::Get);
+            if to_get {
+                method = spec::Method::Get;
+                body = None;
+            }
             prev = Some(current); // 次 hop の egress 分類の from
             current = next;
             continue;
@@ -327,6 +414,7 @@ pub fn fetch_with(
             headers: head.headers,
             body,
             final_url: format!("{current}"),
+            post_result: method != spec::Method::Get,
         });
     }
     Err(FetchError::Io) // リダイレクト上限超過（hal-host の実効挙動とパリティ）
@@ -578,6 +666,21 @@ fn find_crlf(buf: &[u8]) -> Option<usize> {
 }
 
 /// 3xx の Location 解決。リダイレクトしないなら None（その応答をそのまま返す）。
+/// `Origin` の値（Fetch §3.2・referrer policy は strict-origin-when-cross-origin 相当）。
+/// 要求を起こした文書の origin。文書が無い・http(s) でない・https から非 https へ送るなら `null`
+fn origin_header(initiator: Option<&Url>, target: &Url) -> String {
+    let Some(i) = initiator.filter(|i| matches!(i.scheme.as_str(), "http" | "https")) else {
+        return String::from("null");
+    };
+    if i.scheme == "https" && target.scheme != "https" {
+        return String::from("null");
+    }
+    match i.port {
+        Some(p) => format!("{}://{}:{p}", i.scheme, i.host),
+        None => format!("{}://{}", i.scheme, i.host),
+    }
+}
+
 fn redirect_target(head: &Head, current: &Url) -> Result<Option<Url>, FetchError> {
     if !matches!(head.status, 301 | 302 | 303 | 307 | 308) {
         return Ok(None);

@@ -22,16 +22,20 @@ use urlmin::Url;
 
 use crate::{header_name_safe, header_value_safe, FetchError, USER_AGENT};
 
-/// 送出リクエストのメソッド（現状 Get のみ・拡張枠＝将来 `Post { body }`）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 送出リクエストのメソッド（GET と、フォームの送信の POST）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Method {
+    #[default]
     Get,
+    /// フォームの送信（roadmap/27 §3.1）。body は spec に入れない（`FetchOptions::body`）
+    Post,
 }
 
 impl Method {
-    fn as_str(&self) -> &'static str {
+    pub fn as_str(&self) -> &'static str {
         match self {
             Method::Get => "GET",
+            Method::Post => "POST",
         }
     }
 }

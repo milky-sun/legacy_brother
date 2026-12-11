@@ -22,7 +22,8 @@ pub const MAX_COOKIES_PER_DOMAIN: usize = 50;
 /// jar 全体の上限（最悪 2.4MiB＝レガシー機 heap 配慮・RFC 推奨 3000 から縮小）
 pub const MAX_COOKIES_TOTAL: usize = 600;
 
-/// SameSite 属性（保存のみ・判定には使わない——architecture/02 §5.5）
+/// SameSite 属性（RFC 6265bis §4.1.2.7・§5.7・§5.8.3。2026-12-12 から送出と受け取りの判定に
+/// 使う＝roadmap/27 §3.1）。`Unset` は属性が無い・未知の値＝RFC の "Default"（Lax 相当で扱う）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SameSite {
     Unset,
@@ -224,6 +225,13 @@ impl Jar {
     /// Set-Cookie 1 本の受理（RFC 6265 §5.2〜5.3 サブセット）。
     /// 拒否は黙って無視（寛容——ブラウザは不正 Cookie で落ちない）。
     pub fn store_from(&mut self, url: &Url, set_cookie: &str) {
+        self.store_from_ctx(url, set_cookie, httpmin::CookieContext::SAME_SITE_NAVIGATION);
+    }
+
+    /// [`Self::store_from`] に要求の文脈を添える（SameSite・RFC 6265bis §5.7）:
+    /// `SameSite=None` は Secure でなければ捨てる（step 19）。None 以外は、別サイトの要求で、
+    /// かつトップレベルの移動でない応答（別サイトの画像・CSS）からは受け取らない（step 20）
+    pub fn store_from_ctx(&mut self, url: &Url, set_cookie: &str, ctx: httpmin::CookieContext) {
         // per-host ポリシー gate（architecture/02 §6.2）: Deny は受理しない（no-op）。
         let policy = self.policy_for(&url.host);
         if policy == CookiePolicy::Deny {
@@ -232,6 +240,12 @@ impl Jar {
         let Some(mut parsed) = parse_set_cookie(set_cookie, url, self.now_unix) else {
             return;
         };
+        if parsed.same_site == SameSite::None && !parsed.secure {
+            return;
+        }
+        if parsed.same_site != SameSite::None && !ctx.same_site && !ctx.top_level {
+            return;
+        }
         // SessionOnly: 永続 cookie を session へ降格（プロセス終了で消える）。
         // **将来失効ぶんだけ** None 化する——削除指示（過去 expiry / Max-Age<=0）を
         // 誤って生存させないため（`expired_now` 判定より前に降格させない）。
@@ -274,7 +288,16 @@ impl Jar {
     }
 
     /// この URL へ送る Cookie ヘッダ値（RFC 6265 §5.4）。送出分の last_access を更新。
+    /// 文書の無い移動（同じサイトの GET の移動）として選ぶ
     pub fn header_for(&mut self, url: &Url) -> Option<String> {
+        self.header_for_ctx(url, httpmin::CookieContext::SAME_SITE_NAVIGATION)
+    }
+
+    /// [`Self::header_for`] に要求の文脈を添える（SameSite・RFC 6265bis §5.8.3）: 別サイトの要求
+    /// なら、Strict は送らない。Lax と属性無し（Default）は「安全な method」かつ「トップレベルの
+    /// 移動」のときだけ送る。None はいつも送る（Ladybird の `cookie_matches_url` と同じ形。
+    /// Chromium の Lax+POST の緩和は入れない＝§8.8.6 の一時措置）
+    pub fn header_for_ctx(&mut self, url: &Url, ctx: httpmin::CookieContext) -> Option<String> {
         // per-host ポリシー gate（architecture/02 §6.2）: Deny は送出しない。
         // SessionOnly/Allow は送出制限なし（差は store 時の永続だけ）。
         if self.policy_for(&url.host) == CookiePolicy::Deny {
@@ -290,6 +313,7 @@ impl Jar {
                     && (!c.secure || secure_ok)
                     && domain_match_cookie(c, &url.host)
                     && path_match(&url.path, &c.path)
+                    && same_site_allows(c.same_site, ctx)
             })
             .collect();
         if matched.is_empty() {
@@ -448,11 +472,23 @@ impl Jar {
 }
 
 impl httpmin::CookieJar for Jar {
-    fn cookie_header(&mut self, url: &Url) -> Option<String> {
-        self.header_for(url)
+    fn cookie_header(&mut self, url: &Url, ctx: httpmin::CookieContext) -> Option<String> {
+        self.header_for_ctx(url, ctx)
     }
-    fn store(&mut self, url: &Url, set_cookie_value: &str) {
-        self.store_from(url, set_cookie_value);
+    fn store(&mut self, url: &Url, set_cookie_value: &str, ctx: httpmin::CookieContext) {
+        self.store_from_ctx(url, set_cookie_value, ctx);
+    }
+}
+
+/// SameSite の送出の判定（RFC 6265bis §5.8.3）
+fn same_site_allows(s: SameSite, ctx: httpmin::CookieContext) -> bool {
+    if ctx.same_site {
+        return true;
+    }
+    match s {
+        SameSite::None => true,
+        SameSite::Strict => false,
+        SameSite::Lax | SameSite::Unset => ctx.safe_method && ctx.top_level,
     }
 }
 

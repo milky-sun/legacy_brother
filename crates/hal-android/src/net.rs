@@ -860,6 +860,7 @@ mod tests {
             ],
             body: b"<p>hi</p>".to_vec(),
             final_url: String::from("https://example.com/"),
+            post_result: false,
         };
         let hal_res = to_hal_response(res);
         assert_eq!(hal_res.body, b"<p>hi</p>");
@@ -877,6 +878,7 @@ mod tests {
             headers: vec![],
             body: Vec::new(),
             final_url: String::from("https://example.com/"),
+            post_result: false,
         };
         assert_eq!(to_hal_response(res).content_type, None);
     }

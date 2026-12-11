@@ -1273,3 +1273,146 @@ fn referer_dropped_on_https_to_http_hop_in_redirect_chain() {
     assert!(c.request_text(0).contains("Referer: https://e.com/page\r\n"), "{}", c.request_text(0));
     assert!(!c.request_text(1).contains("Referer:"), "{}", c.request_text(1));
 }
+
+// ---- forms-post・SameSite・Origin（roadmap/27 §3.1） ----
+
+fn post_req<'a>(url: &'a str, initiator: Option<&'a str>, body: &'a [u8]) -> Req<'a> {
+    Req { url, initiator, top_level: true, post: Some((body, "application/x-www-form-urlencoded")) }
+}
+
+#[test]
+fn post_sends_body_origin_and_303_turns_into_get() {
+    // HTML §4.10.22.3（urlencoded の POST）・Fetch §3.2（Origin）・§4.5 step 12（303 → GET・
+    // request-body の見出しを外す）
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 303 See Other\r\nLocation: /done\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    let mut log = Vec::new();
+    let r = fetch_req(&mut store, &mut jar, &mut c, NOW, &post_req("https://e.com/login", Some("https://e.com/form"), b"u=a&pw=s"), Mode::Normal, Some(&mut log), None)
+        .unwrap();
+    let h0 = c.request_text(0);
+    assert!(h0.starts_with("POST /login HTTP/1.1\r\n"), "{h0}");
+    assert!(h0.contains("Origin: https://e.com\r\n"), "{h0}");
+    assert!(h0.contains("Content-Type: application/x-www-form-urlencoded\r\n"), "{h0}");
+    assert!(h0.contains("Content-Length: 8\r\n"), "{h0}");
+    assert!(h0.ends_with("\r\n\r\nu=a&pw=s"), "{h0}");
+    let h1 = c.request_text(1);
+    assert!(h1.starts_with("GET /done HTTP/1.1\r\n"), "{h1}");
+    assert!(!h1.contains("Content-Type") && !h1.contains("Content-Length") && !h1.contains("Origin"), "{h1}");
+    assert!(!h1.contains("pw=s"), "{h1}");
+    assert!(!r.post_result, "303 の後は GET の結果");
+    // 通信ログの spec に body は無い（長さの見出しだけ）
+    let spec0 = log[0].spec.as_ref().unwrap();
+    assert_eq!(spec0.method, httpmin::spec::Method::Post);
+    assert!(!format!("{spec0:?}").contains("pw=s"));
+}
+
+#[test]
+fn post_307_keeps_method_and_body_and_result_is_marked() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: /b\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    let r = fetch_req(&mut store, &mut jar, &mut c, NOW, &post_req("http://e.com/a", Some("http://e.com/f"), b"x=1"), Mode::Normal, None, None)
+        .unwrap();
+    assert!(c.request_text(1).starts_with("POST /b HTTP/1.1\r\n"));
+    assert!(c.request_text(1).ends_with("\r\n\r\nx=1"));
+    assert!(r.post_result, "最後の hop が POST＝戻る・再読み込みで再送しない目印");
+}
+
+#[test]
+fn origin_is_null_on_downgrade_and_without_document() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    let mut c = MockConnector::new(vec![ok]);
+    fetch_req(&mut store, &mut jar, &mut c, NOW, &post_req("http://e.com/a", Some("https://e.com/f"), b"x"), Mode::Normal, None, None).unwrap();
+    assert!(c.request_text(0).contains("Origin: null\r\n"));
+    let mut c = MockConnector::new(vec![ok]);
+    fetch_req(&mut store, &mut jar, &mut c, NOW, &post_req("http://e.com/a", None, b"x"), Mode::Normal, None, None).unwrap();
+    assert!(c.request_text(0).contains("Origin: null\r\n"));
+    // 別サイトへの POST でも Origin は付く（値は origin だけ）。Referer は付かない
+    let mut c = MockConnector::new(vec![ok]);
+    fetch_req(&mut store, &mut jar, &mut c, NOW, &post_req("http://other.org/a", Some("http://e.com:8080/f?q=1"), b"x"), Mode::Normal, None, None).unwrap();
+    assert!(c.request_text(0).contains("Origin: http://e.com:8080\r\n"));
+    assert!(!c.request_text(0).contains("Referer:"));
+}
+
+/// RFC 6265bis §5.8.3（送出）と §5.7（受け取り）。Ladybird の cookie_matches_url と同じ表
+#[test]
+fn samesite_rules_for_cross_site_requests() {
+    let mut jar = Jar::new();
+    let site = url("https://e.com/");
+    jar.store_from(&site, "s=1; SameSite=Strict");
+    jar.store_from(&site, "l=1; SameSite=Lax");
+    jar.store_from(&site, "d=1");
+    jar.store_from(&site, "n=1; SameSite=None; Secure");
+    jar.store_from(&site, "bad=1; SameSite=None"); // Secure なしの None は捨てる
+    let ctx = |same_site, safe_method, top_level| httpmin::CookieContext { same_site, safe_method, top_level };
+    let names = |h: Option<String>| h.unwrap_or_default();
+    // 同じサイト: 全部
+    assert_eq!(names(jar.header_for_ctx(&site, ctx(true, false, false))), "s=1; l=1; d=1; n=1");
+    // 別サイトのトップレベルの GET: Lax・Default・None
+    assert_eq!(names(jar.header_for_ctx(&site, ctx(false, true, true))), "l=1; d=1; n=1");
+    // 別サイトのトップレベルの POST: None だけ（Lax+POST の緩和は入れない）
+    assert_eq!(names(jar.header_for_ctx(&site, ctx(false, false, true))), "n=1");
+    // 別サイトの画像・CSS（GET でもトップレベルでない）: None だけ
+    assert_eq!(names(jar.header_for_ctx(&site, ctx(false, true, false))), "n=1");
+    // 別サイトの画像の応答の Set-Cookie: None 以外は受け取らない
+    jar.store_from_ctx(&site, "t=1; SameSite=Lax", ctx(false, true, false));
+    jar.store_from_ctx(&site, "u=1; SameSite=None; Secure", ctx(false, true, false));
+    // 別サイトのトップレベルの移動の応答は受け取る（POST でも）
+    jar.store_from_ctx(&site, "v=1", ctx(false, false, true));
+    let all = names(jar.header_for_ctx(&site, ctx(true, true, true)));
+    assert!(!all.contains("t=1") && all.contains("u=1") && all.contains("v=1"), "{all}");
+}
+
+#[test]
+fn cross_site_post_and_redirect_taint_withhold_lax_cookies() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    jar.store_from(&url("http://bank.com/"), "sid=1");
+    // 別サイトの文書から bank.com へ POST: Default（Lax 相当）の sid は付かない
+    let mut c = MockConnector::new(vec!["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"]);
+    fetch_req(&mut store, &mut jar, &mut c, NOW, &post_req("http://bank.com/pay", Some("http://evil.org/"), b"to=x"), Mode::Normal, None, None).unwrap();
+    assert!(!c.request_text(0).contains("Cookie:"), "{}", c.request_text(0));
+    // 同じサイトの文書からなら付く
+    let mut c = MockConnector::new(vec!["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"]);
+    fetch_req(&mut store, &mut jar, &mut c, NOW, &post_req("http://bank.com/pay", Some("http://www.bank.com/f"), b"to=x"), Mode::Normal, None, None).unwrap();
+    assert!(c.request_text(0).contains("Cookie: sid=1\r\n"));
+    // redirect-taint: bank.com の文書から別サイトを経て bank.com へ戻る POST（307）は別サイト扱い
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://bank.com/pay\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    fetch_req(&mut store, &mut jar, &mut c, NOW, &post_req("http://evil.org/x", Some("http://bank.com/f"), b"to=x"), Mode::Normal, None, None).unwrap();
+    assert!(!c.request_text(1).contains("Cookie:"), "{}", c.request_text(1));
+}
+
+#[test]
+fn post_bypasses_and_invalidates_cache_and_resend_refuses_post() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    // GET で保存
+    let mut c = MockConnector::new(vec!["HTTP/1.1 200 OK\r\nCache-Control: max-age=600\r\nContent-Length: 3\r\n\r\nold"]);
+    fetch(&mut store, &mut jar, &mut c, NOW, "http://e.com/p", Mode::Normal, None, None).unwrap();
+    // POST は保存を引かずにネットへ出て、保存を消す
+    let mut c = MockConnector::new(vec!["HTTP/1.1 200 OK\r\nCache-Control: max-age=600\r\nContent-Length: 3\r\n\r\nnew"]);
+    let r = fetch_req(&mut store, &mut jar, &mut c, NOW + 1, &post_req("http://e.com/p", Some("http://e.com/"), b"a=1"), Mode::Normal, None, None).unwrap();
+    assert_eq!(r.body, b"new");
+    // 次の GET はネットへ出る（保存が消えた・POST の応答も保存されていない）
+    let mut c = MockConnector::new(vec!["HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nget"]);
+    let r = fetch(&mut store, &mut jar, &mut c, NOW + 2, "http://e.com/p", Mode::Normal, None, None).unwrap();
+    assert_eq!(r.body, b"get");
+    // POST の spec の再送は送らない（body を持たない）
+    let mut spec = httpmin::spec::build_spec(&url("http://e.com/p"), 80, 80, None, &[]);
+    spec.method = httpmin::spec::Method::Post;
+    let mut c = MockConnector::new(vec![]);
+    assert!(fetch_spec(&mut store, &mut jar, &mut c, NOW, &spec, None, None).is_err());
+    assert!(c.requests.is_empty());
+}

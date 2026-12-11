@@ -388,6 +388,47 @@ fn scheme_prefix(r: &str) -> Option<&str> {
     ok.then_some(scheme)
 }
 
+// ---- サイト（同じ登録ドメインの近似）----
+// fetchmin（egress・Referer）と httpmin（SameSite・Origin）が同じ定義を使うためここに置く。
+
+/// 同一登録ドメイン近似（PSL 不採用・誤分類は安全側 false=cross-site へ）。
+///
+/// host 完全一致 ∨ ドット境界付き dotted-suffix（`www.example.com` ⊃ `example.com`）。
+/// **素の `ends_with` は使わない**（`notevil.com`⊅`evil.com`）——`cookie.rs` の
+/// `domain_match` と同じドット境界ガードを双方向に適用。IP は等価のみ。
+pub fn same_site(a: &Url, b: &Url) -> bool {
+    let ha = a.host.as_str();
+    let hb = b.host.as_str();
+    if ha.eq_ignore_ascii_case(hb) {
+        return true;
+    }
+    if is_ip_host(ha) || is_ip_host(hb) {
+        return false; // IP は完全一致のみ same-site
+    }
+    dotted_suffix(ha, hb) || dotted_suffix(hb, ha)
+}
+
+/// host が base の dotted-suffix か（`host="www.example.com", base="example.com"` → true）。
+/// base は 2 ラベル以上（ドットを含む）＝bare TLD 一致（`foo.com` vs `com`）を弾く。
+fn dotted_suffix(host: &str, base: &str) -> bool {
+    host.len() > base.len()
+        && base.contains('.')
+        && host.ends_with(base)
+        && host.as_bytes()[host.len() - base.len() - 1] == b'.'
+}
+
+/// IPv4 dotted-quad か（IPv6 ブラケットは urlmin 非対応——roadmap/02 注記）。
+/// **cookie の domain 判定（fetchmin `cookie.rs`）と same-site 判定の唯一の定義**——2 つが別基準に
+/// ずれると「cookie は IP 扱い・egress は名前扱い」の食い違いが生じるため 1 つに保つ。
+pub fn is_ip_host(host: &str) -> bool {
+    let parts: alloc::vec::Vec<&str> = host.split('.').collect();
+    parts.len() == 4
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.len() <= 3 && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
