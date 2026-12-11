@@ -80,7 +80,7 @@ per-site ポリシー ＝ **`{ 種別ごと既定 } + { blacklist: Vec<Pattern> 
 本 closure は**設計＋独立設計レビュー APPROVE まで**。実装は独立性/リスク順に分割（各フルサイクル）:
 
 1. ~~`resource-policy`~~ **実装済**（host・Android・2026-07〜08）→ [`architecture/02 §6.5`](../architecture/02_hal_contract.md)・[`architecture/01 §8`](../architecture/01_engine_pipeline.md)（`image_manifest`）。
-2. `policy-panel`（Android）: パネルと画像候補一覧・「常に画像取得」は**実装済**（closure `loading-panel`／`android-shell-state`→[`architecture/02 §6.5`](../architecture/02_hal_contract.md)）。blacklist の作成 UI も**実装済**（2026-12-05・内部ページ `about:blocklist`→[`architecture/02 §6.5`](../architecture/02_hal_contract.md)）。**残＝**「ユーザー明示の全取得が blacklist を上書きする」非対称の再判断（両 shell 対称・implement/37 §3）＝[`Task.md` T-11](../../Task.md) の裁定待ち。
+2. `policy-panel`（Android）: パネルと画像候補一覧・「常に画像取得」は**実装済**（closure `loading-panel`／`android-shell-state`→[`architecture/02 §6.5`](../architecture/02_hal_contract.md)）。blacklist の作成 UI も**実装済**（2026-12-05・内部ページ `about:blocklist`→[`architecture/02 §6.5`](../architecture/02_hal_contract.md)）。「ユーザー明示の全取得が blacklist を上書きする」非対称は、2026-12-12 に「全取得も守る・タップの 1 枚は取る」へ直した（[`Task.md` T-11](../../Task.md)・architecture/02 §6.5）。
 3. **forward（各々別 closure・依存明記）**:
    - **iframe placeholder+navigate**（`IframeArea`・engine に iframe 列挙/placeholder 追加＝engine 改変小・新タブは tabs 依存）。
    - **CSS 遅延ゲート**（`collect_sheets` の遅延化・engine 改変中）。

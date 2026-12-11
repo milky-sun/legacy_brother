@@ -37,7 +37,7 @@
 
 ### T-11 blacklist の作成 UI（P2 policy-panel の残）
 
-- status: `open`
+- status: `done`（2026-12-12）
 - blockedBy: `—`
 - order: 18
 - 本文: `add_blacklist_url`／`promotion_suggestions` に production の呼び手が無い。あわせて「ユーザー明示の全取得が blacklist を上書きする」非対称を再判断する（両 shell 対称）。
@@ -48,6 +48,8 @@
   - 作ったもの: 内部ページ `about:blocklist`（`pagemin::blocklist`）。開いた時点のページを対象（host と画像候補）として shell が控え、決定リンク `about:block/<add|remove|promote>/<idx>` の後も控えを使う。shellmin に `remove_blacklist_at`・`apply_promotion`（覆われる `Exact` を消す）を足した。入口は host が Cmd+J、Android がパネルの「ブロック」
   - 一覧ページには「全取得とタップの 1 枚取得はブロックに関わらず取得する」と今の挙動を書いた。裁定で変えたら文言も直す
 - 実測 2026-12-05: shellmin `remove_blacklist_at_and_prune`・`apply_promotion_drops_covered_exacts`、pagemin の blocklist 5 件、shell-host `blocklist_links_work_on_host`、hal-android `blocklist_add_is_respected_by_autofetch_on_the_wire`（ブロックした `ads.png` を再起動後の自動取得が取らない）が通過。控えの使い回しを外すミュータントは host のテストが検出（Android は決定後に内部再ナビで戻るので控えを取り直さない）
+- 結果 2026-12-12（③）: shellmin に `load_all_explicit`（host の Cmd+I）・`load_images_explicit`（Android のパネルの「全取得」＝node の列）を足し、どちらも blacklist に入った URL を取らない。両 shell はこれを呼ぶだけ。1 枚のタップ取得（`load_image`）は今までどおり取る。`about:blocklist` の説明文を「『全取得』でも取得しない・1 枚だけ見たいときはタップ」に直した。architecture/02 §6.5・roadmap/22 を直した
+- 実測 2026-12-12: hal-android `explicit_fetch_all_respects_blacklist_but_tap_does_not`（wire: 全取得で a.png だけ・ads.png はタップで取る）・shellmin `load_all_explicit_respects_blacklist`（file:// は全部取る）。shellmin の除外を外す負の対照で前者が落ちる。実機は未確認（パネルの「全取得」の経路は Rust の `load_images` 1 か所で、Java は変えていない）
 - 実測 2026-12-05 実機 KYV43（`bae51b2`〜`53e302e` の APK・検証用サーバ `/two`）: パネルの「ブロック」→ 一覧に a.png・b.png の 2 件 → b.png をブロックすると「ブロック中」になり、一覧に「外す」の行が出る → `/two` で「常に画像取得」を ON にすると、サーバのログは `GET /img/a.png` の 1 行だけ（b.png は取得しない）→ OFF に戻して「外す」で一覧は空。5 段すべて期待どおり
 
 ### T-12 ビューポート描画
