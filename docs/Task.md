@@ -50,12 +50,12 @@
 
 ### T-12 ビューポート描画
 
-- status: `open`
-- blockedBy: `device`
+- status: `done`（2026-12-12・shell-host の目視は T-30 へ承継）
+- blockedBy: `—`
 - order: 21
-- 本文: 全ページの RGBA（高さ上限 8,192px）をやめ、レイアウトとディスプレイリストまでを全ページで持ち、スクロール位置のまわりの帯だけをラスタライズする。設計は [`roadmap/26`](design/roadmap/26_viewport_render.md)（2026-12-05 起票）。POST・Referer は T-28 に分けた。
+- 本文: 全ページの RGBA（高さ上限 8,192px）をやめ、レイアウトとディスプレイリストまでを全ページで持ち、スクロール位置のまわりの帯だけをラスタライズする。設計は roadmap/26（2026-12-05 起票・2026-12-12 に architecture/01 §6・§8 へ昇格して撤去）。POST・Referer は T-28 に分けた。
 - 受入: roadmap/26 §5 の host の検証（帯＝全ページの切り出し・8,192px を超えるページを最後まで描く・既存のテストと reftest の下限）。実機の検証（長いページ・メモリ）は実験機を繋いだときに行う
-- SoT: roadmap/26
+- SoT: architecture/01 §6・§8（契約）・implement/38（記録）
 - 経過 2026-12-05: roadmap/26 §4 の 1〜4 を実装した（paint の帯描画・engine の `layout_page`/`paint_band`・shellmin の帯の置き方・shell-host と hal-android の帯）。host のテスト（帯＝全ページの切り出し・18,000px のページの末尾の帯・worker の帯の依頼）・`tools/check.sh`・reftest 122・APK のビルドは通過。**残り: 実機の確認**（長いページの末尾まで・帯の描き直しの引っかかり・メモリ）と shell-host の目視。実験機を繋いだら行う
 - 経過 2026-12-05（独立レビュー）: blocker 0。major 1（shell-host で帯を worker に頼むと、worker が次のナビの取得で塞がる間、今のページのスクロールが白くなる）と minor 2（古い位置の帯が良い帯を上書きする・UI 側の帯の処理にテストが無い）を回収した＝`Page` に画像の `Arc` の写しを持たせ、shell-host は UI が自分の Engine で帯を描く。nit（32 bit での長さの桁あふれ）も直した。残した nit: ①Android で回転の瞬間に古い画面の高さで帯を描くことがある（直後の rerender で直る）②文字のカリングは「baseline の上 2×size・下 1×size」を仮定する（極端に背の高いグリフで帯の境目だけ差が出得る）
 - 実機の確認の手順（次に実験機を繋いだとき）:
@@ -64,6 +64,28 @@
   3. 観測: ①指で末尾までスクロールでき、緑の「END」が出る（切れない）②1 画面以上の速いスクロールで、帯の描き直しの白い帯や引っかかりが目に見えて悪化しない ③先頭の「末尾へ」をタップすると末尾へ飛ぶ ④`adb shell dumpsys meminfo jp.legacybrother.shell` の `TOTAL` と `Graphics`/`Native Heap` を、同じページで旧 APK（Android を帯にする直前の commit `9ec7590` を別の worktree に取り出して `build_apk.sh` で作る）と比べる ⑤回転して戻しても表示が崩れない
   4. shell-host: `cargo run -p shell-host -- http://127.0.0.1:8099/long` で同じ①〜③を目視。加えて、遅いサイトへのリンクを押した直後に今のページをスクロールしても白くならない（レビューの major の回収の確認）
   5. 通ったら roadmap/26 を architecture/01 §6・§8 と roadmap/02 の JNI 契約へ昇格し（⚠️要修正 を外す）、T-12 を done にする
+- 実測 2026-12-12（KYV43・ネットワーク ADB・新 APK＝`620e71d` のコード・旧 APK＝`9ec7590`。詳細は implement/38 §4.2）: 手順 3 の ①〜⑤ すべて ✅。①段落 400 の下の「END」まで描ける（旧は「一部のみ表示」で切れる）②フリング直後と 1 秒後で白い帯なし（screencap に 0.3 秒かかるので一瞬の乱れは捉えられない）③「末尾へ」で `anchorY=61858` へ飛ぶ ④同じページで TOTAL PSS 旧 484,874 KB → 新 416,038 KB（Java Heap 71,676 → 37,276 KB）⑤回転して戻しても崩れない。手順 2 の `adb reverse` はネットワーク ADB では通らないので、端末から Mac の LAN の IP へ直接繋いだ。手順 4（shell-host の目視）は画面を見られないので T-30 へ
+- 結果 2026-12-12: roadmap/26 を architecture/01 §6（描画モデル）・§8（`layout_page`・`Page`・`paint_band`）へ昇格して撤去した。JNI の受け渡しは roadmap/02 に書いてあった。課題・段取り・as-built・検証は implement/38。コードのコメントの参照を張り替えた
+- 見つけたこと: Native Heap の約 339MB は帯と無関係で、フォントの解析の常駐分（小さなページでも同じ）→ T-29
+
+### T-29 フォントの解析が Native Heap を約 339MB 使う
+
+- status: `open`
+- blockedBy: `—`
+- order: 19
+- 本文: Android（KYV43）で、どのページでも Native Heap が約 339MB ある（小さなページ `/second` で 338,848 KB）。`fontdue::Font::from_bytes` が NotoSansCJK（`/system/fonts/NotoSansCJK-Regular.ttc`・65,535 グリフ・18.7MB）の全グリフの輪郭を前もって展開するため。host（64bit）で同じフォントを `from_bytes` するだけで最大 RSS 462MB。Android 4 世代の端末（RAM 512MB〜1GB）では起動できないか、すぐ殺されるおそれがある。帯の描画（T-12）で画素は減ったが、こちらが支配的。
+- 受入: ①Android の Native Heap が小さなページで 100MB 未満（目安・今の 339MB から）②描画が変わらない（reftest の一致数が下がらない・既存テスト）③`tools/check.sh` 通過・APK のビルドと実機で日本語が描ける
+- SoT: architecture/01 §5（テキストとフォント）
+- 経過 2026-12-12: 原因の切り分けまで（host の計測は scratchpad の使い捨て）。対策の選び方はこれから
+
+### T-30 shell-host で長いページを目視する（T-12 の残り）
+
+- status: `open`
+- blockedBy: `user`
+- order: 24
+- 本文: T-12 の手順 4。Claude はこの端末で画面を見られない（画面収録の権限が無い）ので、user に見てもらう。`python3 tools/device_verify_server.py` を起動し、`cargo run -p shell-host -- http://127.0.0.1:8099/long` で ①末尾までスクロールでき緑の「END」が出る ②速いスクロールで白い帯や引っかかりが目立たない ③「末尾へ」で末尾へ飛ぶ ④遅いサイトへのリンクを押した直後に今のページをスクロールしても白くならない（T-12 のレビューの major の回収の確認）。
+- 受入: ①〜④の合否を user から聞いて本文に書く
+- SoT: implement/38 §4
 
 ### T-28 フォーム・POST と Referer
 
