@@ -52,3 +52,10 @@
 - 検証ツール: `cargo run -p shell-host --example render_fixture -- <URL> <out.png> [幅] [scale]`（この端末はスクリーン収録権限なし）
 - プロジェクト目的: レガシー **OS**（Android 4 機体）サポート。閲覧対象はモダンサイトを含む（user 2026-07-16）
 - 残 architecture 昇格: 02/03/06/10（device/視覚残ゆえ据え置き）。site-policy 系（21/22/23）は検証後に architecture/00・02 へ吸収予定
+
+## 作業の約束（2026-12-11 に repo 外の memory から合流）
+
+- [聞かずに進め・裁定は pending-decision へ](autonomy-and-pending-decision.md) — 問題なければ続行。裁定が要る問いは pending-decision/T-nn-k.md＋Task.md の pending: 欄
+- [commit したら都度 push](commit-and-push-each-time.md) — origin/main へ直接・認証は repo-clone-and-pat の渡し方
+- [単純作業は Sonnet へ](delegate-simple-work-to-sonnet.md) — 実機タップ・スクショ往復などは model=sonnet のサブエージェントに任せる
+- [clone の位置と PAT の渡し方](repo-clone-and-pat.md) — この file は非公開（.git/info/exclude）。手元にだけある
