@@ -181,8 +181,18 @@ final class EngineThread {
         postNavigate(url, cssWidth, scale, NAV_RELOAD);
     }
 
+    /**
+     * ページの中のリンク・フォームからの新しい訪問（履歴に記録し、今の文書を参照元にする＝
+     * Referer・roadmap/27 §3）。
+     */
+    void navigateFromPage(final String url, final int cssWidth, final float scale) {
+        postNavigate(url, cssWidth, scale, NAV_FROM_PAGE);
+    }
+
     /** 新しい訪問（履歴に記録する）。 */
     private static final int NAV_VISIT = 0;
+    /** ページの中からの新しい訪問（参照元つき）。 */
+    private static final int NAV_FROM_PAGE = 3;
     /** リロード（HTTP キャッシュ強制検証・履歴に記録しない）。 */
     private static final int NAV_RELOAD = 1;
     /** BACK／復帰（履歴に記録しない）。 */
@@ -205,6 +215,9 @@ final class EngineThread {
             } else if (kind == NAV_RESTORE) {
                 code = NativeEngine.navigateRestore(handle, u, cssWidth, scale);
                 what = "navigateRestore";
+            } else if (kind == NAV_FROM_PAGE) {
+                code = NativeEngine.navigateFromPage(handle, u, cssWidth, scale);
+                what = "navigateFromPage";
             } else {
                 code = NativeEngine.navigate(handle, u, cssWidth, scale);
                 what = "navigate";

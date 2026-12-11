@@ -118,6 +118,11 @@ impl HostNet {
 
 impl Net for HostNet {
     fn fetch(&self, url: &str) -> Result<Response, NetError> {
+        self.fetch_from(url, None)
+    }
+
+    /// 参照元つき（Referer の規則は `fetchmin::RefererPolicy`・hop ごと）
+    fn fetch_from(&self, url: &str, referrer: Option<&str>) -> Result<Response, NetError> {
         if let Some(path) = url.strip_prefix("file://") {
             // file:// は wire request が無い（spec=None）。inspector が全リソース取得を
             // honest に見せるため、成否ともに Network 記録として残す。
@@ -142,12 +147,13 @@ impl Net for HostNet {
         let mut connector = HostConnector::new(self.tls_config.clone());
         // 起点 URL が arm 済み top_url と byte 一致するときだけ対話 gate（architecture/02 §6.3）。
         self.net.begin_fetch(url);
-        let res = fetchmin::fetch(
+        let res = fetchmin::fetch_from(
             &mut *self.net.state.borrow_mut(),
             &mut self.net.jar.borrow_mut(),
             &mut connector,
             now_unix(),
             url,
+            referrer,
             self.net.mode(),
             Some(&mut self.net.log.borrow_mut()),
             Some(&mut self.net.egress.borrow_mut()),

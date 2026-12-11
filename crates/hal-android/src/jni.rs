@@ -222,6 +222,33 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_navigate(
     session.navigate(url, css_width_u32(css_width), scale)
 }
 
+/// `int navigateFromPage(long h, byte[] urlUtf8, int cssWidth, float scale)` — navigate と同じだが
+/// ページの中のリンク・フォームからの移動＝今の文書を参照元にする（Referer・roadmap/27 §3）。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_navigateFromPage(
+    env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+    url_utf8: jbyteArray,
+    css_width: jint,
+    scale: jfloat,
+) -> jint {
+    // SAFETY: h は create 由来のハンドル、単一スレッド契約で排他不要。
+    let Some(session) = (unsafe { session_mut(h) }) else {
+        log::error!("navigateFromPage: 無効なハンドル");
+        return CODE_INTERNAL;
+    };
+    // SAFETY: env/url_utf8 は JVM が渡す有効値。
+    let Some(bytes) = (unsafe { read_byte_array(env, url_utf8) }) else {
+        return CODE_INVALID_URL;
+    };
+    let Ok(url) = core::str::from_utf8(&bytes) else {
+        log::error!("navigateFromPage: URL が非 UTF-8");
+        return CODE_INVALID_URL;
+    };
+    session.navigate_from_page(url, css_width_u32(css_width), scale)
+}
+
 /// `int navigateRestore(long h, byte[] urlUtf8, int cssWidth, float scale)` — navigate と同じだが
 /// **閲覧履歴に記録しない**（BACK／egress cancel 後の復帰＝新しい訪問ではない）。
 #[no_mangle]

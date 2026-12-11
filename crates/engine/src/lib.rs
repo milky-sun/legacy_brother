@@ -245,7 +245,18 @@ impl Engine {
 
     /// フェッチ（外部 CSS 含む）＋パース。
     pub fn load(&mut self, url: &str, net: &dyn Net) -> Result<Document, LoadError> {
-        let res = net.fetch(url).map_err(LoadError::Net)?;
+        self.load_from(url, None, net)
+    }
+
+    /// [`Engine::load`] に参照元を添える（リンク・フォームで移動したときの元の文書の最終 URL。
+    /// Referer・roadmap/27 §3）。入力した URL・ブックマーク・戻るは参照元なし（`load`）
+    pub fn load_from(
+        &mut self,
+        url: &str,
+        referrer: Option<&str>,
+        net: &dyn Net,
+    ) -> Result<Document, LoadError> {
+        let res = net.fetch_from(url, referrer).map_err(LoadError::Net)?;
         let ct = res.content_type.as_deref().unwrap_or("");
         let is_html = ct.contains("html") || ct.is_empty();
         let is_text = ct.starts_with("text/");
@@ -623,9 +634,12 @@ fn collect_sheets(
                             (net, base.as_ref(), el.attr("href"))
                         {
                             if let Some(abs) = base.resolve(href) {
-                                if let Ok(res) =
-                                    net.fetch(&alloc::string::ToString::to_string(&abs))
-                                {
+                                // 参照元＝この文書（Referer・roadmap/27 §3。送るかは Net の規則）
+                                let referrer = alloc::string::ToString::to_string(base);
+                                if let Ok(res) = net.fetch_from(
+                                    &alloc::string::ToString::to_string(&abs),
+                                    Some(&referrer),
+                                ) {
                                     let text =
                                         String::from_utf8_lossy(&res.body);
                                     sheets.push(css::parse_stylesheet(&text));
@@ -687,7 +701,8 @@ fn load_one(doc: &mut Document, node_index: usize, net: &dyn Net) -> bool {
                 return false; // ユニーク URL 上限（記録しない＝上限を超えない）
             }
             let mut got: Option<usize> = None;
-            if let Ok(res) = net.fetch(&url) {
+            // 参照元＝この文書（Referer・roadmap/27 §3）
+            if let Ok(res) = net.fetch_from(&url, Some(&doc.final_url)) {
                 if let Some(img) = imagedec::decode(&res.body) {
                     let next = doc.decoded_bytes.saturating_add(img.byte_len());
                     if next <= MAX_DECODED_IMAGE_BYTES {

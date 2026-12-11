@@ -87,7 +87,8 @@ fn main() {
 /// （HiDPI のモニタ跨ぎで scale が変わるため worker に状態を持たせず UI が真）。
 enum Request {
     /// url は UI 正規化済みの確定 URL（scheme 補完・trim 済み）
-    Navigate { url: String, width: u32, scale: f32 },
+    /// `from_page`＝ページの中のリンクからの移動（今の文書を参照元にする＝Referer・roadmap/27 §3）
+    Navigate { url: String, from_page: bool, width: u32, scale: f32 },
     Reload { width: u32, scale: f32 },
     Back { width: u32, scale: f32 },
     Forward { width: u32, scale: f32 },
@@ -413,7 +414,7 @@ impl EngineWorker {
                 self.make_rendered(width, scale, false)
             }
             engine::ControlAction::Changed => self.make_rendered(width, scale, false),
-            engine::ControlAction::Navigate(url) => self.navigate(&url, width, scale),
+            engine::ControlAction::Navigate(url) => self.navigate_from_page(&url, width, scale),
             engine::ControlAction::Unsupported => {
                 eprintln!("フォーム: この送信は未対応（POST など）");
                 self.make_rendered(width, scale, false)
@@ -439,7 +440,9 @@ impl EngineWorker {
         self.engine.set_control_value(doc, node, value);
         if submit {
             match self.engine.submit_form(doc, node) {
-                engine::ControlAction::Navigate(url) => return self.navigate(&url, width, scale),
+                engine::ControlAction::Navigate(url) => {
+                    return self.navigate_from_page(&url, width, scale)
+                }
                 engine::ControlAction::Unsupported => {
                     eprintln!("フォーム: この送信は未対応（POST など）")
                 }
@@ -452,6 +455,26 @@ impl EngineWorker {
     /// URL へ移動。成功は履歴に push・失敗はエラーページ（積まない）。
     /// `about:egress/*` は同意決定の傍受（リンククリック由来・architecture/02 §6.3）。
     fn navigate(&mut self, url: &str, width: u32, scale: f32) -> Option<UserEvent> {
+        self.navigate_with(url, None, width, scale)
+    }
+
+    /// ページの中のリンク・フォームからの移動。履歴の今の文書（エラーページ・同意ページの上では
+    /// 付けない）の最終 URL を参照元にする（Referer・roadmap/27 §3。送るかは Net の規則）
+    fn navigate_from_page(&mut self, url: &str, width: u32, scale: f32) -> Option<UserEvent> {
+        let referrer = match self.overlay {
+            Some(_) => None,
+            None => self.history.get(self.pos).map(|e| e.doc.final_url.clone()),
+        };
+        self.navigate_with(url, referrer.as_deref(), width, scale)
+    }
+
+    fn navigate_with(
+        &mut self,
+        url: &str,
+        referrer: Option<&str>,
+        width: u32,
+        scale: f32,
+    ) -> Option<UserEvent> {
         if let Some(suffix) = url.strip_prefix(pagemin::EGRESS_PREFIX) {
             // 綴り→決定の解釈は pagemin が唯一の正（生成側と同じ 1 箇所・未知は Cancel）
             let decision = pagemin::EgressDecision::parse_suffix(suffix);
@@ -490,7 +513,7 @@ impl EngineWorker {
             self.block_subject =
                 pagemin::capture_block_subject(&self.engine, self.display_doc(), prev);
         }
-        match self.load_or_internal(url) {
+        match self.load_or_internal(url, referrer) {
             Ok(mut doc) => {
                 self.record_history(&doc.final_url, &doc.title);
                 // 「常に全取得」site なら push 前に全画像を載せる（architecture/02 §6.5）
@@ -514,14 +537,18 @@ impl EngineWorker {
         }
     }
 
-    fn load_or_internal(&mut self, url: &str) -> Result<engine::Document, LoadFail> {
+    fn load_or_internal(
+        &mut self,
+        url: &str,
+        referrer: Option<&str>,
+    ) -> Result<engine::Document, LoadFail> {
         if let Some(page) = self.internal_page_html(url) {
             return Ok(self.engine.parse_html(page.as_bytes(), url));
         }
         // egress gate: この top-level URL をアンカー（engine.load へ渡すのと byte 同一・
         // architecture/02 §6.3 の配線不変条件）。サブリソース（CSS/画像）は別 URL ゆえ非対話。
         self.net.arm_egress_gate(Some(url));
-        let loaded = self.engine.load(url, &self.net);
+        let loaded = self.engine.load_from(url, referrer, &self.net);
         // arm の寿命は 1 ナビゲーション（Android と同じ・T-05）。残すと、後のサブリソース取得
         // （`load_image`）の URL が偶然この top-level と一致したとき gate が立ち画像だけ黙って
         // 落ちる。解除は pending を消さない（下の EgressBlocked で回収する——NetState の契約）。
@@ -697,7 +724,7 @@ impl EngineWorker {
         // リロード＝fresh でもキャッシュ検証を強制（寿命はこのナビゲーション
         // 単位・解除は shell 責務——architecture/02 §5.6）
         self.net.set_force_revalidate(true);
-        let ev = match self.load_or_internal(&url) {
+        let ev = match self.load_or_internal(&url, None) {
             Ok(mut doc) => {
                 self.overlay = None;
                 // reload も fresh load ゆえ「常に全取得」site を尊重（architecture/02 §6.5）
@@ -893,8 +920,12 @@ fn run_worker(rx: Receiver<Request>, proxy: EventLoopProxy<UserEvent>) {
     };
     while let Ok(req) = rx.recv() {
         let ev = match req {
-            Request::Navigate { url, width, scale } => {
-                w.navigate(&url, width, scale)
+            Request::Navigate { url, from_page, width, scale } => {
+                if from_page {
+                    w.navigate_from_page(&url, width, scale)
+                } else {
+                    w.navigate(&url, width, scale)
+                }
             }
             Request::Reload { width, scale } => w.reload(width, scale),
             Request::Back { width, scale } => w.back(width, scale),
@@ -1115,12 +1146,18 @@ impl App {
         self.nav_url(url);
     }
 
-    /// 確定 URL への遷移依頼（リンククリック・about: 遷移・go 共通）
+    /// 確定 URL への遷移依頼（入力・about: 遷移・go 共通。参照元なし）
     fn nav_url(&mut self, url: String) {
+        self.nav_url_with(url, false);
+    }
+
+    /// `from_page`＝ページの中のリンクから（参照元つき・roadmap/27 §3）
+    fn nav_url_with(&mut self, url: String, from_page: bool) {
         self.address_dirty = false;
         self.loading = true;
         self.dispatch(Request::Navigate {
             url,
+            from_page,
             width: self.css_width(),
             scale: self.scale(),
         });
@@ -1193,7 +1230,7 @@ impl App {
         self.editing = None;
         if let Some(action) = self.hit_link(x, page_y) {
             match action {
-                ClickAction::Navigate(href) => self.nav_url(href),
+                ClickAction::Navigate(href) => self.nav_url_with(href, true),
                 // 同一ページアンカー: 再フェッチせずその場で絶対スクロール（architecture/01）
                 ClickAction::Anchor(y) => {
                     self.scroll = y.clamp(0.0, self.max_scroll());

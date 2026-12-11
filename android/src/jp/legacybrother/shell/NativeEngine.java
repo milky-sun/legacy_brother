@@ -38,6 +38,9 @@ final class NativeEngine {
      * navigate と同じだが <b>閲覧履歴に記録しない</b>（BACK／egress cancel 後の復帰＝
      * 新しい訪問ではない。host shell の back()/forward() と同じ意味論・implement/37 §2.2）。
      */
+    /** ページの中のリンク・フォームからの移動（今の文書を参照元に＝Referer・roadmap/27 §3）。 */
+    static native int navigateFromPage(long h, byte[] urlUtf8, int cssWidth, float scale);
+
     static native int navigateRestore(long h, byte[] urlUtf8, int cssWidth, float scale);
 
     /** 再フェッチせず再レイアウト（回転・幅変更）。Document 未保持は -9。 */

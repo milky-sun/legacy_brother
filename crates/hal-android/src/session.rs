@@ -177,7 +177,7 @@ impl Session {
     ///    安全性の前提**（BACK による cancel は Java が「gate 前 URL の再取得」を外部起点で行う）。
     /// 3. `navigate_inner` へ（arm→load）。
     pub fn navigate(&mut self, url: &str, css_width: u32, scale: f32) -> i32 {
-        self.navigate_common(url, css_width, scale, true)
+        self.navigate_common(url, css_width, scale, true, None)
     }
 
     /// **戻る・復帰のためのナビ**（BACK／egress cancel 後の gate 前ページ再取得）。
@@ -186,10 +186,29 @@ impl Session {
     /// Java は既に push 性（`pushHistory`）を知っているので、そこから振り分ける
     /// ＝**記録するかどうかを発火側で確定して渡す**（implement/36 §1.7 と同じ形）。
     pub fn navigate_restore(&mut self, url: &str, css_width: u32, scale: f32) -> i32 {
-        self.navigate_common(url, css_width, scale, false)
+        self.navigate_common(url, css_width, scale, false, None)
     }
 
-    fn navigate_common(&mut self, url: &str, css_width: u32, scale: f32, record: bool) -> i32 {
+    /// ページの中のリンク・フォームからの移動（履歴に記録する）。今の文書の最終 URL を参照元に
+    /// する（Referer・roadmap/27 §3。送るかと何を送るかは Net の規則）。同意ページの上からは
+    /// 参照元を付けない
+    pub fn navigate_from_page(&mut self, url: &str, css_width: u32, scale: f32) -> i32 {
+        let referrer = if self.egress_shown {
+            None
+        } else {
+            self.doc.as_ref().map(|d| d.final_url.clone())
+        };
+        self.navigate_common(url, css_width, scale, true, referrer.as_deref())
+    }
+
+    fn navigate_common(
+        &mut self,
+        url: &str,
+        css_width: u32,
+        scale: f32,
+        record: bool,
+        referrer: Option<&str>,
+    ) -> i32 {
         if let Some(suffix) = url.strip_prefix(pagemin::EGRESS_PREFIX) {
             // 綴り→決定の解釈は pagemin が唯一の正（生成側と同じ 1 箇所・未知は Cancel）
             let decision = pagemin::EgressDecision::parse_suffix(suffix);
@@ -234,7 +253,7 @@ impl Session {
         }
         // **新しい訪問だけ履歴に記録する**（reload・決定後の内部再ナビ・BACK 復帰は記録しない
         // ＝implement/37 §2.2。host shell の記録条件と揃える）。
-        self.navigate_inner(url, css_width, scale, record)
+        self.navigate_inner_from(url, css_width, scale, record, referrer)
     }
 
     /// ブックマークの決定（`about:bookmark/add` ／ `remove/<idx>`）。
@@ -365,6 +384,18 @@ impl Session {
     /// egress cancel 後に Java が行う「gate 前ページの再取得」で行が増えるのを防ぐ。
     /// 連続同一 URL の畳み込み（`shellmin`）と二重に効かせて、履歴の実用性を守る。
     fn navigate_inner(&mut self, url: &str, css_width: u32, scale: f32, record: bool) -> i32 {
+        self.navigate_inner_from(url, css_width, scale, record, None)
+    }
+
+    /// [`Self::navigate_inner`] に参照元（Referer・roadmap/27 §3）を添える
+    fn navigate_inner_from(
+        &mut self,
+        url: &str,
+        css_width: u32,
+        scale: f32,
+        record: bool,
+        referrer: Option<&str>,
+    ) -> i32 {
         // 内部ページは net を経由せず組む（implement/36 §1.2）。**gate を arm しない**
         // ——fetch しない URL に arm すると解除漏れの窓ができる。`about:network` が
         // 自分自身をログに載せないのもここが根拠（観測が観測対象を変えない）。
@@ -378,7 +409,7 @@ impl Session {
         }
         // 対話 gate をこの URL にアンカーする（`engine.load` へ渡すのと byte 同一＝配線不変条件）。
         self.net.arm_egress_gate(Some(url));
-        let result = self.engine.load(url, self.net.as_net());
+        let result = self.engine.load_from(url, referrer, self.net.as_net());
         // arm の寿命は 1 ナビゲーション（サブリソースの `load_image` は arm しないので、
         // 残しておくと URL が偶然一致した時に gate が立ち画像だけ黙って落ちる）。
         self.net.arm_egress_gate(None);
@@ -474,7 +505,7 @@ impl Session {
     /// 畳まれず行が増える（独立コードレビュー MA-1・2026-08-29）。
     pub fn navigate_reload(&mut self, url: &str, css_width: u32, scale: f32) -> i32 {
         self.net.set_force_revalidate(true);
-        let code = self.navigate_common(url, css_width, scale, false);
+        let code = self.navigate_common(url, css_width, scale, false, None);
         self.net.set_force_revalidate(false);
         code
     }
@@ -1479,6 +1510,61 @@ mod tests {
             }
             Err(NetError::Dns)
         }
+    }
+
+    /// 取得した URL と参照元の記録
+    type Seen = Rc<core::cell::RefCell<Vec<(String, Option<String>)>>>;
+
+    /// 参照元を記録する Net（Referer の配線の確認用。規則そのものは fetchmin のテスト）
+    struct RefNet {
+        pages: PagesNet,
+        seen: Seen,
+    }
+    impl Net for RefNet {
+        fn fetch(&self, url: &str) -> Result<Response, NetError> {
+            self.fetch_from(url, None)
+        }
+        fn fetch_from(&self, url: &str, referrer: Option<&str>) -> Result<Response, NetError> {
+            self.seen.borrow_mut().push((String::from(url), referrer.map(String::from)));
+            self.pages.fetch(url)
+        }
+    }
+    impl SessionNet for RefNet {
+        fn as_net(&self) -> &dyn Net {
+            self
+        }
+    }
+
+    /// リンク・フォームからの移動（`navigate_from_page`）は今の文書を参照元に、入力した URL
+    /// （`navigate`）は参照元なし、文書の画像は文書を参照元にして Net へ渡る（roadmap/27 §3）
+    #[test]
+    fn referrer_reaches_net_for_page_moves_and_images_only() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let seen = Rc::new(core::cell::RefCell::new(Vec::new()));
+        let net: Box<dyn SessionNet> = Box::new(RefNet {
+            pages: PagesNet {
+                pages: vec![
+                    ("http://e/a", b"<body><a href=/b>b</a></body>".to_vec(), "text/html"),
+                    ("http://e/b", b"<body><img src=/i.png></body>".to_vec(), "text/html"),
+                ],
+            },
+            seen: seen.clone(),
+        });
+        let mut s = session(&font, net);
+        assert_eq!(s.navigate("http://e/a", 320, 1.0), CODE_OK);
+        assert_eq!(s.navigate_from_page("http://e/b", 320, 1.0), CODE_OK);
+        let img = s.manifest[0].node;
+        s.load_image(img, 320, 1.0);
+        assert_eq!(
+            *seen.borrow(),
+            vec![
+                (String::from("http://e/a"), None),
+                (String::from("http://e/b"), Some(String::from("http://e/a"))),
+                (String::from("http://e/i.png"), Some(String::from("http://e/b"))),
+            ]
+        );
     }
 
     #[test]

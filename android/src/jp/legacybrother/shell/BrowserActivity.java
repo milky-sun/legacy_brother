@@ -211,6 +211,14 @@ public final class BrowserActivity extends Activity
      * アドレスバー等の UI を更新する（ロードしていない URL を表示しない）。
      */
     private boolean loadUrl(String url, boolean pushHistory) {
+        return loadUrl(url, pushHistory, false);
+    }
+
+    /**
+     * fromPage＝ページの中のリンク・フォームからの移動（今の文書を参照元にする＝Referer・
+     * roadmap/27 §3）。入力・ブックマーク・戻るは false（参照元なし）。
+     */
+    private boolean loadUrl(String url, boolean pushHistory, boolean fromPage) {
         if (navInFlight) {
             return false; // ロード中の二重発行は無視（重複 push・二重初回ロード防止）
         }
@@ -219,7 +227,9 @@ public final class BrowserActivity extends Activity
         // 幽霊エントリを残さないよう、push は onNavigated へ遅延する。
         app.setPendingPush(pushHistory);
         navInFlight = true;
-        if (pushHistory) {
+        if (pushHistory && fromPage) {
+            engine.navigateFromPage(url, cssWidth, scale);
+        } else if (pushHistory) {
             engine.navigate(url, cssWidth, scale);
         } else {
             // BACK／egress cancel 後の復帰は**新しい訪問ではない**ので閲覧履歴に記録しない
@@ -462,7 +472,7 @@ public final class BrowserActivity extends Activity
             // ナビが gate された後の着地で余計な履歴が増える＝コードレビュー MI-2）。
             // 再 gate されても BLOCKED 枝が同じ値を gatePush へ書き戻すので連鎖しても保たれる。
             boolean push = app.isEgressShown() ? app.isGatePush() : true;
-            loadUrl(href, push); // link 優先（link 内動画/画像はここで遷移＝取得/トグルしない）
+            loadUrl(href, push, true); // link 優先（link 内動画/画像はここで遷移＝取得/トグルしない）
             return;
         }
         // 同一ページアンカー（#foo）＝絶対スクロール（navigate しない＝reload 退行防止・roadmap/13）。
@@ -528,7 +538,7 @@ public final class BrowserActivity extends Activity
         if (destroyed) {
             return;
         }
-        loadUrl(url, true); // リンクと同じ経路（履歴・egress の gate を含む）
+        loadUrl(url, true, true); // リンクと同じ経路（履歴・egress の gate・参照元を含む）
     }
 
     @Override

@@ -1,0 +1,18 @@
+# T-28 referer: 同じ origin のリンク（URL 全体）・別サイトのリンク（送らない）・フォームの送信
+# 判定は検証サーバのログの referer= 欄（使い方は t30_long.txt と同じ）
+nav http://127.0.0.1:8099/refs?x=1
+wait_loaded
+sleep 300
+click_href 127.0.0.1:8099/second
+wait_loaded
+nav http://127.0.0.1:8099/refs?x=2
+wait_loaded
+sleep 300
+click_href localhost:8099/second
+wait_loaded
+nav http://127.0.0.1:8099/form
+wait_loaded
+sleep 300
+click_control 4
+wait_loaded
+exit

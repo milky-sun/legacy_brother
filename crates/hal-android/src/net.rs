@@ -193,6 +193,11 @@ impl SessionNet for AndroidNet {
 
 impl Net for AndroidNet {
     fn fetch(&self, url: &str) -> Result<Response, NetError> {
+        self.fetch_from(url, None)
+    }
+
+    /// 参照元つき（Referer の規則は `fetchmin::RefererPolicy`・hop ごと）
+    fn fetch_from(&self, url: &str, referrer: Option<&str>) -> Result<Response, NetError> {
         // URL のクエリ以降は logcat に載せない（token 等の機微情報漏れ防止・レビュー Minor）。
         log::debug!("AndroidNet::fetch url={}", redact_query(url));
         let mut connector = AndroidConnector {
@@ -211,6 +216,7 @@ impl Net for AndroidNet {
             &mut self.net.log.borrow_mut(),
             &mut connector,
             url,
+            referrer,
             self.net.mode(),
         );
         match &r {
@@ -237,6 +243,7 @@ impl Net for AndroidNet {
 ///
 /// 記録は `log` へ**追記**しつつ logcat にも 1 行出す（implement/36 §1.1）——観測窓が違う
 /// （`about:network` はアプリ内・logcat はアプリが落ちた後も読める）。上限は呼び手が `cap_log` で詰める。
+#[allow(clippy::too_many_arguments)]
 fn fetch_with_state(
     state: &mut AndroidStorage,
     jar: &mut Jar,
@@ -244,9 +251,10 @@ fn fetch_with_state(
     log: &mut Vec<RequestRecord>,
     connector: &mut dyn Connector,
     url: &str,
+    referrer: Option<&str>,
     mode: fetchmin::Mode,
 ) -> Result<Response, NetError> {
-    let (res, records, stripped) = run_fetch(state, jar, egress, connector, url, mode);
+    let (res, records, stripped) = run_fetch_from(state, jar, egress, connector, url, referrer, mode);
     log_records(&records, stripped);
     log.extend(records);
     Ok(to_hal_response(res.map_err(map_err)?))
@@ -255,6 +263,7 @@ fn fetch_with_state(
 /// 合成 fetch の生の帰結（ログ用の記録と strip 回数を**返す**＝ホストテストが
 /// enforce の発火を assert できる。logcat しか観測点が無いと退行を検知できない）。
 #[allow(clippy::type_complexity)]
+#[cfg(test)]
 fn run_fetch(
     state: &mut AndroidStorage,
     jar: &mut Jar,
@@ -267,13 +276,32 @@ fn run_fetch(
     Vec<RequestRecord>,
     u32,
 ) {
+    run_fetch_from(state, jar, egress, connector, url, None, mode)
+}
+
+/// [`run_fetch`] に参照元を添える（Referer・roadmap/27 §3）
+#[allow(clippy::type_complexity)]
+fn run_fetch_from(
+    state: &mut AndroidStorage,
+    jar: &mut Jar,
+    egress: &mut EgressGuard,
+    connector: &mut dyn Connector,
+    url: &str,
+    referrer: Option<&str>,
+    mode: fetchmin::Mode,
+) -> (
+    Result<FetchResponse, FetchError>,
+    Vec<RequestRecord>,
+    u32,
+) {
     let mut records: Vec<RequestRecord> = Vec::new();
-    let res = fetchmin::fetch(
+    let res = fetchmin::fetch_from(
         state,
         jar,
         connector,
         now_unix(),
         url,
+        referrer,
         mode,
         Some(&mut records),
         Some(egress),
@@ -997,6 +1025,7 @@ mod tests {
             &mut log,
             &mut c,
             "http://example.com/",
+            None,
             fetchmin::Mode::Normal,
         )
         .unwrap();
@@ -1023,6 +1052,7 @@ mod tests {
             &mut log,
             &mut c,
             "gopher://example.com/",
+            None,
             fetchmin::Mode::Normal,
         )
         .unwrap_err();

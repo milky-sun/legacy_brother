@@ -38,6 +38,14 @@ pub enum NetError {
 /// ページ・外部 CSS の取得。呼び手はエンジン。
 pub trait Net {
     fn fetch(&self, url: &str) -> Result<Response, NetError>;
+
+    /// 参照元を添えた取得（Referer・roadmap/27 §3）。`referrer` は要求を起こした文書の最終 URL
+    /// （リンク・フォームの移動、文書の CSS・画像）。何をどこへ送るかは Net 実装の規則が決める。
+    /// 既定は参照元を捨てて `fetch` する＝**送らない**（実装が対応しなくても少なく送る側に倒れる）
+    fn fetch_from(&self, url: &str, referrer: Option<&str>) -> Result<Response, NetError> {
+        let _ = referrer;
+        self.fetch(url)
+    }
 }
 
 /// key-value 永続化（ブックマーク・履歴・Cookie/キャッシュ）。
