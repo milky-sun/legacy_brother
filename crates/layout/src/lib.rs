@@ -440,11 +440,13 @@ fn layout_block(
         match f.consumed {
             Some(c) => (y + c, f),
             None if bottom_open => {
-                // 空の箱: 上下のマージンと子のマージンがすべて素通りする
+                // 空の箱: 上下のマージンと子のマージンがすべて素通りする。箱の位置は
+                // 「下に border があったとき」の上端＝自分の下マージンを入れる前（§8.3.1。
+                // id を持つ空要素の #fragment の着地点になる）
                 let pending = f.pending.join_margin(margin.bottom);
                 tree.blocks[block_index].border_rect = Rect {
                     x: border_x,
-                    y: y + pending.resolve(),
+                    y: y + f.pending.resolve(),
                     w: border_w,
                     h: 0.0,
                 };
@@ -1092,6 +1094,14 @@ mod tests {
         );
         assert!(close(t.runs[0].rect.y, 10.0));
         assert!(close(t.runs[1].rect.y, 10.0 + 12.0 + 30.0), "y1={}", t.runs[1].rect.y);
+        // 空の箱の位置は自分の下マージンを含めない（上 10・自分の上 0・下 40 → 22+10）
+        let (dom, t) = lay(
+            "<body><p>a</p><div></div><p>b</p></body>",
+            "body{margin:0;font-size:10px} p{margin:10px 0;padding:0} div{margin:0 0 40px;padding:0}",
+            100.0,
+        );
+        let d = rect_of(&dom, &t, "div");
+        assert!(close(d.y, 32.0), "div={d:?}");
     }
 
     #[test]

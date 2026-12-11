@@ -24,6 +24,7 @@ b, strong { font-weight: bold; }
 tr, td, th, thead, tbody, tfoot { display: block; }
 td, th { padding: 1px; }
 th { font-weight: bold; }
+hr { margin: 8px 0; border: 1px solid #888888; }
 "#;
 
 pub fn ua_stylesheet() -> Stylesheet {
