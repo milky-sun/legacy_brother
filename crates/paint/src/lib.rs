@@ -216,8 +216,9 @@ pub fn build_display_list(tree: &LayoutTree) -> DisplayList {
 /// **ナビゲーションを跨いで保持する**（契約——保持主体は engine）。
 pub struct FontCtx {
     font: fontdue::Font,
-    /// (char, サイズ×4 量子化, bold) → ラスタ済みグリフ
-    cache: BTreeMap<(char, u32, bool), (fontdue::Metrics, Vec<u8>)>,
+    /// (char, サイズ×4 量子化) → ラスタ済みグリフ。bold はキーに入れない（ラスタは bold に依らず、
+    /// 疑似ボールドは描画側で 1px ずらして 2 回描くだけ＝同じビットマップを 2 つ持たない・T-31）
+    cache: BTreeMap<(char, u32), (fontdue::Metrics, Vec<u8>)>,
 }
 
 impl FontCtx {
@@ -246,14 +247,9 @@ impl FontCtx {
         }
     }
 
-    fn glyph(
-        &mut self,
-        c: char,
-        px: f32,
-        bold: bool,
-    ) -> &(fontdue::Metrics, Vec<u8>) {
+    fn glyph(&mut self, c: char, px: f32) -> &(fontdue::Metrics, Vec<u8>) {
         let c = Self::map_char(c);
-        let key = (c, (px * 4.0) as u32, bold);
+        let key = (c, (px * 4.0) as u32);
         if !self.cache.contains_key(&key) {
             let g = self.font.rasterize(c, px);
             self.cache.insert(key, g);
@@ -263,8 +259,9 @@ impl FontCtx {
 }
 
 impl TextMeasurer for FontCtx {
-    fn char_advance(&mut self, c: char, px: f32, bold: bool) -> f32 {
-        self.glyph(c, px, bold).0.advance_width
+    fn char_advance(&mut self, c: char, px: f32, _bold: bool) -> f32 {
+        // 疑似ボールドは字幅を変えない（描画側で 1px ずらすだけ）
+        self.glyph(c, px).0.advance_width
     }
 
     fn line_metrics(&mut self, px: f32) -> LineMetrics {
@@ -491,7 +488,7 @@ fn draw_text(
     let passes: &[f32] = if bold { &[0.0, 1.0] } else { &[0.0] };
     for c in text.chars() {
         let (metrics, bitmap) = {
-            let g = font.glyph(c, size, bold);
+            let g = font.glyph(c, size);
             (g.0, g.1.clone())
         };
         for &dx in passes {
@@ -795,6 +792,10 @@ mod tests {
         let n = font.cache_len();
         let _ = font.char_advance('a', 16.0, false);
         assert_eq!(font.cache_len(), n);
+        // 太字でも同じグリフを引く（ラスタは bold に依らない・T-31）。字幅も同じ
+        let b = font.char_advance('a', 16.0, true);
+        assert_eq!(font.cache_len(), n, "bold で別の cache を作らない");
+        assert_eq!(b, a1);
     }
 
     /// 帯の描画は、全ページを描いて同じ行を切り出したものと画素単位で一致する（architecture/01 §6）。

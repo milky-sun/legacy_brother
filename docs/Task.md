@@ -84,12 +84,14 @@
 
 ### T-31 グリフの cache のキーから `bold` を外す
 
-- status: `open`
+- status: `done`（2026-12-12）
 - blockedBy: `—`
 - order: 20
 - 本文: paint の `FontCtx` の cache のキーは `(文字, 大きさ×4, bold)` だが、`fontdue::rasterize` は bold を見ない（疑似ボールドは描画側で 1px ずらして 2 回描くだけ）。太字の文字は同じビットマップを 2 回作って 2 回持っている。T-29 のレビューで指摘（cache に無いときの費用が少し増えたので目立つようになった）。
 - 受入: ①キーから bold を外しても画素が変わらない（既存のテスト・reftest の一致数）②太字と通常の同じ文字で cache が 1 件になることをテストで固定 ③`tools/check.sh` 通過
 - SoT: architecture/01 §5
+- 結果 2026-12-12: `FontCtx` の cache のキーを `(文字, 大きさ×4)` にし、`glyph` から bold を外した（`char_advance` の bold は使わない＝疑似ボールドは字幅を変えない）。テスト `measurer_and_cache` に「太字で引いても cache が増えず字幅も同じ」を足した
+- 実測 2026-12-12: 見出し・`<b>`・`<strong>`・日本語と英数字を混ぜたページを `render_fixture`（幅 600・倍率 2）で改修前（`e235fc1`）と描き比べ、PNG がバイト単位で一致。`tools/check.sh` 638 件・`tools/conformance.sh` の css_ok 122 は変わらず
 
 ### T-30 shell-host で長いページを目視する（T-12 の残り）
 
