@@ -102,7 +102,10 @@ impl HostNet {
     /// request-spec forward: ログ済み/編集済み spec を再送する（architecture/02 §6.4・意味論は
     /// `fetchmin::NetState::fetch_spec`）。connector は実装内で調達（引数へ露出しない）。
     pub fn fetch_spec(&self, spec: &RequestSpec) -> Result<Response, NetError> {
-        let mut connector = HostConnector::new(self.tls_config.clone());
+        let mut base = HostConnector::new(self.tls_config.clone());
+        // 全体の期限（slow-drip 対策・規則は httpmin）
+        let mut connector =
+            httpmin::DeadlineConnector::new(&mut base, monotonic_ms, httpmin::FETCH_DEADLINE_MS);
         let res = self
             .net
             .fetch_spec(&mut connector, now_unix(), spec)
@@ -150,7 +153,10 @@ impl Net for HostNet {
             self.net.cap_log();
             return r;
         }
-        let mut connector = HostConnector::new(self.tls_config.clone());
+        let mut base = HostConnector::new(self.tls_config.clone());
+        // 全体の期限（slow-drip 対策・規則は httpmin）
+        let mut connector =
+            httpmin::DeadlineConnector::new(&mut base, monotonic_ms, httpmin::FETCH_DEADLINE_MS);
         // 起点 URL が arm 済み top_url と byte 一致するときだけ対話 gate（architecture/02 §6.3）。
         self.net.begin_fetch(url);
         let req = fetchmin::Req { url, initiator: r.initiator, top_level: r.top_level, post: r.post };
@@ -181,6 +187,12 @@ impl Net for HostNet {
             post_result: res.post_result,
         })
     }
+}
+
+/// 単調な時計（ms・プロセスの中での経過）。取得の全体の期限に使う
+fn monotonic_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
 }
 
 fn now_unix() -> u64 {

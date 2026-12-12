@@ -183,9 +183,12 @@ impl SessionNet for AndroidNet {
     }
     /// 再送（architecture/02 §6.4・意味論は `fetchmin::NetState::fetch_spec`＝`HostNet` と同一）。
     fn fetch_spec(&self, spec: &RequestSpec) -> Result<Response, NetError> {
-        let mut connector = AndroidConnector {
+        let mut base = AndroidConnector {
             tls_config: self.tls_config.clone(),
         };
+        // 全体の期限（slow-drip 対策・規則は httpmin）
+        let mut connector =
+            httpmin::DeadlineConnector::new(&mut base, deadline_clock_ms, httpmin::FETCH_DEADLINE_MS);
         let res = self.net.fetch_spec(&mut connector, now_unix(), spec);
         Ok(to_hal_response(res.map_err(map_err)?))
     }
@@ -206,9 +209,12 @@ impl Net for AndroidNet {
         let req = fetchmin::Req { url, initiator: r.initiator, top_level: r.top_level, post: r.post };
         // URL のクエリ以降は logcat に載せない（token 等の機微情報漏れ防止・レビュー Minor）。
         log::debug!("AndroidNet::fetch url={}", redact_query(url));
-        let mut connector = AndroidConnector {
+        let mut base = AndroidConnector {
             tls_config: self.tls_config.clone(),
         };
+        // 全体の期限（slow-drip 対策・規則は httpmin）
+        let mut connector =
+            httpmin::DeadlineConnector::new(&mut base, deadline_clock_ms, httpmin::FETCH_DEADLINE_MS);
         // このチェーンの起点 URL が arm 済み top_url と **byte 一致**するときだけ対話 gate を
         // 有効化する（architecture/02 §6.3）。`engine.load` は同じ url を `net.fetch` へ素通しするので
         // top-level のみに効き、サブリソース（CSS/画像・`load_image`）は非対話 strip になる。
@@ -344,6 +350,13 @@ fn disposition_str(d: Disposition) -> &'static str {
 /// unix 秒（fetchmin へ注入する時刻・rustls の TimeProvider と同一の源）。
 /// **時刻源はこの 1 つ**（`AndroidClock` もこれを ms 化して使う——`libc::time` 以外の
 /// シンボルを増やさない＝下限 API19 の bionic シンボル照合をやり直さない・implement/37 §2.1）。
+/// 取得の全体の期限に使う時計（ms）。新しい bionic シンボルを足さないため既存の `time()`
+/// （秒・壁時計）を ms にする（AndroidClock と同じ理由・lib.rs）。秒の粒度と時計の飛びで期限が
+/// 最大 1 秒ずれる・時刻合わせで前後しうるが、目的（止まらない取得を切る）には足りる
+fn deadline_clock_ms() -> u64 {
+    now_unix().saturating_mul(1000)
+}
+
 pub(crate) fn now_unix() -> u64 {
     // SAFETY: time(NULL) は現在の unix 時刻を返す（引数 NULL で戻り値のみ使用）。
     let t = unsafe { libc::time(core::ptr::null_mut()) };

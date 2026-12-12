@@ -32,6 +32,10 @@ pub const MAX_REDIRECTS: usize = 10;
 pub const MAX_INTERIM_RESPONSES: usize = 10;
 /// chunked のサイズ行が完結しないまま膨らんだ場合の上限
 pub const MAX_CHUNK_SIZE_LINE: usize = 8 * 1024;
+/// 1 回の取得（redirect の連鎖を含む）の全体の期限（ms）。socket ごとの timeout（15 秒）は 1 回の
+/// read が止まったときにしか切れないので、少しずつ送り続けるサーバ（slow-drip）に対しては
+/// 全体の期限で切る（[`DeadlineConnector`]・04_backlog「fetch の全体デッドライン」）
+pub const FETCH_DEADLINE_MS: u64 = 60_000;
 /// UA 無しを拒否するサーバ対策（implement/13 §2）
 pub const USER_AGENT: &str = "legacy_brother/0.1";
 
@@ -58,6 +62,72 @@ pub trait Stream {
 pub trait Connector {
     fn connect(&mut self, host: &str, port: u16, tls: bool)
         -> Result<Box<dyn Stream>, StreamError>;
+}
+
+/// 全体の期限を課す Connector の包み（[`FETCH_DEADLINE_MS`]）。作った時から `budget_ms` を過ぎたら、
+/// 接続・読み・書きのどれも `StreamError::Timeout` にする。時計は OS 側が渡す（`now_ms` は単調で
+/// あることが望ましい・ms）。期限の判定は呼ぶたびの前後なので、1 回の read が止まる長さ（OS の
+/// socket timeout）だけ遅れて切れる
+pub struct DeadlineConnector<'a> {
+    inner: &'a mut dyn Connector,
+    now_ms: fn() -> u64,
+    end: u64,
+}
+
+impl<'a> DeadlineConnector<'a> {
+    pub fn new(inner: &'a mut dyn Connector, now_ms: fn() -> u64, budget_ms: u64) -> Self {
+        let end = now_ms().saturating_add(budget_ms);
+        DeadlineConnector { inner, now_ms, end }
+    }
+}
+
+impl Connector for DeadlineConnector<'_> {
+    fn connect(
+        &mut self,
+        host: &str,
+        port: u16,
+        tls: bool,
+    ) -> Result<Box<dyn Stream>, StreamError> {
+        let (now, end) = (self.now_ms, self.end);
+        if now() >= end {
+            return Err(StreamError::Timeout);
+        }
+        let inner = self.inner.connect(host, port, tls)?;
+        if now() >= end {
+            return Err(StreamError::Timeout);
+        }
+        Ok(Box::new(DeadlineStream { inner, now_ms: now, end }))
+    }
+}
+
+struct DeadlineStream {
+    inner: Box<dyn Stream>,
+    now_ms: fn() -> u64,
+    end: u64,
+}
+
+impl DeadlineStream {
+    fn check(&self) -> Result<(), StreamError> {
+        if (self.now_ms)() >= self.end {
+            Err(StreamError::Timeout)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Stream for DeadlineStream {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, StreamError> {
+        self.check()?;
+        let n = self.inner.read(buf)?;
+        self.check()?;
+        Ok(n)
+    }
+    fn write_all(&mut self, data: &[u8]) -> Result<(), StreamError> {
+        self.check()?;
+        self.inner.write_all(data)?;
+        self.check()
+    }
 }
 
 /// Cookie jar の注入面（実装は fetchmin 側——docs/design/architecture/02_hal_contract.md §5.3）。
