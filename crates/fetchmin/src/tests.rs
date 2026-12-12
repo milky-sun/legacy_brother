@@ -1416,3 +1416,97 @@ fn post_bypasses_and_invalidates_cache_and_resend_refuses_post() {
     assert!(fetch_spec(&mut store, &mut jar, &mut c, NOW, &spec, None, None).is_err());
     assert!(c.requests.is_empty());
 }
+
+// ---- 独立レビュー（forms-post）M-1・M-3・m-1・m-2 の対 ----
+
+#[test]
+fn post_301_302_turn_into_get_without_body_headers() {
+    // Fetch §4.5 step 12（301/302 の POST は GET・body と request-body の見出しを外す）
+    for (code, first) in [
+        ("301", "HTTP/1.1 301 Moved Permanently\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n"),
+        ("302", "HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n"),
+    ] {
+        let mut store = MockStore::default();
+        let mut jar = Jar::new();
+        let mut c = MockConnector::new(vec![
+            first,
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+        ]);
+        let r = fetch_req(&mut store, &mut jar, &mut c, NOW, &post_req("http://e.com/a", Some("http://e.com/f"), b"pw=s"), Mode::Normal, None, None).unwrap();
+        let h1 = c.request_text(1);
+        assert!(h1.starts_with("GET /next HTTP/1.1\r\n"), "{code}: {h1}");
+        assert!(!h1.contains("Content-Type") && !h1.contains("Content-Length") && !h1.contains("Origin") && !h1.contains("pw=s"), "{code}: {h1}");
+        assert!(!r.post_result);
+    }
+}
+
+#[test]
+fn origin_on_every_post_hop_and_null_when_redirect_tainted() {
+    // 307 の 2 本目の hop にも Origin（Fetch §3.2）
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: /b\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    fetch_req(&mut store, &mut jar, &mut c, NOW, &post_req("http://a.com/x", Some("http://a.com/f"), b"x"), Mode::Normal, None, None).unwrap();
+    assert!(c.request_text(1).contains("Origin: http://a.com\r\n"), "{}", c.request_text(1));
+    // a.com の文書 → b.com へ POST → 307 で a.com へ投げ返す: 2 本目は redirect-tainted ＝ null
+    // （別サイトに操られた要求を a.com 自身からの要求に見せない）
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://a.com/api\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    fetch_req(&mut store, &mut jar, &mut c, NOW, &post_req("http://b.com/x", Some("http://a.com/f"), b"x"), Mode::Normal, None, None).unwrap();
+    assert!(c.request_text(0).contains("Origin: http://a.com\r\n"));
+    assert!(c.request_text(1).contains("Origin: null\r\n"), "{}", c.request_text(1));
+    // 同じ origin → 別 origin（ここで要求の origin と直前が同じなので taint しない）→ 別 origin
+    // の直前が別 origin で要求とも違う＝taint
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://b.com/1\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://a.com/2\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    fetch_req(&mut store, &mut jar, &mut c, NOW, &post_req("http://a.com/0", Some("http://a.com/f"), b"x"), Mode::Normal, None, None).unwrap();
+    assert!(c.request_text(1).contains("Origin: http://a.com\r\n"), "{}", c.request_text(1));
+    assert!(c.request_text(2).contains("Origin: null\r\n"), "{}", c.request_text(2));
+}
+
+#[test]
+fn cross_site_subresource_gets_no_lax_cookie_and_cannot_set_one() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    jar.store_from(&url("http://img.org/"), "d=1");
+    jar.store_from(&url("http://img.org/"), "n=1; SameSite=None; Secure"); // http なので受け取られない
+    let sub = |u| Req { url: u, initiator: Some("http://page.com/"), top_level: false, post: None };
+    // 別サイトの画像: 属性無し（Lax 相当）は付かない。Set-Cookie の Lax も受け取らない
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nSet-Cookie: t=1; SameSite=Lax\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    fetch_req(&mut store, &mut jar, &mut c, NOW, &sub("http://img.org/a.png"), Mode::Normal, None, None).unwrap();
+    assert!(!c.request_text(0).contains("Cookie:"), "{}", c.request_text(0));
+    assert!(!jar.header_for(&url("http://img.org/")).unwrap_or_default().contains("t=1"));
+    // 同じ URL をトップレベルの移動で開けば付く（文脈だけの差）
+    let mut c = MockConnector::new(vec!["HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok"]);
+    fetch_from(&mut store, &mut jar, &mut c, NOW, "http://img.org/a.png", Some("http://page.com/"), Mode::Normal, None, None).unwrap();
+    assert!(c.request_text(0).contains("Cookie: d=1\r\n"), "{}", c.request_text(0));
+}
+
+#[test]
+fn http_document_to_https_is_cross_site_and_post_never_downgrades() {
+    // schemeful same-site: http の文書から https への POST に Strict・Lax は付かない
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    jar.store_from(&url("https://bank.com/"), "s=1; SameSite=Strict");
+    let mut c = MockConnector::new(vec!["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"]);
+    fetch_req(&mut store, &mut jar, &mut c, NOW, &post_req("https://bank.com/pay", Some("http://bank.com/f"), b"x"), Mode::Normal, None, None).unwrap();
+    assert!(!c.request_text(0).contains("Cookie:"), "{}", c.request_text(0));
+    // POST のまま https から http へ redirect しない（body を平文で送らない）
+    let mut c = MockConnector::new(vec![
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://bank.com/plain\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    let r = fetch_req(&mut store, &mut jar, &mut c, NOW, &post_req("https://bank.com/pay", Some("https://bank.com/f"), b"pw=s"), Mode::Normal, None, None);
+    assert!(r.is_err());
+    assert_eq!(c.requests.len(), 1, "2 本目は送らない");
+}

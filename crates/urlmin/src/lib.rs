@@ -391,6 +391,12 @@ fn scheme_prefix(r: &str) -> Option<&str> {
 // ---- サイト（同じ登録ドメインの近似）----
 // fetchmin（egress・Referer）と httpmin（SameSite・Origin）が同じ定義を使うためここに置く。
 
+/// 同じ origin か（scheme・host・port。port の省略は scheme の既定。HTML の same origin）
+pub fn same_origin(a: &Url, b: &Url) -> bool {
+    let port = |u: &Url| u.port.unwrap_or(if u.scheme == "https" { 443 } else { 80 });
+    a.scheme == b.scheme && a.host.eq_ignore_ascii_case(&b.host) && port(a) == port(b)
+}
+
 /// 同一登録ドメイン近似（PSL 不採用・誤分類は安全側 false=cross-site へ）。
 ///
 /// host 完全一致 ∨ ドット境界付き dotted-suffix（`www.example.com` ⊃ `example.com`）。

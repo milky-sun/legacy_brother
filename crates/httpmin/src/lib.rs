@@ -250,8 +250,11 @@ pub fn fetch_with(
     if opts.initial_spec.is_some_and(|s| s.method != spec::Method::Get) {
         return Err(FetchError::Io);
     }
-    // 一度でも別サイトの hop を通ったか（Fetch の redirect-taint）
+    // 一度でも別サイトの hop を通ったか（Fetch の redirect-taint・SameSite 用）
     let mut tainted = false;
+    // redirect-tainted origin（Fetch「request has a redirect-tainted origin」・Origin 用）:
+    // URL の並びのある URL の origin が直前の URL と違い、要求の origin も直前の URL と違う
+    let mut origin_tainted = false;
     for hop in 0..=MAX_REDIRECTS {
         // request 行・Host 行への注入ガード（CR/LF・制御文字。ureq は http::Uri の
         // parse で暗黙に弾いている——wire 直書きの本実装は明示ガード。redirect の
@@ -271,10 +274,19 @@ pub fn fetch_with(
         // LRU last_access bump も起こさない＝再送 privacy／無駄計算回避・architecture/02 §6.4）。
         let use_init = hop == 0 && opts.initial_spec.is_some();
         // SameSite の文脈（RFC 6265bis §5.2・§5.8.3）。文書の無い移動は同じサイト
+        // 同じサイトは scheme も見る（schemeful same-site・HTML「same site」。http の文書から
+        // https への要求は別サイト＝平文を書き換えられる者に https 側の Cookie を使わせない）
         let same_site = match opts.initiator {
             None => true,
-            Some(init) => !tainted && urlmin::same_site(init, &current),
+            Some(init) => {
+                !tainted && init.scheme == current.scheme && urlmin::same_site(init, &current)
+            }
         };
+        if let (Some(last), Some(init)) = (prev.as_ref(), opts.initiator) {
+            if !urlmin::same_origin(&current, last) && !urlmin::same_origin(init, last) {
+                origin_tainted = true;
+            }
+        }
         if !same_site {
             tainted = true;
         }
@@ -343,7 +355,7 @@ pub fn fetch_with(
                     // Origin（Fetch §3.2: GET/HEAD 以外の各 hop）
                     s.headers.push(spec::Header {
                         name: String::from("Origin"),
-                        value: origin_header(opts.initiator, &current),
+                        value: origin_header(opts.initiator, &current, origin_tainted),
                         source: spec::Source::Intrinsic,
                     });
                 }
@@ -402,6 +414,11 @@ pub fn fetch_with(
             if to_get {
                 method = spec::Method::Get;
                 body = None;
+            }
+            // POST のまま https から非 https へは移らない（body＝入力値・パスワードが平文で流れる。
+            // engine が https の文書から http へ POST しないのと同じ趣旨・roadmap/27 §3.1）
+            if method == spec::Method::Post && current.scheme == "https" && next.scheme != "https" {
+                return Err(FetchError::Io);
             }
             prev = Some(current); // 次 hop の egress 分類の from
             current = next;
@@ -665,13 +682,16 @@ fn find_crlf(buf: &[u8]) -> Option<usize> {
     buf.windows(2).position(|w| w == b"\r\n")
 }
 
-/// 3xx の Location 解決。リダイレクトしないなら None（その応答をそのまま返す）。
 /// `Origin` の値（Fetch §3.2・referrer policy は strict-origin-when-cross-origin 相当）。
-/// 要求を起こした文書の origin。文書が無い・http(s) でない・https から非 https へ送るなら `null`
-fn origin_header(initiator: Option<&Url>, target: &Url) -> String {
+/// 要求を起こした文書の origin。文書が無い・http(s) でない・https から非 https へ送る・
+/// redirect-tainted origin（`tainted`）なら `null`
+fn origin_header(initiator: Option<&Url>, target: &Url, tainted: bool) -> String {
     let Some(i) = initiator.filter(|i| matches!(i.scheme.as_str(), "http" | "https")) else {
         return String::from("null");
     };
+    if tainted {
+        return String::from("null");
+    }
     if i.scheme == "https" && target.scheme != "https" {
         return String::from("null");
     }
@@ -681,6 +701,7 @@ fn origin_header(initiator: Option<&Url>, target: &Url) -> String {
     }
 }
 
+/// 3xx の Location 解決。リダイレクトしないなら None（その応答をそのまま返す）。
 fn redirect_target(head: &Head, current: &Url) -> Result<Option<Url>, FetchError> {
     if !matches!(head.status, 301 | 302 | 303 | 307 | 308) {
         return Ok(None);

@@ -173,11 +173,7 @@ impl httpmin::RefererSource for RefererPolicy {
         if from.scheme == "https" && target.scheme != "https" {
             return None;
         }
-        let port = |u: &Url| u.port.unwrap_or(if u.scheme == "https" { 443 } else { 80 });
-        let same_origin = from.scheme == target.scheme
-            && from.host.eq_ignore_ascii_case(&target.host)
-            && port(from) == port(target);
-        if same_origin {
+        if urlmin::same_origin(from, target) {
             return Some(alloc::string::ToString::to_string(from));
         }
         if same_site(from, target) {
