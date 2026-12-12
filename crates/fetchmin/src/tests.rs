@@ -1577,7 +1577,7 @@ fn refresh_chain_redirect_keeps_cookies_and_flag_does_not_linger() {
     let mut store = MockStore::default();
     let mut jar = Jar::new();
     let mut c0 = MockConnector::new(vec![
-        "HTTP/1.1 200 OK\r\nSet-Cookie: sso=1; Max-Age=1000\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+        "HTTP/1.1 200 OK\r\nSet-Cookie: sso=1; Max-Age=1000\r\nSet-Cookie: st=1; Max-Age=1000; SameSite=Strict\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
     ]);
     fetch(&mut store, &mut jar, &mut c0, NOW, "http://auth.com/", Mode::Normal, None, None).unwrap();
     let chain = || {
@@ -1593,6 +1593,8 @@ fn refresh_chain_redirect_keeps_cookies_and_flag_does_not_linger() {
     fetch_req(&mut store, &mut jar, &mut c, NOW + 1, &req, Mode::Normal, None, Some(&mut guard)).unwrap();
     let hop1 = c.request_text(1);
     assert!(hop1.contains("Cookie: sso=1") && !hop1.contains("utm_source"), "{hop1}");
+    // Strict の Cookie は連鎖の途中でも付かない（要求を起こしたのは別サイトの中継の文書）
+    assert!(!hop1.contains("st=1"), "{hop1}");
     // 同じ guard で続けて再送（fetch_spec は印を立てない）: 従来の非対話の Strip（Cookie を落とす）
     let mut c = chain();
     let spec = httpmin::spec::build_spec(&url("http://site.com/app"), 80, 80, None, &[]);
@@ -1606,7 +1608,7 @@ fn refresh_chain_redirect_keeps_cookies_and_flag_does_not_linger() {
 fn refresh_hop_rewritten_by_strip_sends_no_validators() {
     let target = "http://site.com/p?utm_source=ddg";
     // ETag つきの古くなった項目を持つキャッシュで 1 回取り、送った要求を返す
-    let run = |from: Option<&str>| {
+    let run_at = |target: &str, from: Option<&str>, policy: Option<EgressPolicy>| {
         let mut store = MockStore::default();
         let mut jar = Jar::new();
         let mut c0 = MockConnector::new(vec![
@@ -1617,13 +1619,20 @@ fn refresh_hop_rewritten_by_strip_sends_no_validators() {
             "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
         ]);
         let mut guard = EgressGuard::default();
+        if let Some(p) = policy {
+            guard.set_policy("site.com", p);
+        }
         let req = Req { url: target, initiator: from, top_level: true, post: None, redirected_from: from };
         fetch_req(&mut store, &mut jar, &mut c, NOW + 100, &req, Mode::Normal, None, Some(&mut guard)).unwrap();
         c.request_text(0)
     };
+    let run = |from: Option<&str>| run_at(target, from, None);
     let sent = run(Some("http://ddg.com/l/?u=1"));
     assert!(!sent.contains("utm_source") && !sent.contains("If-None-Match"), "{sent}");
     // 書き換えの無い普通の取得は検証子を送る（テストの前提の確かめ）
     let sent = run(None);
+    assert!(sent.contains("If-None-Match: \"track-123\""), "{sent}");
+    // AlwaysStrip で Cookie だけ落とし URL を書き換えない refresh の hop は、検証子を送る
+    let sent = run_at("http://site.com/p?a=1", Some("http://ddg.com/l/?u=1"), Some(EgressPolicy::AlwaysStrip));
     assert!(sent.contains("If-None-Match: \"track-123\""), "{sent}");
 }
