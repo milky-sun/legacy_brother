@@ -29,7 +29,14 @@
     /slow        5 秒待ってから返すページ（?s=秒 で変えられる）。shell-host で「worker が取得で塞がっている間も
                  今のページをスクロールできる」ことの確認用（T-30・DEVELOPMENT §4.1 の 9）
     /refs?x=1    Referer の確認（同じ origin のリンク・別サイト〔localhost⇔127.0.0.1〕のリンク・画像。roadmap/27 §3）
-    /postform    POST のログインフォーム（Enter でも送らず、読込中が戻ることの確認・T-28 レビュー R-1）
+    /postform    POST のログインフォーム（/login へ POST。T-28 forms-post）。下に 307 で POST を保つフォーム（/keep）
+    POST /login  303 で GET /welcome へ。Cookie を 3 つ置く（lax=属性なし・strict=Strict・nosec=None で Secure
+                 無し＝ブラウザは捨てる。RFC 6265bis §5.7）
+    /welcome     受け取った Cookie を出す（PRG の着地先）
+    POST /keep   307 で POST /echo へ（method と body を保つ・Fetch §4.5）
+    POST /echo   受け取った body を表に出す
+    /xsite       別サイト（127.0.0.1⇔localhost）から 127.0.0.1 へ POST するフォームとリンクと画像。受信ログの
+                 cookie= で SameSite を確かめる（POST と画像には lax が付かず、リンクの GET には付く）
     /form        GET の検索フォーム（文字入力・チェック・選択・送信ボタン 2 つ）。送り先は /search（T-28 forms-get）
     /search      受け取った query をそのまま表に出す（送信の結果の確認用）
     /log         受信ログ（text/plain）。/log?clear=1 で空にする。/log 自身は記録しない
@@ -67,14 +74,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # 既定の stderr 出力は使わない（下で 1 行に整形する）
         pass
 
-    def record(self):
-        line = "%s %s %s cookie=%s referer=%s" % (
+    def record(self, body=None):
+        line = "%s %s %s cookie=%s referer=%s origin=%s" % (
             datetime.datetime.now().strftime("%H:%M:%S"),
             self.command,
             self.path,
             self.headers.get("Cookie", "-"),
             self.headers.get("Referer", "-"),
+            self.headers.get("Origin", "-"),
         )
+        if body is not None:
+            line += " type=%s body=%s" % (self.headers.get("Content-Type", "-"), body.decode("utf-8", "replace"))
         with LOCK:
             LOG.append(line)
         print(line, flush=True)
@@ -125,7 +135,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/postform":
             return self.send(200, page("Login", '<form action="/login" method="post">'
                                        '<p><input name="u" size="12"> <input type="password" name="pw" size="12"> '
-                                       '<input type="submit" value="ログイン"></p></form>'))
+                                       '<input type="submit" value="ログイン"></p></form>'
+                                       '<form action="/keep?k=1" method="post"><p><input type="hidden" name="h" '
+                                       'value="あ b&c"><input type="submit" value="307 で送る"></p></form>'))
+        if path == "/welcome":
+            import html
+            return self.send(200, page("Welcome", "<p>cookie: %s</p>"
+                                       % html.escape(self.headers.get("Cookie", "-"))))
+        if path == "/xsite":
+            return self.send(200, page("Cross Site", '<form action="http://127.0.0.1:%d/echo" method="post">'
+                                       '<p><input type="hidden" name="x" value="1"><input type="submit" '
+                                       'value="別サイトへ POST"></p></form>'
+                                       '<p><a href="http://127.0.0.1:%d/welcome">別サイトへのリンク</a></p>'
+                                       '<p><img src="http://127.0.0.1:%d/img/x.png" alt="x"></p>'
+                                       % (PORT, PORT, PORT)))
         if path == "/form":
             return self.send(200, page("Form", '<form action="/search">'
                                        '<p>検索: <input name="q" size="24" placeholder="ことばを入れる"> '
@@ -165,6 +188,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, page("Flip", '<p><a href="/second">second</a></p>'))
         if path == "/landing":
             return self.send(200, page("Landing", "<p>landed</p>"))
+        return self.send(404, page("Not Found", ""))
+
+    def do_POST(self):
+        path = self.path.split("?", 1)[0]
+        n = int(self.headers.get("Content-Length", "0") or "0")
+        body = self.rfile.read(n) if n > 0 else b""
+        self.record(body)
+        if path == "/login":
+            return self.send(303, b"", extra=[("Location", "/welcome"),
+                                              ("Set-Cookie", "lax=1; Path=/"),
+                                              ("Set-Cookie", "strict=1; Path=/; SameSite=Strict"),
+                                              ("Set-Cookie", "nosec=1; Path=/; SameSite=None")])
+        if path == "/keep":
+            return self.send(307, b"", extra=[("Location", "/echo")])
+        if path == "/echo":
+            import html
+            return self.send(200, page("Echo", "<p>body: %s</p><p>cookie: %s</p>"
+                                       % (html.escape(body.decode("utf-8", "replace")),
+                                          html.escape(self.headers.get("Cookie", "-")))))
         return self.send(404, page("Not Found", ""))
 
 

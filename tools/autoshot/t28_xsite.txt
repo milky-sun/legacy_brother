@@ -1,0 +1,27 @@
+# T-28 forms-post の SameSite（RFC 6265bis §5.8.3）: 127.0.0.1 で Cookie を受け取り（/login）、別サイト
+# （localhost）の /xsite から 127.0.0.1 へ POST・リンク・画像。受信ログの cookie= で、POST と画像には
+# lax が付かず、リンクの GET には付く（strict はどれにも付かない）ことを見る
+nav http://127.0.0.1:8099/postform
+wait_loaded
+sleep 300
+click_control 0
+sleep 300
+type user
+enter
+wait_loaded
+sleep 300
+nav http://localhost:8099/xsite
+wait_loaded
+sleep 300
+click_control 0
+wait_loaded
+sleep 300
+shot x01_echo
+nav http://localhost:8099/xsite
+wait_loaded
+sleep 300
+click_href /welcome
+wait_loaded
+sleep 300
+shot x02_welcome
+exit
