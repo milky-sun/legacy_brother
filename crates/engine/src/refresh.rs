@@ -81,7 +81,7 @@ pub(crate) fn parse(input: &str) -> Option<(u64, Option<String>)> {
     let mut url_string = &input[p..];
     // `url` `=` の前置き（どれかが合わなければ「skip quotes」へ）
     let mut matched = true;
-    for c in [b'u', b'r', b'l'] {
+    for c in *b"url" {
         if p < b.len() && b[p].eq_ignore_ascii_case(&c) {
             p += 1;
         } else {
