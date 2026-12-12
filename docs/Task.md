@@ -37,3 +37,34 @@
 - 改悪の確かめ 2026-12-12: 文書の文字コードを UTF-8 に固定・U+0080 の Shift_JIS・除外範囲の下端・半角カナの上端・`form_encoding` の `output()` を外す、の各改悪でテストが落ちる
 - レビュー 2026-12-12（reviewer・独立）: **APPROVE**。Minor 1（改悪 4 件が生き残った）→テストを足して全部落ちるように。Minor 2（accept-charset が文書の検出用のラベル表を流用し、UTF-16 系・replacement 系を飛ばし、慣行の別名を拾っていた）→フォーム用の表 `form_encoding_for_label`。Minor 3（index の線形探索・長い textarea）→探索を `position` にして速め、コメントに見込みを書き 04_backlog「フォームの残り」⑰。Nit 1（detect の二重呼び）→1 回に。Nit 2（リンクの query の符号化）→同 ⑯
 - 残り: 実機（KYV43）での確認はしていない（engine の純粋計算で、host の autoshot と同じ経路。端末差の入る部分が無い）
+
+### T-34 文書の中の URL の query を文書の文字コードで送る（04_backlog「フォームの残り」⑯）
+
+- status: `doing`
+- blockedBy: `—`
+- order: 2
+- 本文: Shift_JIS・EUC-JP の文書のリンク・画像・CSS・動画・POST の action の query の非 ASCII を、文書の文字コードで percent-encode する（URL Standard の basic URL parser の encoding 引数・query state）。T-33 でフォームだけ文書の文字コードになり、リンクは UTF-8 のままで混ざっていた
+- 受入: ①規則のテスト（path・fragment は UTF-8・special-query set・符号化できない文字・特別でない scheme）②Shift_JIS の文書のリンク・画像・POST の action ③host の autoshot と受信ログ ④check.sh
+- 結果 2026-12-12: `engine::encode_query_in` を resolve_href（リンク・動画）・image_manifest・load_image・collect_sheets・form の action で通す。受信ログ `GET /search?q=%96{%83\&w=%93%FA%96{`（Shift_JIS）・`q=%CB%DC%A5%BD&w=%C6%FC%CB%DC`（EUC-JP）
+- レビュー 2026-12-12（reviewer・独立）: **REQUEST_CHANGES**（挙動の誤りは無し）。M1: 7 か所の呼び出しのうちリンク・load_image・CSS・動画の 4 経路は UTF-8 に戻してもテストが通った（テストが resolve_href を直に呼んでいた）→ Shift_JIS の文書から CSS・画像（manifest と取得の URL がバイトまで一致）・リンク（文字・画像・動画）・動画の src と poster までを見る端から端のテストを足し、全 7 経路の改悪で落ちることを確認。m1: ASCII の素通しのコメントが実態と違った（`"<>'` は urlmin も encode しない＝既存の差）→コメントを直し 04_backlog「標準適合の残り」⑯。m2: 失敗を出力の `&#` で判定していた→ `charsetmin::encode_char`（失敗は false）を使う。n2: 動画の URL の実機確認→同 ⑰
+- SoT: architecture/01 §3
+
+### T-35 アドレスバーで URL でない文字は検索する（04_backlog「検索バー統合」）
+
+- status: `doing`
+- blockedBy: `—`
+- order: 3
+- 本文: 実用の第一歩。host は scheme 無しを https:// で補うだけ、Android は打った文字をそのまま navigate に渡していて `example.com` も開けなかった。解釈を `shellmin::address` に寄せて両 shell で使う（URL なら scheme を補い、それ以外は DuckDuckGo の HTML 版で検索）
+- 受入: ①規則のテスト ②host・Android の両方が同じ関数を使う ③実機で scheme 無しの URL・検索語・`?` の強制検索 ④check.sh
+- 結果 2026-12-12: `shellmin::address::interpret`・`search_url`。Android は JNI `typedUrlUtf8`（純関数）。render_fixture で DuckDuckGo の HTML 版の結果ページが読める（リンク 105。上の地域の select は一覧の文字になる＝「フォームの残り」③）
+- SoT: architecture/00 §3
+
+### T-36 取得の全体の期限（04_backlog「fetch の全体デッドライン」）
+
+- status: `doing`
+- blockedBy: `—`
+- order: 4
+- 本文: socket ごとの timeout（15 秒）は 1 回の read が止まったときにしか切れず、少しずつ送り続けるサーバ（slow-drip）は 32MB の上限まで取得を続けさせられる（資源を食う攻撃・画面が「読込中」のまま）。1 回の取得（redirect の連鎖を含む）に全体の期限を課す
+- 受入: ①slow-drip を切るテスト・速い応答は通す・連鎖の全体で 1 つの期限 ②host・Android の両方が同じ規則（httpmin）を使う ③check.sh
+- 結果 2026-12-12: `httpmin::DeadlineConnector`・`FETCH_DEADLINE_MS`＝60 秒。host は単調な Instant・Android は既存の time()。包みを外すと slow-drip のテストが落ちる
+- SoT: architecture/02 §6.1

@@ -56,7 +56,7 @@ flowchart TD
 | `httpmin` | no_std+alloc | HTTP/1.1 クライアント（GET・redirect/gzip・wire ガード。hal-host/hal-android が socket/TLS を注入） |
 | `fetchmin` | no_std+alloc | Cookie＋HTTP キャッシュ＋egress ポリシーの状態層（httpmin を包む）。両 Net 実装が内側に持つ状態の束 `NetState` もここ |
 | `storemin` | no_std+alloc | キー値の永続（キー字種・temp+rename の atomic put・durability の段・temp 残骸の GC・行指向のフィールド escape）。byte I/O は `RawFs` として OS 側が注入 |
-| `shellmin` | no_std+alloc | shell の永続状態のモデル（ブックマーク・履歴・per-site リソースポリシー）と読み書きの口・ポリシーの適用 |
+| `shellmin` | no_std+alloc | shell の永続状態のモデル（ブックマーク・履歴・per-site リソースポリシー）と読み書きの口・ポリシーの適用・アドレスバーの文字の解釈（`address`: URL なら scheme を補い〔localhost・IPv4 は http・ドメインらしい名前は https〕、それ以外は DuckDuckGo の HTML 版で検索・`?` で始まれば強制検索。2026-12-12・T-35） |
 | `pagemin` | no_std+alloc | 内部ページ（`about:*`・エラー・egress 同意）の HTML 生成と決定リンクの解釈 |
 | `hal` | no_std | プラットフォーム trait 定義のみ |
 | `engine` | no_std+alloc | パイプライン統合。二段 API: load（URL+Hal→Document）と render（Document+幅→Frame） |

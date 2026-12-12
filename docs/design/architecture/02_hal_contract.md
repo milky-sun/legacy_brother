@@ -76,7 +76,7 @@ Cookie を ureq 側（cookies feature）と httpmin 側（自前）で二重に�
 - `file://` 分岐（`crates/hal-host/src/net.rs:fetch_file`）は現状のまま Net 実装層に残す。
 - ureq 依存は hal-host から除去する。
 - **副次効果**: backlog の「hal-host の伸長後ガード」（ureq は gzip 爆弾に無防備）が httpmin の伸長後上限で自動解消。redirect 上限・ヘッダ上限・UA 等は httpmin が ureq パリティで設計済み（[`roadmap/02 §機能スコープ`](../roadmap/02_android_port.md)）。
-- **意味論の変化を 1 点宣言**: timeout が ureq の `timeout_global`（全体デッドライン）から syscall 単位のアイドルタイムアウト（15s）へ変わる——Android 経路と同じ意味論に揃う。slow-drip に切れない問題は既起票の backlog「fetch の全体デッドライン」に一本化する（本 closure では解かない。backlog 行の記述は本 doc 起票時に更新済み）。
+- **意味論の変化を 1 点宣言**: timeout が ureq の `timeout_global`（全体デッドライン）から syscall 単位のアイドルタイムアウト（15s）へ変わる——Android 経路と同じ意味論に揃う。slow-drip に切れない問題は既起票の backlog「fetch の全体デッドライン」に一本化する（本 closure では解かない。backlog 行の記述は本 doc 起票時に更新済み）。**→ 2026-12-12 に解いた（T-36）**: `httpmin::DeadlineConnector` が 1 回の取得（redirect の連鎖を含む）に全体の期限 `FETCH_DEADLINE_MS`（60 秒）を課す（connect・read・write の前後で見て `Timeout`）。規則は httpmin、時計だけ OS（host は単調な `Instant`・Android は既存の `time()`＝新しい bionic シンボルを足さない・秒の粒度）。socket の 15 秒と合わせ、最悪でも約 75 秒で切れる。
 - リスクは挙動差の見落とし。緩和＝実サイト回帰（[`implement/14` 付録 A.1](../../implement/14_http_state_plan.md)）。MVP 検証済み経路を置き換えるため、一本化単独で commit を区切り、回帰を先に通してから状態層を載せる。
 
 ### 5.3 crate 構成 — fetchmin と httpmin の拡張 [2026-12-5-http-state]
