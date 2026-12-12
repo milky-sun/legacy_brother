@@ -1668,16 +1668,37 @@ fn withheld_cookie_is_not_sent_and_persists() {
     assert_eq!(jar.header_for(&u).as_deref(), Some("pref=dark; sid=2"));
     // 永続の行を壊す名前は受け付けない
     jar.set_withheld("e.com", "a\tb", true);
-    assert!(!jar.is_withheld("e.com", "a\tb"));    // host `!withhold` の policy も送らないの行と混ざらない（行の頭は tab。レビュー n-1）
+    assert!(!jar.is_withheld("e.com", "a\tb"));
+    // host `!withhold` の policy も送らないの行と混ざらない（行の頭は tab。レビュー n-1）
     let mut j4 = Jar::new();
     j4.set_policy("!withhold", CookiePolicy::Deny);
     let mut j5 = Jar::new();
     j5.load_policies(&j4.serialize_policies());
     assert_eq!(j5.policy_list(), vec![(String::from("!withhold"), CookiePolicy::Deny)]);
-    // 再送の写し（`Cookie:` の値）から送らない名前を外す。Domain の Cookie は下位の host にも
+    // 再送の写し（`Cookie:` の値）から送らない Cookie を外す
     jar.set_withheld("e.com", "sid", true);
     assert_eq!(jar.drop_withheld("e.com", "sid=2; pref=dark").as_deref(), Some("pref=dark"));
-    assert_eq!(jar.drop_withheld("a.e.com", "pref=dark; sid=2").as_deref(), Some("pref=dark"));
     assert_eq!(jar.drop_withheld("x.com", "sid=2").as_deref(), Some("sid=2"));
     assert_eq!(jar.drop_withheld("e.com", "sid=2"), None);
+}
+
+/// 再送で外すのは、通常の取得でも送らない Cookie だけ（T-38 の再レビュー Minor-1）
+#[test]
+fn resend_drops_only_what_a_normal_fetch_would_not_send() {
+    // `e.com` の host-only の sid を送らないにしても、`a.e.com` の host-only の sid は送る
+    let mut jar = Jar::new();
+    jar.store_from(&url("http://e.com/"), "sid=E");
+    jar.store_from(&url("http://a.e.com/"), "sid=A");
+    jar.set_withheld("e.com", "sid", true);
+    assert_eq!(jar.header_for(&url("http://a.e.com/")).as_deref(), Some("sid=A"));
+    assert_eq!(jar.drop_withheld("a.e.com", "sid=A").as_deref(), Some("sid=A"));
+    // Domain=e.com の Cookie を送らないにすれば、`a.e.com` への再送からも外す
+    let mut jar = Jar::new();
+    jar.store_from(&url("http://a.e.com/"), "sid=A");
+    jar.store_from(&url("http://a.e.com/"), "tok=D; Domain=e.com");
+    jar.set_withheld("e.com", "tok", true);
+    assert_eq!(jar.header_for(&url("http://a.e.com/")).as_deref(), Some("sid=A"));
+    assert_eq!(jar.drop_withheld("a.e.com", "sid=A; tok=D").as_deref(), Some("sid=A"));
+    // 値が変わっていて分からないときは外す（安全側）
+    assert_eq!(jar.drop_withheld("a.e.com", "tok=old").as_deref(), None);
 }

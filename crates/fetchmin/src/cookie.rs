@@ -83,6 +83,8 @@ pub struct CookieView {
     pub session: bool,
     /// 利用者が「送らない」を選んだ（[`Jar::set_withheld`]）。保管と更新は続く
     pub withheld: bool,
+    /// 今 Jar に保管している。false は「送らない」の選択だけが残っている行（path・フラグは意味を持たない）
+    pub stored: bool,
 }
 
 /// Cookie jar。時刻は set_now で注入（no_std で時計を持たない——architecture/02 §5.3）。
@@ -145,13 +147,22 @@ impl Jar {
 
     /// `Cookie:` の値（`a=1; b=2`）から、`host` への要求で送らないと選んだ名前を外す（再送＝
     /// `fetch_spec` の hop 0 は記録した時点の写しなので、Jar を通らない）。全部外れたら None
+    /// 通常の取得と同じ選択にするため、同じ名前・値で、送らないにしていない Cookie を `host` へ送る
+    /// なら残す（`a.e.com` の host-only の `sid` は、`e.com` の `sid` を送らないにしても送る）。
+    /// 分からないときは外す（安全側）
     pub fn drop_withheld(&self, host: &str, header: &str) -> Option<String> {
         let kept: Vec<&str> = header
             .split(';')
             .map(str::trim)
             .filter(|pair| {
-                let name = pair.split_once('=').map_or(*pair, |(n, _)| n);
-                !self.withheld.iter().any(|(d, n)| n == name && (host == d || domain_match(host, d)))
+                let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+                let sent_normally = self.cookies.iter().any(|c| {
+                    c.name == name
+                        && c.value == value
+                        && domain_match_cookie(c, host)
+                        && !self.withheld.contains(&(c.domain.clone(), c.name.clone()))
+                });
+                sent_normally || !self.withheld.iter().any(|(d, n)| n == name && (host == d || domain_match(host, d)))
             })
             .filter(|pair| !pair.is_empty())
             .collect();
@@ -278,9 +289,10 @@ impl Jar {
                 http_only: c.http_only,
                 session: c.expiry_unix.is_none(),
                 withheld: self.withheld.contains(&(c.domain.clone(), c.name.clone())),
+                stored: true,
             })
             // 送らないと選んだが今は保管していない Cookie（session の Cookie が再起動で消えた、など）も
-            // 出す（戻す手段を失わない）。path は空＝保管していない印
+            // 出す（戻す手段を失わない）。stored: false
             .chain(
                 self.withheld
                     .iter()
@@ -291,8 +303,9 @@ impl Jar {
                         path: String::new(),
                         secure: false,
                         http_only: false,
-                        session: true,
+                        session: false,
                         withheld: true,
+                        stored: false,
                     }),
             )
             .collect()

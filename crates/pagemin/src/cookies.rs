@@ -184,7 +184,7 @@ pub fn cookies_page(
     }
     // 保管中の cookie 一覧（値は伏せる・domain/name/path/フラグのみ）。1 つずつ送るか送らないかを
     // 選べる（T-38・user の裁定 2026-12-12「既定は普通のブラウザと同じ・利用者が送る Cookie を選べる」）
-    body.push_str("<h2>保管中の Cookie</h2>");
+    body.push_str("<h2>Cookie（保管中・送らないの選択）</h2>");
     body.push_str(
         "<p>「送らない」にした Cookie は、保管と更新は続けますが、どの要求（再送を含む）にも付けません。\
          同じサイト・同じ名前の Cookie は path によらずまとめて選びます。</p>",
@@ -207,7 +207,7 @@ pub fn cookies_page(
             } else {
                 ("", COOKIE_WITHHOLD, "送らない")
             };
-            let place = if v.path.is_empty() {
+            let place = if !v.stored {
                 String::from("（今は保管していません）")
             } else {
                 format!("（path {}）{}", escape_html(&v.path), escape_html(flags.trim()))
@@ -242,6 +242,7 @@ mod tests {
             http_only: true,
             session: true,
             withheld: false,
+            stored: true,
         }
     }
 
@@ -250,7 +251,7 @@ mod tests {
     fn send_link_parses_to_false_and_orphans_are_listed() {
         assert_eq!(parse_cookie_send_decision("send/e.jp/sid"), Some((false, "e.jp".to_string(), "sid".to_string())));
         assert_eq!(parse_cookie_send_decision("withhold/e.jp/%+1"), None, "16 進でない綴り");
-        let orphan = CookieView { path: String::new(), withheld: true, ..view("e.jp", "sid") };
+        let orphan = CookieView { stored: false, withheld: true, ..view("e.jp", "sid") };
         let page = cookies_page(&[], &[orphan], &[]);
         assert!(page.contains("今は保管していません") && page.contains("about:cookie/send/e.jp/sid"), "{page}");
     }
@@ -358,6 +359,7 @@ mod tests {
             http_only: false,
             session: false,
             withheld: false,
+            stored: true,
         }];
         let policies = vec![(String::from("ads.example"), CookiePolicy::Deny)];
         let page = cookies_page(&hosts, &views, &policies);

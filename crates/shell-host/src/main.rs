@@ -1972,6 +1972,7 @@ mod tests {
             http_only: true,
             session: true,
             withheld: false,
+            stored: true,
         };
         let doc = e.parse_html(
             pagemin::cookies_page(&[String::from("e.jp")], &[view], &[]).as_bytes(),

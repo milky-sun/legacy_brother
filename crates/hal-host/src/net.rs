@@ -756,6 +756,7 @@ mod tests {
             echo(),
             echo(),
             echo(),
+            echo(),
         ]);
         let dir = std::env::temp_dir().join(format!("lb_net_state_cookie_withhold.{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -773,6 +774,11 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&res.body), "(no cookie)");
         let res = net2.fetch_spec(&spec).unwrap();
         assert_eq!(String::from_utf8_lossy(&res.body), "(no cookie)", "記録した時点の写しの再送でも送らない");
+        // Deny の host への再送も写しの Cookie を送らない（送らないを解いても）
+        net2.set_cookie_withheld("127.0.0.1", "sid", false);
+        net2.set_cookie_policy("127.0.0.1", CookiePolicy::Deny);
+        let res = net2.fetch_spec(&spec).unwrap();
+        assert_eq!(String::from_utf8_lossy(&res.body), "(no cookie)", "Deny も再送に効く");
     }
 
     // ---- request-spec forward（architecture/02 §6.4）: fetch_spec 再送 E2E ----

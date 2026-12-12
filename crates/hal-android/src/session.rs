@@ -1946,6 +1946,7 @@ mod tests {
                 http_only: true,
                 session: true,
                 withheld: false,
+                stored: true,
             }]
         }
         fn fetch_spec(&self, spec: &httpmin::spec::RequestSpec) -> Result<Response, NetError> {
