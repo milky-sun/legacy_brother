@@ -30,8 +30,22 @@ public final class BrowserApp extends Application {
 
     // 戻るスタック（roadmap/02:206-211）: 新規ナビゲーション直前に「遷移前の現在 URL」を push、
     // BACK は pop した URL へ push しない navigate で戻る（off-by-one 回避）。
-    private final ArrayDeque<String> backStack = new ArrayDeque<>();
+    // 1 件ごとにフォームの送信（POST）の結果かを持つ（戻るで取り直さず知らせを出すため。URL で
+    // 覚えると同じ URL の GET のページまで戻れなくなる＝forms-post レビュー M-2）。
+    private final ArrayDeque<BackEntry> backStack = new ArrayDeque<>();
     private String currentUrl;
+    private boolean currentPost;
+
+    /** 戻る先 1 件（URL と、POST の結果か）。 */
+    static final class BackEntry {
+        final String url;
+        final boolean post;
+
+        BackEntry(String url, boolean post) {
+            this.url = url;
+            this.post = post;
+        }
+    }
 
     // ---- egress 同意（closure `egress-consent-android`・implement/35 §1.5）----
     // ⚠️ これらは **Application scope** に置く。Activity フィールドにすると、ナビ発行〜着地の間の
@@ -122,7 +136,7 @@ public final class BrowserApp extends Application {
     /** 新規ナビゲーション（リンク/Go）の直前に呼ぶ。現在 URL を戻る先として積む。 */
     void pushForNavigation() {
         if (currentUrl != null && !currentUrl.isEmpty()) {
-            backStack.push(currentUrl);
+            backStack.push(new BackEntry(currentUrl, currentPost));
         }
     }
 
@@ -131,12 +145,19 @@ public final class BrowserApp extends Application {
     }
 
     /** BACK 用: 戻る先 URL を取り出す（無ければ null）。呼び手は push しない navigate をする。 */
-    String popBack() {
+    BackEntry popBack() {
         return backStack.isEmpty() ? null : backStack.pop();
     }
 
-    void setCurrentUrl(String url) {
+    /** post＝その文書がフォームの送信（POST）の結果か。 */
+    void setCurrentUrl(String url, boolean post) {
         currentUrl = url;
+        currentPost = post;
+    }
+
+    /** 現在の文書がフォームの送信（POST）の結果か（再読み込み・復帰で取り直さない）。 */
+    boolean currentPost() {
+        return currentPost;
     }
 
     String currentUrl() {

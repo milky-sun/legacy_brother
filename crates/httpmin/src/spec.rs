@@ -270,8 +270,16 @@ fn percent_encode_non_ascii(s: &str) -> String {
 /// （fetch-minimal・大容量 DL をブラウザ本体で抱えない）。
 pub fn to_curl(spec: &RequestSpec) -> String {
     let mut out = String::from("curl");
+    // POST の body は spec に無い（残さない）。`-X POST` だけ付け、Content-Length は出さない
+    // （body なしで長さだけ送るとサーバが body を待って止まる）
+    let post = spec.method == Method::Post;
+    if post {
+        out.push_str(" -X POST");
+    }
     for h in &spec.headers {
-        if h.name.eq_ignore_ascii_case("host") {
+        if h.name.eq_ignore_ascii_case("host")
+            || (post && h.name.eq_ignore_ascii_case("content-length"))
+        {
             continue;
         }
         out.push_str(" -H '");

@@ -34,7 +34,8 @@ final class EngineThread {
     /** UI へ状態を返すリスナ（メインスレッドで呼ぶ）。 */
     interface Listener {
         /** navigate/rerender 完了。code=エラーコード（0=成功・負でもエラーページ表示済み）。 */
-        void onNavigated(String url, String title, int code, boolean truncated);
+        /** postResult＝表示中の文書がフォームの送信（POST）の結果か（戻る・再読み込みで取り直さない）。 */
+        void onNavigated(String url, String title, int code, boolean truncated, boolean postResult);
         /**
          * hitLink＋hitAnchor＋hitImage の結果。href＝ヒットしたリンク（無しは null）。anchorY＝同一
          * ページアンカーの目標スクロール Y（無しは -1・>=0=絶対スクロール先・roadmap/13）。imageNode＝
@@ -198,8 +199,24 @@ final class EngineThread {
         postNavigate(url, cssWidth, scale, NAV_POST, fromDoc);
     }
 
+    /** POST の結果へ戻る・再読み込みするときの知らせ（取り直さない・履歴に記録しない）。 */
+    void showPostNotice(final String url, final int cssWidth, final float scale) {
+        postNavigate(url, cssWidth, scale, NAV_POST_NOTICE, 0);
+    }
+
+    /** 送らなかった POST（body）を捨てる（読込中で受け付けなかったとき）。 */
+    void dropPendingPost() {
+        engineHandler.post(() -> {
+            if (handle != 0) {
+                NativeEngine.dropPendingPost(handle);
+            }
+        });
+    }
+
     /** 新しい訪問（履歴に記録する）。 */
     private static final int NAV_VISIT = 0;
+    /** POST の結果の知らせ。 */
+    private static final int NAV_POST_NOTICE = 5;
     /** フォームの POST。 */
     private static final int NAV_POST = 4;
     /** ページの中からの新しい訪問（参照元つき）。 */
@@ -227,6 +244,9 @@ final class EngineThread {
             } else if (kind == NAV_RESTORE) {
                 code = NativeEngine.navigateRestore(handle, u, cssWidth, scale);
                 what = "navigateRestore";
+            } else if (kind == NAV_POST_NOTICE) {
+                code = NativeEngine.showPostNotice(handle, u, cssWidth, scale);
+                what = "showPostNotice";
             } else if (kind == NAV_POST) {
                 code = NativeEngine.navigatePost(handle, fromDoc, cssWidth, scale);
                 what = "navigatePost";
@@ -638,11 +658,12 @@ final class EngineThread {
             return;
         }
         final boolean truncated = NativeEngine.frameTruncated(handle);
+        final boolean postResult = NativeEngine.isPostResult(handle);
         byte[] title = NativeEngine.currentTitleUtf8(handle);
         byte[] url = NativeEngine.currentUrlUtf8(handle);
         final String t = (title == null) ? "" : new String(title, StandardCharsets.UTF_8);
         final String u = (url == null) ? "" : new String(url, StandardCharsets.UTF_8);
-        mainHandler.post(() -> l.onNavigated(u, t, code, truncated));
+        mainHandler.post(() -> l.onNavigated(u, t, code, truncated, postResult));
     }
 
     /**
@@ -735,7 +756,7 @@ final class EngineThread {
         final Listener l = listener;
         if (l != null) {
             mainHandler.post(() ->
-                    l.onNavigated("", "エンジン初期化に失敗しました", CODE_ENGINE_UNAVAILABLE, false));
+                    l.onNavigated("", "エンジン初期化に失敗しました", CODE_ENGINE_UNAVAILABLE, false, false));
         }
     }
 }

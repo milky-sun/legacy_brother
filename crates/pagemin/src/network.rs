@@ -107,9 +107,11 @@ pub fn network_page(log: &[RequestRecord]) -> String {
             Disposition::NotModified => "再検証(304)",
             Disposition::EgressBlocked => "egress 停止",
         };
+        let post = rec.spec.as_ref().is_some_and(|s| s.method == httpmin::spec::Method::Post);
         body.push_str(&format!(
-            "<li>[{}] {} {}</li>",
+            "<li>[{}] {} {} {}</li>",
             label,
+            rec.spec.as_ref().map_or("GET", |s| s.method.as_str()),
             rec.status,
             escape_html(&rec.url)
         ));
@@ -177,6 +179,12 @@ pub fn network_page(log: &[RequestRecord]) -> String {
                 "<li>curl: {}</li>",
                 escape_html(&to_curl(spec))
             ));
+            // POST は body を残していないので再送しない（fetch_spec も断る・roadmap/27 §3.1）
+            if post {
+                body.push_str("<li>（フォームの送信＝POST。body は残していないので、curl は body なし・再送はしない）</li>");
+                body.push_str("</ul>");
+                continue;
+            }
             // 再送リンク（architecture/02 §6.4 forward）。host は drop/strip 編集＋再送のみ
             // （任意値 Set 編集は text 入力を要し Android パネルへ・§implement/32 §0）。
             body.push_str(&format!(
@@ -309,6 +317,27 @@ mod tests {
         );
     }
 
+    /// POST の行は method を出し、再送のリンクを出さない（body を残していない）。curl は
+    /// `-X POST` で Content-Length を出さない（forms-post レビュー m-3）
+    #[test]
+    fn post_row_shows_method_and_has_no_resend() {
+        let mut r = rec();
+        let spec = r.spec.as_mut().unwrap();
+        spec.method = httpmin::spec::Method::Post;
+        spec.headers.push(httpmin::spec::Header {
+            name: String::from("Content-Length"),
+            value: String::from("8"),
+            source: Source::Intrinsic,
+        });
+        let page = network_page(&[r, rec()]);
+        assert!(page.contains("[Network] POST 200"), "{page}");
+        assert!(page.contains("[Network] GET 200"), "{page}");
+        assert!(!page.contains(&format!("{REQUEST_PREFIX}resend/0")), "POST の行は再送しない");
+        assert!(page.contains(&format!("{REQUEST_PREFIX}resend/1")), "GET の行は再送できる");
+        assert!(page.contains("curl -X POST"), "{page}");
+        assert!(!page.contains("Content-Length: 8"), "{page}");
+    }
+
     /// `parse_resend` の全分岐と不正形（未知 action・非数値・余剰要素・欠落）
     #[test]
     fn parse_resend_covers_all_and_rejects_malformed() {
@@ -399,7 +428,7 @@ mod tests {
             later_hops: Vec::new(),
         };
         let page = network_page(&[rec]);
-        assert!(page.contains("[Network] 200"));
+        assert!(page.contains("[Network] GET 200"));
         assert!(page.contains("e.jp/p"));
         assert!(page.contains("42 バイト"));
         // 送った Cookie が強調表示される

@@ -50,9 +50,6 @@ pub const FORM_UNSUPPORTED: i32 = 5;
 /// `control_payload` は宛先の URL）
 pub const FORM_POST: i32 = 6;
 
-/// POST の結果として覚えておく URL の数（戻る・再読み込みで再送しないための目印・メモリだけ）
-const MAX_POST_URLS: usize = 32;
-
 /// 送る前の POST（フォームを送ったときに置き、`navigate_post` が 1 回だけ取る）
 struct PendingPost {
     url: String,
@@ -65,6 +62,9 @@ pub const CODE_EGRESS_BLOCKED: i32 = -10;
 /// egress 同意で「やめる」（または stale な決定リンク）＝**画面は同意ページのまま**。
 /// Java が gate 前ページを push 無しで再取得する（implement/35 §1.4）。
 pub const CODE_EGRESS_CANCELLED: i32 = -12;
+/// `navigate_post` が何も送らなかった（置いた POST が無い・押した文書が替わった）＝画面は今の
+/// ページのまま描き直しただけ。Java は履歴を積まない（独立レビュー m-5）
+pub const CODE_NOT_SENT: i32 = -13;
 
 /// `about:cookies` の操作対象として**表示する**訪問 host の上限（新しい順）。
 /// 一覧の長さ＝タップ対象の数なので、大きすぎると押せない UI になる
@@ -123,11 +123,9 @@ pub struct Session {
     control_payload: String,
     /// 表示中のエラーページの文書の通し番号（その上のリンクには参照元を付けない）
     error_serial: Option<u32>,
-    /// 送る前の POST（body を含む。ログ・永続に置かない）
+    /// 送る前の POST（body を含む。ログ・永続に置かない。ほかの移動の入口と
+    /// `drop_pending_post` で捨てる）
     pending_post: Option<PendingPost>,
-    /// POST の結果（と失敗）の URL。戻る・再読み込みでこの URL を取り直さず、知らせを出す
-    /// （Java の戻るスタックは URL だけを持つので、Session が覚える。新しい順・上限あり）
-    post_urls: alloc::collections::VecDeque<String>,
 }
 
 impl Session {
@@ -157,7 +155,6 @@ impl Session {
             control_payload: String::new(),
             error_serial: None,
             pending_post: None,
-            post_urls: alloc::collections::VecDeque::new(),
         })
     }
 
@@ -241,6 +238,8 @@ impl Session {
         record: bool,
         referrer: Option<&str>,
     ) -> i32 {
+        // ほかの移動が始まったら、送らなかった POST（body）を持ち続けない（m-4）
+        self.pending_post = None;
         if let Some(suffix) = url.strip_prefix(pagemin::EGRESS_PREFIX) {
             // 綴り→決定の解釈は pagemin が唯一の正（生成側と同じ 1 箇所・未知は Cancel）
             let decision = pagemin::EgressDecision::parse_suffix(suffix);
@@ -276,18 +275,6 @@ impl Session {
         // 画像のブロック（T-11）。一覧 `about:blocklist` は prefix `about:block/` の下に無い。
         if let Some(rest) = url.strip_prefix(pagemin::BLOCK_PREFIX) {
             return self.handle_block_decision(rest, css_width, scale);
-        }
-        // POST の結果の URL へ戻る・再読み込み（記録しないナビ）は取り直さない。取り直すと POST の
-        // 再送か、黙った GET になる（roadmap/27 §3.1）。知らせのページを出す
-        if !record && self.post_urls.iter().any(|u| u == url) {
-            let html = pagemin::post_result_notice_html(url);
-            let doc = self.engine.parse_html(html.as_bytes(), url);
-            self.error_serial = Some(doc.serial);
-            self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
-            self.doc = Some(doc);
-            self.refresh_manifest();
-            self.egress_shown = false;
-            return CODE_OK;
         }
         if url == pagemin::BLOCKLIST_PAGE_URL {
             // 遷移で `doc` が一覧に替わる前に対象を控える
@@ -437,7 +424,7 @@ impl Session {
     /// Strip 側＝host と同じ・roadmap/27 §3.1）
     pub fn navigate_post(&mut self, from_doc: u32, css_width: u32, scale: f32) -> i32 {
         let Some(p) = self.pending_post.take() else {
-            return self.rerender(css_width, scale);
+            return self.not_sent(css_width, scale);
         };
         let referrer = if self.egress_shown || p.from_doc != from_doc {
             None
@@ -448,7 +435,7 @@ impl Session {
                 .map(|d| d.final_url.clone())
         };
         let Some(referrer) = referrer else {
-            return self.rerender(css_width, scale);
+            return self.not_sent(css_width, scale);
         };
         self.pending_top = None;
         self.pending_host = None;
@@ -462,9 +449,6 @@ impl Session {
         drop(p.body);
         match result {
             Ok(mut doc) => {
-                if doc.post_result {
-                    self.remember_post_url(&doc.final_url);
-                }
                 let title = doc.title.clone();
                 self.record_history(&doc.final_url.clone(), &title);
                 self.apply_autofetch(&mut doc);
@@ -475,12 +459,12 @@ impl Session {
                 CODE_OK
             }
             Err(e) => {
-                // 失敗の表示も取り直さない（取り直すと GET になる）
-                self.remember_post_url(&p.url);
                 let code = load_error_code(&e);
                 let html =
                     pagemin::error_page_html(&p.url, &error_message(&e), Some(pagemin::HINT_TOUCH));
-                let doc = self.engine.parse_html(html.as_bytes(), &p.url);
+                let mut doc = self.engine.parse_html(html.as_bytes(), &p.url);
+                // 失敗の表示も取り直さない（取り直すと GET になる）
+                doc.post_result = true;
                 self.error_serial = Some(doc.serial);
                 self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
                 self.doc = Some(doc);
@@ -491,10 +475,39 @@ impl Session {
         }
     }
 
-    fn remember_post_url(&mut self, url: &str) {
-        self.post_urls.retain(|u| u != url);
-        self.post_urls.push_front(String::from(url));
-        self.post_urls.truncate(MAX_POST_URLS);
+    /// 送らなかった: 今のページを描き直して `CODE_NOT_SENT`（同意ページの上なら同意ページの code）
+    fn not_sent(&mut self, css_width: u32, scale: f32) -> i32 {
+        match self.rerender(css_width, scale) {
+            CODE_OK => CODE_NOT_SENT,
+            other => other,
+        }
+    }
+
+    /// 送らなかった POST を捨てる（Java が読込中で受け付けなかったとき・m-4）
+    pub fn drop_pending_post(&mut self) {
+        self.pending_post = None;
+    }
+
+    /// 表示中の文書がフォームの送信（POST）の結果（とその失敗・知らせ）か。Java は戻るの履歴の
+    /// 1 件ごとにこれを持ち、戻る・再読み込みで取り直さず [`Self::show_post_notice`] を呼ぶ
+    /// （URL で覚えると、同じ URL の GET のページまで戻れなくなる・独立レビュー M-2）
+    pub fn current_is_post_result(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| d.post_result)
+    }
+
+    /// POST の結果へ戻る・再読み込みするときの知らせのページ（取り直さない・roadmap/27 §3.1）。
+    /// 知らせ自身も POST の結果の印を持つ（そこで再読み込みしても取り直さない）
+    pub fn show_post_notice(&mut self, url: &str, css_width: u32, scale: f32) -> i32 {
+        self.pending_post = None;
+        let html = pagemin::post_result_notice_html(url);
+        let mut doc = self.engine.parse_html(html.as_bytes(), url);
+        doc.post_result = true;
+        self.error_serial = Some(doc.serial);
+        self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
+        self.doc = Some(doc);
+        self.refresh_manifest();
+        self.egress_shown = false;
+        CODE_OK
     }
 
     /// [`Self::navigate_inner`] に参照元（Referer・roadmap/27 §3）を添える
@@ -2518,55 +2531,58 @@ mod tests {
     }
 
     /// フォームの POST（roadmap/27 §3.1）: body は Session の中だけを通り 1 回だけ送られる。
-    /// 戻る・再読み込み（記録しないナビ）では結果の URL を取り直さず、知らせを出す。
-    /// 押した文書が替わっていたら送らない
+    /// 結果の文書には POST の印が付き（Java が戻るの履歴の 1 件ごとに持つ）、知らせのページは
+    /// 取り直さない。押した文書が替わっていたら送らず `CODE_NOT_SENT`（Java は履歴を積まない）
     #[test]
-    fn form_post_sends_once_and_is_not_refetched_on_back_or_reload() {
+    fn form_post_sends_once_and_marks_the_result_document() {
         let Some(font) = load_font_bytes() else {
             return;
         };
         let posts = Rc::new(core::cell::RefCell::new(Vec::new()));
+        // 自分自身へ送るログインフォーム（よくある形・レビュー M-2）
+        let form = b"<body><form method=post action=\"\"><input name=u><input type=submit></form></body>".to_vec();
         let net: Box<dyn SessionNet> = Box::new(PostNet {
-            pages: PagesNet {
-                pages: vec![
-                    (
-                        "http://e/f",
-                        b"<body><form method=post action=/login><input name=u><input type=submit></form></body>".to_vec(),
-                        "text/html",
-                    ),
-                    ("http://e/login", b"<body>welcome</body>".to_vec(), "text/html"),
-                ],
-            },
+            pages: PagesNet { pages: vec![("http://e/login", form, "text/html")] },
             posts: posts.clone(),
         });
         let mut s = session(&font, net);
-        assert_eq!(s.navigate("http://e/f", 320, 1.0), CODE_OK);
+        assert_eq!(s.navigate("http://e/login", 320, 1.0), CODE_OK);
+        assert!(!s.current_is_post_result());
         let u = s.page().unwrap().controls[0].node;
         let d = s.doc_serial();
         assert_eq!(s.set_control_value(d, u, "me", true, 320, 1.0), FORM_POST);
         assert_eq!(s.control_payload(), "http://e/login", "Java へ渡るのは URL だけ");
         assert_eq!(s.navigate_post(d, 320, 1.0), CODE_OK);
-        assert_eq!(s.current_url(), "http://e/login");
+        assert!(s.current_is_post_result(), "POST の結果の印");
         assert_eq!(
             *posts.borrow(),
-            vec![(String::from("http://e/login"), Some(String::from("http://e/f")), b"u=me".to_vec())]
+            vec![(String::from("http://e/login"), Some(String::from("http://e/login")), b"u=me".to_vec())]
         );
-        // 2 回目の navigate_post は送らない（置いた POST は 1 回だけ）
-        let _ = s.navigate_post(s.doc_serial(), 320, 1.0);
+        // 2 回目の navigate_post は送らない（置いた POST は 1 回だけ）・履歴を積まない code
+        assert_eq!(s.navigate_post(s.doc_serial(), 320, 1.0), CODE_NOT_SENT);
         assert_eq!(posts.borrow().len(), 1);
-        // 戻る（restore）・再読み込みで結果の URL は取り直さない（POST も GET も出ない）
-        assert_eq!(s.navigate("http://e/f", 320, 1.0), CODE_OK);
+        // 知らせ（Java が POST の印のある履歴へ戻る・再読み込みするとき）は取り直さない
+        assert_eq!(s.show_post_notice("http://e/login", 320, 1.0), CODE_OK);
+        assert_eq!(s.current_title(), pagemin::POST_RESULT_TITLE);
+        assert!(s.current_is_post_result(), "知らせの上の再読み込みも取り直さない");
+        assert_eq!(posts.borrow().len(), 1);
+        // 同じ URL の GET のページ（POST の前のフォーム）へは戻れる（URL では覚えない）
         assert_eq!(s.navigate_restore("http://e/login", 320, 1.0), CODE_OK);
-        assert_eq!(s.navigate_reload("http://e/login", 320, 1.0), CODE_OK);
-        assert_eq!(posts.borrow().len(), 1);
-        assert_eq!(s.current_title(), pagemin::POST_RESULT_TITLE, "知らせのページ（結果の本文ではない）");
+        assert!(!s.current_is_post_result());
+        assert_eq!(s.page().unwrap().controls.len(), 2, "フォームが出る");
         // 押した文書が替わっていたら送らない
-        assert_eq!(s.navigate("http://e/f", 320, 1.0), CODE_OK);
         let d = s.doc_serial();
         let u = s.page().unwrap().controls[0].node;
         assert_eq!(s.set_control_value(d, u, "x", true, 320, 1.0), FORM_POST);
-        assert_eq!(s.navigate("http://e/f", 320, 1.0), CODE_OK);
-        let _ = s.navigate_post(d, 320, 1.0);
+        assert_eq!(s.navigate("http://e/login", 320, 1.0), CODE_OK);
+        assert_eq!(s.navigate_post(d, 320, 1.0), CODE_NOT_SENT);
+        assert_eq!(posts.borrow().len(), 1);
+        // ほかの移動・drop で置いた POST（body）は消える（レビュー m-4）
+        let d = s.doc_serial();
+        let u = s.page().unwrap().controls[0].node;
+        assert_eq!(s.set_control_value(d, u, "y", true, 320, 1.0), FORM_POST);
+        s.drop_pending_post();
+        assert_eq!(s.navigate_post(d, 320, 1.0), CODE_NOT_SENT);
         assert_eq!(posts.borrow().len(), 1);
     }
 

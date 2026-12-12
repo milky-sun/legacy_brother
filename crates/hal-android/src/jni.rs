@@ -270,6 +270,61 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_navigatePost(
     session.navigate_post(from_doc as u32, css_width_u32(css_width), scale)
 }
 
+/// `void dropPendingPost(long h)` — 送らなかった POST（body）を捨てる（Java が読込中で受け付け
+/// なかったとき・独立レビュー m-4）
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_dropPendingPost(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+) {
+    // SAFETY: h は create 由来のハンドル、単一スレッド契約で排他不要。
+    if let Some(session) = unsafe { session_mut(h) } {
+        session.drop_pending_post();
+    }
+}
+
+/// `boolean isPostResult(long h)` — 表示中の文書がフォームの送信（POST）の結果か。Java は戻るの
+/// 履歴の 1 件ごとに持ち、戻る・再読み込みで取り直さず `showPostNotice` を呼ぶ
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_isPostResult(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+) -> jboolean {
+    // SAFETY: 単一スレッド契約。読み取りのみ＝session_ref。
+    match unsafe { session_ref(h) } {
+        Some(s) => s.current_is_post_result(),
+        None => false,
+    }
+}
+
+/// `int showPostNotice(long h, byte[] urlUtf8, int cssWidth, float scale)` — POST の結果へ戻る・
+/// 再読み込みするときの知らせのページ（取り直さない・roadmap/27 §3.1）
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_showPostNotice(
+    env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+    url_utf8: jbyteArray,
+    css_width: jint,
+    scale: jfloat,
+) -> jint {
+    // SAFETY: h は create 由来のハンドル、単一スレッド契約で排他不要。
+    let Some(session) = (unsafe { session_mut(h) }) else {
+        log::error!("showPostNotice: 無効なハンドル");
+        return CODE_INTERNAL;
+    };
+    // SAFETY: env/url_utf8 は JVM が渡す有効値。
+    let Some(bytes) = (unsafe { read_byte_array(env, url_utf8) }) else {
+        return CODE_INVALID_URL;
+    };
+    let Ok(url) = core::str::from_utf8(&bytes) else {
+        return CODE_INVALID_URL;
+    };
+    session.show_post_notice(url, css_width_u32(css_width), scale)
+}
+
 /// `int docSerial(long h)` — 表示中の文書の通し番号（タップの時点で控え、リンク・部品の操作と
 /// 組にして返す。u32 のビットをそのまま int に入れる）。無効ハンドル・文書無しは 0。
 #[no_mangle]

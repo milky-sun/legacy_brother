@@ -53,6 +53,9 @@ public final class BrowserActivity extends Activity
     /** egress 同意で「やめる」＝画面は同意ページのまま（gate 前ページを再取得する）。 */
     private static final int CODE_EGRESS_CANCELLED = -12;
 
+    /** フォームの POST を送らなかった（画面は今のページのまま・履歴を積まない）。 */
+    private static final int CODE_NOT_SENT = -13;
+
     /**
      * この Activity インスタンスがまだロードしていない起動 URL（VIEW インテント由来）。
      * surfaceChanged が消費する（Surface が出来るまでロードできないため）。
@@ -186,6 +189,10 @@ public final class BrowserActivity extends Activity
         if (url.isEmpty() || navInFlight) {
             return;
         }
+        if (app.currentPost()) {
+            restoreUrl(url, true); // POST の結果は取り直さない（知らせを出す）
+            return;
+        }
         loadingPanel.hide();
         // `loadUrl` を通らない経路なので pendingPush を明示的に落とす（前のナビの取りこぼしが
         // 残っていると reload の着地で余計な履歴が積まれる＝コードレビュー MI-4）。
@@ -219,6 +226,24 @@ public final class BrowserActivity extends Activity
      * 文書が今も表示中なら native が参照元にする＝Referer・roadmap/27 §3）。入力・ブックマーク・
      * 戻るは 0（参照元なし）。
      */
+    /**
+     * 戻る・復帰（push しない）。post＝その履歴がフォームの送信（POST）の結果なら、取り直さず
+     * 知らせを出す（POST の再送も、黙った GET もしない・roadmap/27 §3.1）。
+     */
+    private boolean restoreUrl(String url, boolean post) {
+        if (!post) {
+            return loadUrl(url, false);
+        }
+        if (navInFlight) {
+            return false;
+        }
+        loadingPanel.hide();
+        app.setPendingPush(false);
+        navInFlight = true;
+        engine.showPostNotice(url, cssWidth, scale);
+        return true;
+    }
+
     private boolean loadUrl(String url, boolean pushHistory, int fromDoc) {
         if (navInFlight) {
             return false; // ロード中の二重発行は無視（重複 push・二重初回ロード防止）
@@ -255,14 +280,14 @@ public final class BrowserActivity extends Activity
             if (back == null || back.isEmpty()) {
                 back = INITIAL_URL;
             }
-            if (loadUrl(back, false)) {
+            if (restoreUrl(back, app.currentPost())) {
                 app.setRestoreScroll(true);
             }
             return;
         }
-        String url = app.popBack();
-        if (url != null) {
-            loadUrl(url, false); // 戻る先へ push せず navigate
+        BrowserApp.BackEntry e = app.popBack();
+        if (e != null) {
+            restoreUrl(e.url, e.post); // 戻る先へ push せず navigate（POST の結果なら知らせ）
         } else {
             super.onBackPressed(); // スタック空＝アプリ終了
         }
@@ -354,7 +379,7 @@ public final class BrowserActivity extends Activity
     // ---- EngineThread.Listener（メインスレッド）----
 
     @Override
-    public void onNavigated(String url, String title, int code, boolean truncated) {
+    public void onNavigated(String url, String title, int code, boolean truncated, boolean postResult) {
         // **この通知がナビゲーション由来か再レイアウト（rerender）由来か**。rerender は
         // loadUrl を通らないので navInFlight を立てない。同意ページ表示中の回転・HOME 復帰は
         // rerender→CODE_EGRESS_BLOCKED で再入するため、この区別が無いと gate の退避値
@@ -393,9 +418,14 @@ public final class BrowserActivity extends Activity
             if (back == null || back.isEmpty()) {
                 back = INITIAL_URL; // 初回ナビが gate された場合の脱出先
             }
-            if (loadUrl(back, false)) {
+            if (restoreUrl(back, app.currentPost())) {
                 app.setRestoreScroll(true); // 受理されたときだけ復元する
             }
+            return;
+        }
+        if (code == CODE_NOT_SENT) {
+            // フォームの POST を送らなかった（押した文書が替わっていた）: 画面は今のページのまま。
+            // URL も履歴も変えない（積むと同じページが戻るの履歴に 2 つ並ぶ・レビュー m-5）
             return;
         }
         app.setEgressShown(false);
@@ -408,7 +438,7 @@ public final class BrowserActivity extends Activity
             if (push) {
                 app.pushForNavigation();
             }
-            app.setCurrentUrl(url);
+            app.setCurrentUrl(url, postResult);
             addressBar.setText(url);
         }
         if (app.isRestoreScroll()) {
@@ -549,7 +579,8 @@ public final class BrowserActivity extends Activity
     @Override
     public void onFormPost(String url, int docSerial) {
         if (destroyed || navInFlight) {
-            return; // ロード中は送らない（native の置いた POST は次の送信で置き換わる）
+            engine.dropPendingPost(); // ロード中は送らない。置いた POST（body）も残さない（m-4）
+            return;
         }
         loadingPanel.hide();
         app.setPendingPush(true); // 着地してから積む（loadUrl と同じ）

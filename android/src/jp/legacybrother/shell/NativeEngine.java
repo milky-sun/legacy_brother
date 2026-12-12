@@ -45,6 +45,12 @@ final class NativeEngine {
     static native int navigateFromPage(long h, byte[] urlUtf8, int fromDoc, int cssWidth, float scale);
     /** フォームの POST を送る（FORM_POST の後）。body は native の中だけにある。 */
     static native int navigatePost(long h, int fromDoc, int cssWidth, float scale);
+    /** 送らなかった POST（body）を捨てる。 */
+    static native void dropPendingPost(long h);
+    /** 表示中の文書がフォームの送信（POST）の結果か（戻るの履歴の 1 件ごとに持つ）。 */
+    static native boolean isPostResult(long h);
+    /** POST の結果へ戻る・再読み込みするときの知らせ（取り直さない）。 */
+    static native int showPostNotice(long h, byte[] urlUtf8, int cssWidth, float scale);
 
     /** 表示中の文書の通し番号（タップの時点で控え、リンク・部品の操作と組にして返す。無しは 0）。 */
     static native int docSerial(long h);

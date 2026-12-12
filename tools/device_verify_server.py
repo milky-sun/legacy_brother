@@ -39,6 +39,9 @@
                  cookie= で SameSite を確かめる（POST と画像には lax が付かず、リンクの GET には付く）
     /form        GET の検索フォーム（文字入力・チェック・選択・送信ボタン 2 つ）。送り先は /search（T-28 forms-get）
     /search      受け取った query をそのまま表に出す（送信の結果の確認用）
+    /selfpost    自分自身へ POST するフォーム（POST /selfpost は 200 で結果）。POST の後に戻ると GET のフォームが
+                 出る（URL でなく履歴の 1 件ごとに POST の印を持つ・forms-post レビュー M-2）
+    ⚠️ 受信ログは POST の body（パスワード欄を含む）を平文で残し、0.0.0.0 で待ち受ける。本物の資格情報を入れないこと
     /log         受信ログ（text/plain）。/log?clear=1 で空にする。/log 自身は記録しない
 """
 
@@ -138,6 +141,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                        '<input type="submit" value="ログイン"></p></form>'
                                        '<form action="/keep?k=1" method="post"><p><input type="hidden" name="h" '
                                        'value="あ b&c"><input type="submit" value="307 で送る"></p></form>'))
+        if path == "/selfpost":
+            return self.send(200, page("Self Post", '<form method="post" action="">'
+                                       '<p><input name="u" size="12"> <input type="submit" value="送る"></p></form>'))
         if path == "/welcome":
             import html
             return self.send(200, page("Welcome", "<p>cookie: %s</p>"
@@ -200,6 +206,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                               ("Set-Cookie", "lax=1; Path=/"),
                                               ("Set-Cookie", "strict=1; Path=/; SameSite=Strict"),
                                               ("Set-Cookie", "nosec=1; Path=/; SameSite=None")])
+        if path == "/selfpost":
+            return self.send(200, page("Self Posted", "<p>posted</p>"))
         if path == "/keep":
             return self.send(307, b"", extra=[("Location", "/echo")])
         if path == "/echo":
