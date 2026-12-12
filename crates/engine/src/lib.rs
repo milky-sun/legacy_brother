@@ -357,8 +357,10 @@ impl Engine {
         let (dom, encoding) = match charset {
             // ネットワーク文書は charset 検出→UTF-8 正規化（ヒント任意）。検出した文字コードは
             // フォームの送信に使う（architecture/01 §10）
+            // 検出は 1 回だけ（表示と送信の文字コードがずれないように）
             Charset::Detect(ct) => {
-                (html::parse_document(bytes, ct), charsetmin::detect(bytes, ct))
+                let enc = charsetmin::detect(bytes, ct);
+                (html::parse_str(&charsetmin::decode(bytes, enc)), enc)
             }
             // 内部/デコード済みは UTF-8 として扱う
             Charset::Utf8 => (html::parse(bytes), charsetmin::Encoding::Utf8),

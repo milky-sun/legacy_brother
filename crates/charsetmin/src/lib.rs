@@ -343,10 +343,29 @@ fn halfwidth_kana(b: u8) -> char {
 
 // --- 符号化（フォームの送信・Encoding Standard §13） ---
 
-/// ラベルから符号化を引く（WHATWG のラベル・大小と前後の空白を無視）。対応外は None
-/// （フォームの `accept-charset` を読むため・HTML §4.10.21.6）
-pub fn encoding_for_label(label: &str) -> Option<Encoding> {
-    label_to_encoding(label.as_bytes())
+/// フォームの `accept-charset` の 1 つのラベルから、送る符号化を引く（HTML §4.10.21.6・
+/// Encoding Standard「get an encoding」と「get an output encoding」）。大小と前後の空白は無視。
+/// 文書の検出用の表（[`label_to_encoding`]）と違い、標準の表だけを引く:
+/// - UTF-16 系と replacement 系のラベルは標準では有効で、出力は UTF-8 → `Utf8`
+/// - 慣行の別名 `cp932`・`eucjp`（標準に無い）は失敗 → None（次のラベルへ）
+/// - 標準では有効でも符号化器を持たないもの（`iso-8859-1` など）は None（宣言した差）
+pub fn form_encoding_for_label(label: &str) -> Option<Encoding> {
+    let l = trim_ascii(label.as_bytes());
+    let any = |names: &[&[u8]]| names.iter().any(|n| eq_ignore_case(l, n));
+    if any(&[b"cp932", b"eucjp"]) {
+        return None;
+    }
+    if any(&[
+        // UTF-16BE・UTF-16LE（encodings.json）
+        b"unicodefffe", b"utf-16be", b"csunicode", b"iso-10646-ucs-2", b"ucs-2", b"unicode",
+        b"unicodefeff", b"utf-16", b"utf-16le",
+        // replacement
+        b"csiso2022kr", b"hz-gb-2312", b"iso-2022-cn", b"iso-2022-cn-ext", b"iso-2022-kr",
+        b"replacement",
+    ]) {
+        return Some(Encoding::Utf8);
+    }
+    label_to_encoding(l)
 }
 
 impl Encoding {
@@ -417,7 +436,11 @@ fn encode_shift_jis_char(c: char, out: &mut Vec<u8>) -> bool {
         _ => {}
     }
     // index Shift_JIS pointer: index jis0208 から pointer 8272〜8835 を除いた最初の一致
-    let Some(ptr) = jis_pointer(cp, |p| !(8272..=8835).contains(&p)) else {
+    let ptr = match jis_pointer(cp, 0) {
+        Some(p) if (8272..=8835).contains(&p) => jis_pointer(cp, 8836),
+        p => p,
+    };
+    let Some(ptr) = ptr else {
         return false;
     };
     let lead = ptr / 188;
@@ -453,7 +476,7 @@ fn encode_euc_jp_char(c: char, out: &mut Vec<u8>) -> bool {
         0x2212 => cp = 0xFF0D,
         _ => {}
     }
-    let Some(ptr) = jis_pointer(cp, |_| true) else {
+    let Some(ptr) = jis_pointer(cp, 0) else {
         return false;
     };
     out.push((ptr / 94 + 0xA1) as u8);
@@ -461,17 +484,16 @@ fn encode_euc_jp_char(c: char, out: &mut Vec<u8>) -> bool {
     true
 }
 
-/// index jis0208 の、`cp` に当たる最初の pointer（`keep` が偽の pointer は飛ばす）。
-/// 表を順に引く（フォームの値は短いので逆引きの表は持たない＝メモリを増やさない）
-fn jis_pointer(cp: u32, keep: impl Fn(usize) -> bool) -> Option<usize> {
+/// index jis0208 の、pointer `from` 以降で `cp` に当たる最初の pointer。
+/// 表を順に引く＝1 文字 O(11104)（逆引きの表〔約 28KB〕は持たずメモリを増やさない）。
+/// 送信のたびに 1 回で、1 万字の textarea でも host の release で数十 ms・ARMv7 で 1 秒弱の
+/// 見込み（2026-12-12 のレビューの計測）。長い本文で問題になれば逆引きの表を遅延生成する
+fn jis_pointer(cp: u32, from: usize) -> Option<usize> {
     if cp == 0 || cp > 0xFFFF {
         return None;
     }
-    JIS0208
-        .iter()
-        .enumerate()
-        .find(|&(p, &v)| v as u32 == cp && keep(p))
-        .map(|(p, _)| p)
+    let cp = cp as u16;
+    JIS0208.get(from..)?.iter().position(|&v| v == cp).map(|p| p + from)
 }
 
 /// index-jis0208 の pointer → 文字。`sjis` のとき EUDC(user-defined)域を PUA へ。
@@ -755,6 +777,10 @@ mod tests {
         assert_eq!(sj("\u{A5}\u{203E}ｱ\u{2212}"), vec![0x5C, 0x7E, 0xB1, 0x81, 0x7C]);
         // NEC の丸数字（pointer 8272 未満の NEC 特殊文字）
         assert_eq!(sj("①"), vec![0x87, 0x40]);
+        // U+0080 は Shift_JIS では 0x80（EUC-JP では符号化しない）。U+FF9F は半角カナの端
+        assert_eq!(sj("\u{80}\u{FF9F}"), vec![0x80, 0xDF]);
+        // 除外の下端 pointer 8272 の「纊」は、もう 1 つの pointer 10744（0xFA5C）で
+        assert_eq!(sj("纊"), vec![0xFA, 0x5C]);
         // 「髙」は pointer 8272〜8835（NEC 選定 IBM 拡張）を飛ばして IBM 拡張の 0xFBFC
         assert_eq!(sj("髙"), vec![0xFB, 0xFC]);
         // 符号化できない文字は &#N;（error mode html）
@@ -768,6 +794,7 @@ mod tests {
         assert_eq!(ej("aあ日本"), vec![b'a', 0xA4, 0xA2, 0xC6, 0xFC, 0xCB, 0xDC]);
         assert_eq!(ej("\u{A5}\u{203E}ｱ\u{2212}"), vec![0x5C, 0x7E, 0x8E, 0xB1, 0xA1, 0xDD]);
         assert_eq!(ej("\u{80}"), b"&#128;".to_vec(), "0x80 は EUC-JP では符号化しない");
+        assert_eq!(ej("\u{FF9F}"), vec![0x8E, 0xDF]);
         assert_eq!(ej("😀"), b"&#128512;".to_vec());
     }
 
@@ -794,9 +821,14 @@ mod tests {
 
     #[test]
     fn labels_names_and_output_encoding() {
-        assert_eq!(encoding_for_label(" Windows-31J "), Some(Encoding::ShiftJis));
-        assert_eq!(encoding_for_label("euc-jp"), Some(Encoding::EucJp));
-        assert_eq!(encoding_for_label("iso-2022-jp"), None);
+        assert_eq!(form_encoding_for_label(" Windows-31J "), Some(Encoding::ShiftJis));
+        assert_eq!(form_encoding_for_label("euc-jp"), Some(Encoding::EucJp));
+        assert_eq!(form_encoding_for_label("iso-2022-jp"), None, "符号化器を持たない");
+        // 標準どおり: UTF-16 系・replacement 系は UTF-8 で送る。慣行の別名は標準に無いので失敗
+        assert_eq!(form_encoding_for_label("utf-16"), Some(Encoding::Utf8));
+        assert_eq!(form_encoding_for_label("ISO-2022-KR"), Some(Encoding::Utf8));
+        assert_eq!(form_encoding_for_label("cp932"), None);
+        assert_eq!(form_encoding_for_label("eucjp"), None);
         assert_eq!(Encoding::ShiftJis.name(), "Shift_JIS");
         assert_eq!(Encoding::Utf16Le.output(), Encoding::Utf8);
         assert_eq!(encode_html("あ", Encoding::Utf16Be), "あ".as_bytes().to_vec());

@@ -289,13 +289,14 @@ fn foreign_scheme(s: &str) -> bool {
 
 /// form を送る符号化（HTML §4.10.21.6「pick an encoding for the form」）: `accept-charset` が
 /// あればその最初の対応するラベル（無ければ UTF-8）、無ければ文書の文字コード。UTF-16 は
-/// UTF-8（get an output encoding）。対応しない正しいラベル（`iso-8859-1` など）は飛ばす
-/// （符号化器を持たない・標準は採るので、そのラベルだけを書いた form は UTF-8 になる差がある）
+/// UTF-8（get an output encoding）。符号化器を持たない正しいラベル（`iso-8859-1` など）は飛ばす
+/// （標準は採るので、そのラベルだけを書いた form は UTF-8 になる差がある・
+/// [`charsetmin::form_encoding_for_label`]）
 fn form_encoding(doc: &Document, form: NodeId) -> charsetmin::Encoding {
     let enc = match attr(&doc.dom, form, "accept-charset") {
         Some(list) => list
             .split_ascii_whitespace()
-            .find_map(charsetmin::encoding_for_label)
+            .find_map(charsetmin::form_encoding_for_label)
             .unwrap_or(charsetmin::Encoding::Utf8),
         None => doc.encoding,
     };
@@ -580,6 +581,28 @@ mod tests {
         assert_eq!(e.submit_form(&d, q), ControlAction::Navigate(String::from("https://ex.jp/s?q=%A4%A2")));
         let r = find(&d, |el| el.attr("name") == Some("r"));
         assert_eq!(e.submit_form(&d, r), ControlAction::Navigate(String::from("https://ex.jp/t?r=%E3%81%82")));
+        // UTF-16 の文書（BOM 付き）は UTF-8 で送り、_charset_ も UTF-8（get an output encoding）
+        let mut src = vec![0xFF, 0xFE];
+        for u in r#"<form action=/s><input name=q value="あ"><input type=hidden name=_charset_></form>"#
+            .encode_utf16()
+        {
+            src.extend_from_slice(&u.to_le_bytes());
+        }
+        let (e, d) = doc_in(&src, "utf-16le");
+        assert_eq!(d.encoding, charsetmin::Encoding::Utf16Le);
+        let q = find(&d, |el| el.attr("name") == Some("q"));
+        assert_eq!(
+            e.submit_form(&d, q),
+            ControlAction::Navigate(String::from("https://ex.jp/s?q=%E3%81%82&_charset_=UTF-8"))
+        );
+        // accept-charset の UTF-16 は UTF-8（標準どおり・次の shift_jis へ進まない）
+        let src = charsetmin::encode_html(
+            r#"<form action=/s accept-charset="utf-16 shift_jis"><input name=q value="あ"></form>"#,
+            charsetmin::Encoding::ShiftJis,
+        );
+        let (e, d) = doc_in(&src, "shift_jis");
+        let q = find(&d, |el| el.attr("name") == Some("q"));
+        assert_eq!(e.submit_form(&d, q), ControlAction::Navigate(String::from("https://ex.jp/s?q=%E3%81%82")));
         // UTF-8 の文書（内部の parse_html も）は今までどおり
         let (e, d) = doc(r#"<form action=/s><input name=q value="あ"><input type=hidden name=_CHARSET_></form>"#);
         let q = find(&d, |el| el.attr("name") == Some("q"));

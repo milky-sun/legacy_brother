@@ -32,6 +32,12 @@ pub fn parse(bytes: &[u8]) -> dom::Dom {
     tree::build(tokens)
 }
 
+/// デコード済みの UTF-8 文字列 → DOM ツリー（engine が charset を 1 回だけ検出して
+/// 自分でデコードするとき用。写しを作らない）
+pub fn parse_str(text: &str) -> dom::Dom {
+    tree::build(tokenizer::tokenize(text))
+}
+
 /// HTML バイト列 → DOM ツリー。charset を検出して UTF-8 へ正規化してから
 /// トークナイズする（architecture/01 charset-decode）。`content_type` は HTTP の
 /// `Content-Type` 値（あれば検出ヒント）。ネットワーク由来の HTML に使う。
