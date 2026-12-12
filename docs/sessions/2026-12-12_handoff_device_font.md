@@ -32,12 +32,12 @@
 
 1. **台帳の掃除**: 済（2026-12-12。done の T-27・T-11・T-12・T-29・T-31・T-30・T-32・T-28・T-13・T-14・T-20 を Task-Archive.md の「2 回目」へ逐語で移した。Task.md の未完了のタスクは無い）。次のタスクは 04_backlog から起票する。
 2. **承認待ちは無い**（2026-12-12 に user が T-14-1・T-28-3・T-28-4 をすべて推奨＝A で裁定。決定は Task.md の T-14・T-28 と architecture/02 §6.6）。
-3. **実用化の続き（2026-12-12 の後半・user「進んでください、実用化しましょう」）**: T-33（フォームを文書の文字コードで）・T-34（文書の中の URL の query）・T-35（アドレスバーの検索）・T-36（取得の全体の期限）・T-37（meta refresh）。状態と残りは Task.md の各節。**端末の後片付けが残っている**: 実機確認の途中で KYV43 がネットワークから消え（ping も不達）、`screen_off_timeout` が 600000・IME が Gboard のまま。繋がったら `adb -s 192.168.8.201:5555 shell settings put system screen_off_timeout 15000` と `adb -s 192.168.8.201:5555 shell ime set jp.co.omronsoft.iwnnime.ml/.standardcommon.IWnnLanguageSwitcher` で戻し、T-35 の資格情報・`javascript:`・`nas:5000` の実機確認をする。
+3. **実用化の続き（2026-12-12 の後半・user「進んでください、実用化しましょう」）**: T-33（フォームを文書の文字コードで）・T-34（文書の中の URL の query）・T-35（アドレスバーの検索）・T-36（取得の全体の期限）・T-37（meta refresh）。状態と残りは Task.md の各節。端末の設定（screen_off_timeout・IME）は戻した。T-35 の実機（資格情報・`javascript:`・`magnet:`・`nas:5000`・回帰）は 6 項目 PASS。T-37 の Cookie の扱いは pending-decision/T-37-1（推奨 A で実装済み・user の裁定で覆せる）。
 4. **フォームの残り**（04_backlog の「フォームの残り」①〜⑮）は承認を待たずに進めてよい。⑪（別サイトの SameSite の実機確認）は USB で `adb reverse` が使えるときに `tools/autoshot/t28_xsite.txt` と同じ手順を端末で。
 
 ## 2. 知っておくこと
 
-- **実機はネットワーク ADB で繋がる**: KYV43 は Mac と同じ Wi-Fi で `adb connect 192.168.8.201:5555`（DHCP なので変わりうる）。ネットワーク ADB だと `adb reverse` が「more than one device/emulator」で通らない。端末から **Mac の LAN の IP**（今回は `192.168.8.135`）の `tools/device_verify_server.py`（0.0.0.0:8099）へ直接繋ぐ。
+- **実機はネットワーク ADB で繋がる**: KYV43 は Mac と同じ Wi-Fi で `adb connect 192.168.8.201:5555`（DHCP なので変わりうる。2026-12-12 の後半は端末 `10.88.115.107`・Mac `10.88.115.247` に変わった＝user が教えてくれた）。ネットワーク ADB だと `adb reverse` が「more than one device/emulator」で通らない。端末から **Mac の LAN の IP**（今回は `192.168.8.135`）の `tools/device_verify_server.py`（0.0.0.0:8099）へ直接繋ぐ。
 - **画面写真の座標の読み違いに注意**: `sips -Z 540` は 1080×1920 を 304×540 に縮める（倍率 1/3.56）。2 倍で読むとタップがずれる。今回、サブエージェントがこれで「アンカーが効かない」と誤報し、`onLink` に一時的なログを入れて見つけた。サブエージェントに渡すときは倍率を明記するか、`sips -z 960 540`（ちょうど半分）を使わせる。
 - **vendor/fontdue**: crates.io の fontdue 0.9.3 の改修版。`[patch.crates-io]` で workspace と `tools/conformance` に効かせている。**lock が新しい版を固定していると patch は黙って使われない**ので、`cargo tree -i fontdue` に vendor のパスが出ることで確かめる。vendor を更新したら `tools/fontdue_compare` で上流と比べる。
 - roadmap/26 の削除は、先に stage してあったため memory の commit（`ceb81a2`）に入った。push 済みなので履歴は直していない。
