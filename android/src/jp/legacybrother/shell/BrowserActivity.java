@@ -17,6 +17,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import java.nio.charset.StandardCharsets;
 
 /**
  * 単一 Activity のブラウザ UI（roadmap/02 §Java shell 層）。
@@ -125,7 +126,7 @@ public final class BrowserActivity extends Activity
         reloadButton.setOnClickListener(v -> reloadCurrent());
 
         addressBar = new EditText(this);
-        addressBar.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
+        addressBar.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         addressBar.setSingleLine(true);
         addressBar.setImeOptions(EditorInfo.IME_ACTION_GO);
         // Activity 再生成（回転）でも現在 URL を保つ。`app.currentUrl()` は Application scope なので
@@ -170,10 +171,16 @@ public final class BrowserActivity extends Activity
         return root;
     }
 
+    /** アドレスバーの文字を解釈して移動する（URL なら scheme を補い、それ以外は検索＝native の shellmin::address）。 */
     private void go() {
-        String url = addressBar.getText().toString().trim();
-        if (!url.isEmpty()) {
-            loadUrl(url, true);
+        String typed = addressBar.getText().toString();
+        byte[] u = NativeEngine.typedUrlUtf8(typed.getBytes(StandardCharsets.UTF_8));
+        if (u == null) {
+            return;
+        }
+        String url = new String(u, StandardCharsets.UTF_8);
+        if (loadUrl(url, true)) {
+            addressBar.setText(url);
         }
     }
 

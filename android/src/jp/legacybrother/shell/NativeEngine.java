@@ -30,6 +30,8 @@ final class NativeEngine {
 
     /** load＋render。戻り＝エラーコード（0=成功）。エラーでも Frame は有効（エラーページ）。 */
     static native int navigate(long h, byte[] urlUtf8, int cssWidth, float scale);
+    /** アドレスバーに打った文字 → 移動する URL（URL なら scheme を補い、それ以外は検索）。空なら null。純関数。 */
+    static native byte[] typedUrlUtf8(byte[] inputUtf8);
 
     /** navigate と同じだが <b>HTTP キャッシュを強制検証</b>する（リロード・architecture/02 §5.6）。 */
     static native int reload(long h, byte[] urlUtf8, int cssWidth, float scale);

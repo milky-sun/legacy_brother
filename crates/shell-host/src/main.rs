@@ -1202,20 +1202,11 @@ impl App {
         }
     }
 
-    /// アドレスバー入力の正規化（scheme 無しは https:// 補完）→ Navigate 送出
+    /// アドレスバー入力の解釈（URL なら scheme を補い、それ以外は検索＝shellmin::address）→ Navigate 送出
     fn go(&mut self) {
-        let input = self.address_input.trim().to_string();
-        if input.is_empty() {
-            return;
+        if let Some(url) = shellmin::address::interpret(&self.address_input) {
+            self.nav_url(url);
         }
-        let url = if input.contains("://") || input.starts_with("about:") {
-            input
-        } else if input.starts_with('/') {
-            format!("file://{input}")
-        } else {
-            format!("https://{input}")
-        };
-        self.nav_url(url);
     }
 
     /// 確定 URL への遷移依頼（入力・about: 遷移・go 共通。参照元なし）

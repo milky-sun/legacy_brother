@@ -29,6 +29,7 @@
 
 extern crate alloc;
 
+pub mod address;
 pub mod band;
 pub mod bookmarks;
 pub mod form;

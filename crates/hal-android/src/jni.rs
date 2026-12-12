@@ -884,6 +884,26 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_loadImages(
     session.load_images(&indices, css_width_u32(css_width), scale)
 }
 
+/// `byte[] typedUrlUtf8(byte[] inputUtf8)` — アドレスバーに打った文字 → 移動する URL（UTF-8。
+/// URL なら scheme を補い、それ以外は検索の URL＝`shellmin::address`）。空・非 UTF-8 は null。
+/// Session を持たない純関数（どのスレッドからでもよい）
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_typedUrlUtf8(
+    env: *mut JNIEnv,
+    _class: jclass,
+    input_utf8: jbyteArray,
+) -> jbyteArray {
+    // SAFETY: env/input_utf8 は JVM が渡す有効値。
+    let Some(bytes) = (unsafe { read_byte_array(env, input_utf8) }) else {
+        return core::ptr::null_mut();
+    };
+    let Some(url) = core::str::from_utf8(&bytes).ok().and_then(shellmin::address::interpret) else {
+        return core::ptr::null_mut();
+    };
+    // SAFETY: env は有効。
+    unsafe { new_byte_array(env, url.as_bytes()) }
+}
+
 /// `byte[] currentTitleUtf8(long h)` — 現在ページのタイトル（UTF-8）。
 #[no_mangle]
 pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_currentTitleUtf8(
