@@ -345,6 +345,8 @@ impl Session {
     fn handle_cookie_decision(&mut self, rest: &str, css_width: u32, scale: f32) -> i32 {
         if let Some((policy, host)) = pagemin::parse_cookie_decision(rest) {
             self.net.set_cookie_policy(host, policy);
+        } else if let Some((withheld, domain, name)) = pagemin::parse_cookie_send_decision(rest) {
+            self.net.set_cookie_withheld(&domain, &name, withheld);
         }
         // 再表示は **内部再ナビ**（prefix 判定を再入させない・pending は既にクリア済み）。
         self.navigate_inner(pagemin::COOKIES_PAGE_URL, css_width, scale, false)
@@ -1883,6 +1885,7 @@ mod tests {
         log: Rc<TestRefCell<Vec<fetchmin::RequestRecord>>>,
         policies: Rc<TestRefCell<Vec<(String, fetchmin::CookiePolicy)>>>,
         resends: Rc<TestRefCell<Vec<httpmin::spec::RequestSpec>>>,
+        withheld: Rc<TestRefCell<Vec<(String, String, bool)>>>,
     }
 
     fn diag_spec(url: &str) -> httpmin::spec::RequestSpec {
@@ -1931,6 +1934,20 @@ mod tests {
         fn set_cookie_policy(&self, host: &str, policy: fetchmin::CookiePolicy) {
             self.policies.borrow_mut().push((String::from(host), policy));
         }
+        fn set_cookie_withheld(&self, domain: &str, name: &str, withheld: bool) {
+            self.withheld.borrow_mut().push((String::from(domain), String::from(name), withheld));
+        }
+        fn cookie_views(&self) -> Vec<fetchmin::CookieView> {
+            vec![fetchmin::CookieView {
+                domain: String::from("e.jp"),
+                name: String::from("sid x"),
+                path: String::from("/"),
+                secure: false,
+                http_only: true,
+                session: true,
+                withheld: false,
+            }]
+        }
         fn fetch_spec(&self, spec: &httpmin::spec::RequestSpec) -> Result<Response, NetError> {
             self.resends.borrow_mut().push(spec.clone());
             // 実装と同じく再送の帰結もログへ載る
@@ -1957,6 +1974,7 @@ mod tests {
         fetches: Rc<Cell<usize>>,
         policies: Rc<TestRefCell<Vec<(String, fetchmin::CookiePolicy)>>>,
         resends: Rc<TestRefCell<Vec<httpmin::spec::RequestSpec>>>,
+        withheld: Rc<TestRefCell<Vec<(String, String, bool)>>>,
     }
 
     fn diag_session_with_store(font: &[u8], store: MemStore) -> (Session, DiagHandles) {
@@ -1971,11 +1989,13 @@ mod tests {
         let log = Rc::new(TestRefCell::new(Vec::new()));
         let policies = Rc::new(TestRefCell::new(Vec::new()));
         let resends = Rc::new(TestRefCell::new(Vec::new()));
+        let withheld = Rc::new(TestRefCell::new(Vec::new()));
         let net: Box<dyn SessionNet> = Box::new(DiagNet {
             fetches: fetches.clone(),
             log: log.clone(),
             policies: policies.clone(),
             resends: resends.clone(),
+            withheld: withheld.clone(),
         });
         (
             session(font, net),
@@ -1983,6 +2003,7 @@ mod tests {
                 fetches,
                 policies,
                 resends,
+                withheld,
             },
         )
     }
@@ -2699,6 +2720,22 @@ mod tests {
             let want = alloc::format!("about:cookie/{token}/e.jp");
             assert!(hs.contains(&want), "{want} が押せない: {hs:?}");
         }
+    }
+
+    /// 保管中の Cookie の「送らない」リンクが押せて、傍受されて Net に届き、一覧へ戻る（T-38）
+    #[test]
+    fn cookie_withhold_link_is_tappable_and_reaches_net() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let (mut s, h) = diag_session(&font);
+        assert_eq!(s.navigate(pagemin::COOKIES_PAGE_URL, 320, 1.0), CODE_OK);
+        let link = String::from("about:cookie/withhold/e.jp/sid%20x");
+        assert!(hrefs(&s).contains(&link), "{:?}", hrefs(&s));
+        assert_eq!(s.navigate(&link, 320, 1.0), CODE_OK);
+        assert_eq!(*h.withheld.borrow(), vec![(String::from("e.jp"), String::from("sid x"), true)]);
+        assert!(hrefs(&s).contains(&link), "一覧へ戻る");
+        assert!(h.policies.borrow().is_empty(), "policy の決定とは別");
     }
 
     /// 決定リンクの傍受＝policy を **enforce キー（request host）** で設定し、一覧へ戻る。

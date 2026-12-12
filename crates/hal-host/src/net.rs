@@ -89,6 +89,11 @@ impl HostNet {
         self.net.set_cookie_policy(host, policy);
     }
 
+    /// Cookie（domain, name）を送るか送らないかを選んで永続（T-38・`about:cookies`）
+    pub fn set_cookie_withheld(&self, domain: &str, name: &str, withheld: bool) {
+        self.net.set_cookie_withheld(domain, name, withheld);
+    }
+
     /// cookie-policy: 非既定ポリシーの一覧（UI 用・host 昇順）。
     pub fn cookie_policy_list(&self) -> Vec<(String, CookiePolicy)> {
         self.net.cookie_policy_list()

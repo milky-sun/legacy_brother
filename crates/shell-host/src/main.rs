@@ -708,6 +708,8 @@ impl EngineWorker {
         // 綴りの解釈は pagemin が唯一の正（生成側と同じ 1 箇所）。
         if let Some((policy, host)) = pagemin::parse_cookie_decision(rest) {
             self.net.set_cookie_policy(host, policy);
+        } else if let Some((withheld, domain, name)) = pagemin::parse_cookie_send_decision(rest) {
+            self.net.set_cookie_withheld(&domain, &name, withheld);
         }
         self.navigate(pagemin::COOKIES_PAGE_URL, width, scale)
     }
@@ -1961,9 +1963,18 @@ mod tests {
         );
         assert!(hrefs.iter().any(|h| h == "about:request/nocookie/0"));
 
-        // about:cookies（per-host 操作リンク）
+        // about:cookies（per-host 操作リンク・保管中の Cookie の送らないリンク＝T-38）
+        let view = hal_host::CookieView {
+            domain: String::from("e.jp"),
+            name: String::from("sid"),
+            path: String::from("/"),
+            secure: false,
+            http_only: true,
+            session: true,
+            withheld: false,
+        };
         let doc = e.parse_html(
-            pagemin::cookies_page(&[String::from("e.jp")], &[], &[]).as_bytes(),
+            pagemin::cookies_page(&[String::from("e.jp")], &[view], &[]).as_bytes(),
             "about:cookies",
         );
         let hrefs: Vec<String> = e
@@ -1976,6 +1987,7 @@ mod tests {
             "about:cookie/allow/e.jp",
             "about:cookie/deny/e.jp",
             "about:cookie/session/e.jp",
+            "about:cookie/withhold/e.jp/sid",
         ] {
             assert!(hrefs.iter().any(|h| h == want), "{want} が押せる: {hrefs:?}");
         }

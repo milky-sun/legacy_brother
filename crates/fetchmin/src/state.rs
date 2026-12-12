@@ -130,6 +130,14 @@ impl<S: StateStore> NetState<S> {
         persist_cookie_policy(&mut *state, &mut jar);
     }
 
+    /// 利用者が Cookie（domain, name）を送るか送らないかを選んで**永続**する（T-38）
+    pub fn set_cookie_withheld(&self, domain: &str, name: &str, withheld: bool) {
+        self.jar.borrow_mut().set_withheld(domain, name, withheld);
+        let mut state = self.state.borrow_mut();
+        let mut jar = self.jar.borrow_mut();
+        persist_cookie_policy(&mut *state, &mut jar);
+    }
+
     /// cookie-policy: 非既定ポリシーの一覧（UI 用・host 昇順）。
     pub fn cookie_policy_list(&self) -> Vec<(String, CookiePolicy)> {
         self.jar.borrow().policy_list()

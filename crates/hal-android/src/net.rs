@@ -151,6 +151,9 @@ pub trait SessionNet: Net {
     /// per-host cookie ポリシーを設定して永続（既定 no-op）。
     fn set_cookie_policy(&self, _host: &str, _policy: CookiePolicy) {}
 
+    /// Cookie（domain, name）を送るか送らないかを選んで永続（既定 no-op・T-38）。
+    fn set_cookie_withheld(&self, _domain: &str, _name: &str, _withheld: bool) {}
+
     /// ログ済み／編集済み spec の再送（既定は「再送できない」＝Io）。
     fn fetch_spec(&self, _spec: &RequestSpec) -> Result<Response, NetError> {
         Err(NetError::Io)
@@ -191,6 +194,9 @@ impl SessionNet for AndroidNet {
     }
     fn set_cookie_policy(&self, host: &str, policy: CookiePolicy) {
         self.net.set_cookie_policy(host, policy);
+    }
+    fn set_cookie_withheld(&self, domain: &str, name: &str, withheld: bool) {
+        self.net.set_cookie_withheld(domain, name, withheld);
     }
     /// 再送（architecture/02 §6.4・意味論は `fetchmin::NetState::fetch_spec`＝`HostNet` と同一）。
     fn fetch_spec(&self, spec: &RequestSpec) -> Result<Response, NetError> {

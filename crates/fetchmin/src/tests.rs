@@ -1540,7 +1540,7 @@ fn refresh_hop_is_classified_like_a_redirect() {
 
 /// refresh の hop の Cookie は、中継の文書のリンクを押したのと同じ（SameSite の規則だけ）。
 /// 対話の分類（arm した URL）でなくても黙って落とさない（T-37 の 3 回目のレビュー Major-1・
-/// 裁定 pending-decision/T-37-1）。AlwaysStrip を選んだ宛先では落とす
+/// 裁定＝user の裁定 2026-12-12（T-37 の節））。AlwaysStrip を選んだ宛先では落とす
 #[test]
 fn refresh_hop_keeps_lax_cookies_unless_always_strip() {
     let run = |policy: Option<EgressPolicy>, target: &str| {
@@ -1635,4 +1635,38 @@ fn refresh_hop_rewritten_by_strip_sends_no_validators() {
     // AlwaysStrip で Cookie だけ落とし URL を書き換えない refresh の hop は、検証子を送る
     let sent = run_at("http://site.com/p?a=1", Some("http://ddg.com/l/?u=1"), Some(EgressPolicy::AlwaysStrip));
     assert!(sent.contains("If-None-Match: \"track-123\""), "{sent}");
+}
+
+/// 利用者が「送らない」を選んだ Cookie はどの要求にも付かない。保管・更新は続き、戻せば付く。
+/// 選択は policy の blob で永続し、古い版の読み方（`host\ttoken`）を壊さない（T-38）
+#[test]
+fn withheld_cookie_is_not_sent_and_persists() {
+    let mut jar = Jar::new();
+    let u = url("http://e.com/");
+    jar.store_from(&u, "sid=1");
+    jar.store_from(&u, "pref=dark");
+    jar.set_withheld("e.com", "sid", true);
+    assert_eq!(jar.header_for(&u).as_deref(), Some("pref=dark"));
+    assert!(jar.views().iter().any(|v| v.name == "sid" && v.withheld));
+    // 更新は続く（値が変わっても送らない）
+    jar.store_from(&u, "sid=2");
+    assert_eq!(jar.header_for(&u).as_deref(), Some("pref=dark"));
+    // 永続して読み戻す
+    assert!(jar.is_policy_dirty());
+    let blob = jar.serialize_policies();
+    let mut j2 = Jar::new();
+    j2.load_policies(&blob);
+    assert!(j2.is_withheld("e.com", "sid") && !j2.is_withheld("e.com", "pref"));
+    // policy の行と並んでも混ざらない
+    jar.set_policy("x.com", CookiePolicy::Deny);
+    let mut j3 = Jar::new();
+    j3.load_policies(&jar.serialize_policies());
+    assert_eq!(j3.policy_list(), vec![(String::from("x.com"), CookiePolicy::Deny)]);
+    assert!(j3.is_withheld("e.com", "sid"));
+    // 戻すと付く
+    jar.set_withheld("e.com", "sid", false);
+    assert_eq!(jar.header_for(&u).as_deref(), Some("pref=dark; sid=2"));
+    // 永続の行を壊す名前は受け付けない
+    jar.set_withheld("e.com", "a\tb", true);
+    assert!(!jar.is_withheld("e.com", "a\tb"));
 }

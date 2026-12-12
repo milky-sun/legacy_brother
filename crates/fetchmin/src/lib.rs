@@ -137,7 +137,7 @@ pub struct EgressGuard {
     pub once: Option<OnceDecision>,
     /// この取得が文書の起こした自動の移動（meta refresh・`Req::redirected_from`）か。`fetch_req` が
     /// 取得の間だけ立てる。立っている連鎖は hop 0 も後の redirect も、中継の文書のリンクを押した
-    /// のと同じ緩い扱い（[`EgressGuard`] の `classify`・pending-decision/T-37-1）
+    /// のと同じ緩い扱い（[`EgressGuard`] の `classify`・user の裁定 2026-12-12（T-37 の節））
     document_initiated: bool,
     /// gate（Stop）した hop の送出記述子（take で回収）。
     pending: Option<RequestSpec>,
@@ -269,7 +269,7 @@ impl EgressHook for EgressGuard {
             // 文書が起こした自動の移動（meta refresh）の連鎖（hop 0＝refresh の行き先と、その後の
             // redirect の全部）。Cookie は SameSite の規則に任せ、tracking param の除去だけを掛ける
             // （同意ページは出さず、Cookie も落とさない。AlwaysStrip を選んだ宛先は従来どおり
-            // cross-site の Cookie を落とす）。裁定 pending-decision/T-37-1（推奨で進めた）・
+            // cross-site の Cookie を落とす）。裁定＝user の裁定 2026-12-12（T-37 の節）・
             // architecture/02 §6.3
             match policy::classify(from, to, None, policy, false, chain_depth) {
                 EgressVerdict::Strip { rewritten_query, drop_cookie } => EgressVerdict::Strip {

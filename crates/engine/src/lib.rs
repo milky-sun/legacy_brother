@@ -317,7 +317,7 @@ impl Engine {
             };
             // 要求を起こしたのは refresh の文書（Referer・SameSite の規則は Net）。Net には refresh の
             // 文書からの redirect の hop として渡し、egress の分類（tracking param の除去）に掛ける
-            // （architecture/02 §6.3。Cookie は中継の文書のリンクを押したのと同じ＝pending-decision/T-37-1）
+            // （architecture/02 §6.3。Cookie は中継の文書のリンクを押したのと同じ＝user の裁定 2026-12-12（T-37 の節））
             let from = doc.final_url.clone();
             let hop = hal::Request {
                 url: &to,

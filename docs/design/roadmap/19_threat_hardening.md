@@ -18,7 +18,7 @@ fuchrome は「サイトが拡張/DevTools/ユーザーを妨害する」手法�
 |---|---|---|---|
 | T-01/04 | 無限 `debugger` | (B) | JS 非実行で不成立。JS 導入時は **DevTools が無いので debugger は無害**だが、**無限ループは単一 UI スレッドを freeze**させる（別の害）→ JS closure で実行時間バジェット必須（§7） |
 | T-02〜T-07 | DevTools 検出・reload 検出・キー封じ | (A) | DevTools 概念が無い。JS が入っても検出対象が存在しない＝恒久免疫 |
-| T-08 | location 強制遷移 / `<meta refresh>` リダイレクト | **(C)** | 自動遷移＝egress の一種。**§5.3 細粒度ポリシー層（リダイレクト同意）で扱う**（現状 meta refresh は未実装＝偶然無害）。**→ 2026-12-12（T-37）**: meta refresh を辿るようにした。refresh の hop は `hal::Request.redirected_from` で Net に「refresh の文書からの redirect の hop」として渡り、egress の分類に掛かる。refresh から始まる連鎖は中継の文書のリンクを押した後の移動として緩く扱う（tracking param を外す・同意ページは出さない・Cookie は SameSite の規則に任せる・`AlwaysStrip` の宛先では cross-site の Cookie を落とす＝pending-decision/T-37-1・architecture/02 §6.3）。待ち 5 秒超・自分自身・http(s) 以外は辿らない。location（JavaScript）は JS を持たないので無い |
+| T-08 | location 強制遷移 / `<meta refresh>` リダイレクト | **(C)** | 自動遷移＝egress の一種。**§5.3 細粒度ポリシー層（リダイレクト同意）で扱う**（現状 meta refresh は未実装＝偶然無害）。**→ 2026-12-12（T-37）**: meta refresh を辿るようにした。refresh の hop は `hal::Request.redirected_from` で Net に「refresh の文書からの redirect の hop」として渡り、egress の分類に掛かる。refresh から始まる連鎖は中継の文書のリンクを押した後の移動として緩く扱う（tracking param を外す・同意ページは出さない・Cookie は SameSite の規則に任せる・`AlwaysStrip` の宛先では cross-site の Cookie を落とす＝user の裁定 2026-12-12（T-37 の節）・architecture/02 §6.3）。待ち 5 秒超・自分自身・http(s) 以外は辿らない。location（JavaScript）は JS を持たないので無い |
 | T-09 | 右クリック/選択/コピー禁止 | 一部(C) | JS ハンドラ版は(B)。`user-select:none` CSS 版は(C) だが**選択/コピー UI 自体が未実装**＝優先度低 |
 | T-10 | マイニング（Worker/WASM） | (B) | Worker/WASM 無し。JS 導入時も Worker/WASM を実装しなければ継続免疫（実装するなら §7 のバジェット下に） |
 | T-11 | トラッキング（beacon/XHR/geo） | 一部(B) | JS API 版は(B)。**Cookie 経由の追跡は(C)** として残る＝**§5.3 ポリシー層（cookie 細粒度権限）で扱う** |

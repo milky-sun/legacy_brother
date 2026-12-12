@@ -80,7 +80,7 @@
 
 ### T-37 `<meta http-equiv=refresh>` を辿る
 
-- status: `done`（2026-12-12。pending の T-37-1 が残るので、掃くときは Task-Archive へ移さず「判断待ち」節に置く）
+- status: `done`（2026-12-12）
 - blockedBy: `—`
 - order: 5
 - 本文: T-35 の実機で、DuckDuckGo の結果のリンクが中継ページ（noscript の中の meta refresh）で白紙のまま止まった。HTML §4.2.5.3 の Refresh 状態を、待たずに同じ移動の中の 1 hop として辿る（履歴は置き換え）。辿らない: 待ち 5 秒超・自分自身・http(s) 以外。1 回の移動で最大 5 hop
@@ -88,8 +88,18 @@
 - 結果 2026-12-12: `engine/refresh.rs`・`Document.refresh`・`Engine::load_request` の hop。①〜③⑤ 済
 - 実機 2026-12-12（KYV43・Sonnet）: **④ PASS**。DuckDuckGo の結果（rust-lang.org・Wikipedia）を押すと中継（`duckduckgo.com/l/`・200・約 260 バイト）を辿って目的のページへ（logcat で中継→目的の取得が一続き）。戻るは中継を挟まず結果ページへ。表示までは約 10〜25 秒（回線が遅い）。戻ると結果ページを取り直す（並びが変わる・スクロールは先頭）。途中で端末がネットワークから消え（ping も不達）、T-35 の再修正の実機確認（資格情報・`javascript:`・`nas:5000`）はできていない。端末の screen_off_timeout（600000）と IME（Gboard）が戻っていない＝戻すコマンドは handoff に
 - レビュー 2026-12-12（2 回目・reviewer）: **REQUEST_CHANGES**。Major-1: refresh の行き先を新しい取得の hop 0 として取りに行き、302 なら掛かる egress の分類（tracking の除去・cross-site の Cookie の抑止・AlwaysStrip）を素通りした → `hal::Request.redirected_from`（直前の hop）を足し、httpmin は hop 0 からそれを prev として分類する（fetchmin のテスト・prev を None に戻すと落ちる）。roadmap/19 T-08 の「偶然無害」を更新。Minor-1: `u` で始まる相対 URL の先頭を落とした → 標準どおり。Minor-2: hop ごとに期限と redirect を数え直す → 上限を 3 にして doc に。Minor-3: 辿れなかったとき白紙 → 行き先へのリンクの案内。Nit: POST の結果の後の印のテスト・中継の文書の CSS を取らない
-- pending: pending-decision/T-37-1.md（refresh の hop の Cookie と同意。推奨＝A〔リンクを押したのと同じ扱い〕で実装して進めた）
+- 裁定 2026-12-12（user・T-37-1）: 「ordinary way is the default. but user can choose which cookie to pass if he wish」＝既定は推奨の A（refresh から始まる連鎖は中継の文書のリンクを押した後の移動と同じ扱い。tracking param は外す・同意ページは出さない・Cookie は SameSite の規則に任せる・AlwaysStrip の宛先では cross-site の Cookie を落とす）。利用者が送る Cookie を選べるようにする → T-38。却下: B（毎回の同意ページ）・C（Cookie を黙って落とす）。A の代価（302 を refresh に替えれば同意を経ない・独自の識別子は残る・refresh の連鎖では EGRESS_CHAIN_MAX が効かない）は architecture/02 §6.3。問いの file は消した
 - 再レビュー 2026-12-12（3 回目）: **REQUEST_CHANGES**。Major-1: refresh の hop は arm した URL と違うので非対話の Strip になり、DuckDuckGo の結果から入ると cross-site の Cookie を黙って落とした（ログアウトして見える）→ 裁定 T-37-1 の A: hop 0（refresh）は Cookie を SameSite の規則に任せ、tracking param だけ外す（AlwaysStrip は落とす）。Minor-1: Net の 2 実装が redirected_from を渡すことにテストが無い → loopback のテストを hal-host・hal-android に（渡さないと落ちる）。Minor-2: URL を書き換えた hop 0 に検証子（ETag）が付く → 付けない。Minor-3: hop の上限で止めた文書が CSS 無しの中継のまま → 案内の文書に。Minor-4: architecture/02 に redirected_from が無い → §6.3・§6.6。Nit: 案内のリンクが Frame.links に載るテスト
 - 再レビュー 2026-12-12（4 回目）: **REQUEST_CHANGES**。Major-1: A を hop 0 だけに掛けたので、refresh の行き先が cross-site へ 302 する形（検索の結果から SSO の IdP へ）で Cookie を黙って落とした → `EgressGuard` に取得の間だけの印（`document_initiated`）を置き、refresh から始まる連鎖の全体を緩く扱う（取得の後に印が残らないこと〔再送の fetch_spec〕もテスト。どちらの改悪でも落ちる）。T-37-1 に A の代価（refresh に替えれば同意を経ない・独自の識別子は残る）を追記。Minor-1: architecture/01 §8 の上限（5）と「refresh の文書のまま」が古い → 直した。Minor-2: hop 0 を refresh と読む前提が暗黙 → 印で明示し、EgressHook の doc にも。Nit: 検証子を落とすのは URL を書き換えたときだけ
 - 再レビュー 2026-12-12（5 回目）: **APPROVE**（印の立て下げに漏れ無し・改悪で落ちる）。Minor-1: refresh の連鎖では `EGRESS_CHAIN_MAX` が効かないことが T-37-1・02 §6.3 に無い → 追記。Nit-1: 検証子を URL を書き換えたときだけ落とすことにテストが無い → AlwaysStrip で URL を書き換えない hop のテスト（毎回落とすと落ちる）。Nit-2: 連鎖の途中で Strict の Cookie が付かないテスト
 - SoT: architecture/01 §8
+
+### T-38 送る Cookie を利用者が選べる（T-37-1 の裁定）
+
+- status: `doing`
+- blockedBy: `—`
+- order: 6
+- 本文: user の裁定（2026-12-12）「既定は普通のブラウザと同じ。ただし利用者が望めば送る Cookie を選べる」。サイトごとの Cookie の可否（about:cookies の許可・拒否・session）と宛先ごとの egress（常に外して行く）はあったが、Cookie を 1 つずつ選べなかった。about:cookies の保管中の Cookie に「送らない」「送る」のリンクを置き、送らない Cookie はどの要求（リンク・redirect・meta refresh・CSS・画像）にも付けない（保管と更新は続ける）
+- 受入: ①Jar が送らない Cookie を付けない・保管と更新は続く・戻せば付く ②選択の永続（policy の blob の `!withhold` 行・古い版は未知の行として読み飛ばす）③about:cookies のリンクが押せる（Frame.links）・両 shell が傍受して Net へ届く ④check.sh ⑤実機で 1 つ送らないにして、その Cookie だけ付かないことをサーバの受信ログで
+- 結果 2026-12-12: `Jar::set_withheld`・`CookieView.withheld`・`NetState::set_cookie_withheld`・HostNet と Android の SessionNet・`pagemin::parse_cookie_send_decision`（`about:cookie/withhold|send/<domain>/<name>`・percent-encode）・両 shell の `handle_cookie_decision`。テスト（Jar・page の往復・host の links・Android の傍受）。Jar の判定を外すと落ちる。①〜④ 済
+- SoT: architecture/02 §6.2

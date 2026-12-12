@@ -47,6 +47,58 @@ pub fn parse_cookie_decision(rest: &str) -> Option<(CookiePolicy, &str)> {
     Some((policy, host))
 }
 
+/// 保管中の Cookie を送るか送らないかを選ぶリンク（`about:cookie/withhold/<domain>/<name>`・
+/// `about:cookie/send/<domain>/<name>`。domain・name は percent-encode）。policy の token と綴りが
+/// 重ならない（[`parse_cookie_decision`] は None を返す）
+pub const COOKIE_WITHHOLD: &str = "withhold";
+pub const COOKIE_SEND: &str = "send";
+
+/// [`COOKIE_WITHHOLD`]・[`COOKIE_SEND`] のリンクの残りを解く → (送らないか, domain, name)。不正形は None
+pub fn parse_cookie_send_decision(rest: &str) -> Option<(bool, String, String)> {
+    let (tok, rest) = rest.split_once('/')?;
+    let withheld = match tok {
+        COOKIE_WITHHOLD => true,
+        COOKIE_SEND => false,
+        _ => return None,
+    };
+    let (domain, name) = rest.split_once('/')?;
+    let (domain, name) = (pct_decode(domain)?, pct_decode(name)?);
+    if domain.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some((withheld, domain, name))
+}
+
+/// リンクの 1 区切りに載せる percent-encode（英数字と `-._~` 以外）
+fn pct_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn pct_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = core::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// 訪問履歴 host ∪ 設定済み policy host を重複排除・安定順（sort）で束ねる純ロジック
 /// （cookie マネージャの操作対象＝request host・architecture/02 §6.2・設計 Major-1）。worker から
 /// 切り出して env（TestProfile）非依存で純テストできるようにする（設計レビュー Minor）。
@@ -126,8 +178,10 @@ pub fn cookies_page(
         }
         body.push_str("</ul>");
     }
-    // 保管中の cookie 一覧（値は伏せる・domain/name/path/フラグのみ・**情報表示**）。
-    body.push_str("<h2>保管中の Cookie（情報表示）</h2>");
+    // 保管中の cookie 一覧（値は伏せる・domain/name/path/フラグのみ）。1 つずつ送るか送らないかを
+    // 選べる（T-38・user の裁定 2026-12-12「既定は普通のブラウザと同じ・利用者が送る Cookie を選べる」）
+    body.push_str("<h2>保管中の Cookie</h2>");
+    body.push_str("<p>「送らない」にした Cookie は、保管と更新は続けますが、どの要求にも付けません。</p>");
     if views.is_empty() {
         body.push_str("<p>まだありません。</p>");
     } else {
@@ -141,12 +195,19 @@ pub fn cookies_page(
                 flags.push_str(" HttpOnly");
             }
             flags.push_str(if v.session { " session" } else { " 永続" });
+            let (state, tok, label) = if v.withheld {
+                ("【送らない】", COOKIE_SEND, "送る")
+            } else {
+                ("", COOKIE_WITHHOLD, "送らない")
+            };
             body.push_str(&format!(
-                "<li>{} = {}（path {}）{}</li>",
+                "<li>{state}{} = {}（path {}）{} <a href=\"{COOKIE_PREFIX}{tok}/{}/{}\">{label}</a></li>",
                 escape_html(&v.domain),
                 escape_html(&v.name),
                 escape_html(&v.path),
-                escape_html(flags.trim())
+                escape_html(flags.trim()),
+                pct_encode(&v.domain),
+                pct_encode(&v.name),
             ));
         }
         body.push_str("</ul>");
@@ -170,6 +231,26 @@ mod tests {
             secure: false,
             http_only: true,
             session: true,
+            withheld: false,
+        }
+    }
+
+    /// 保管中の Cookie に「送らない」「送る」のリンクが出て、綴りが往復する（T-38）
+    #[test]
+    fn withhold_links_round_trip() {
+        let mut v = view("e.jp", "a b%c/d");
+        let page = cookies_page(&[], &[v.clone()], &[]);
+        let link = "about:cookie/withhold/e.jp/a%20b%25c%2Fd";
+        assert!(page.contains(link), "{page}");
+        let rest = link.strip_prefix(COOKIE_PREFIX).unwrap();
+        assert_eq!(parse_cookie_send_decision(rest), Some((true, "e.jp".to_string(), "a b%c/d".to_string())));
+        assert_eq!(parse_cookie_decision(rest), None, "policy の決定とは綴りが重ならない");
+        v.withheld = true;
+        let page = cookies_page(&[], &[v], &[]);
+        assert!(page.contains("【送らない】") && page.contains("about:cookie/send/e.jp/"), "{page}");
+        // 不正形
+        for bad in ["withhold/e.jp", "withhold//x", "withhold/e.jp/%zz", "keep/e.jp/x"] {
+            assert_eq!(parse_cookie_send_decision(bad), None, "{bad}");
         }
     }
 
@@ -256,6 +337,7 @@ mod tests {
             secure: true,
             http_only: false,
             session: false,
+            withheld: false,
         }];
         let policies = vec![(String::from("ads.example"), CookiePolicy::Deny)];
         let page = cookies_page(&hosts, &views, &policies);

@@ -241,6 +241,8 @@ freshness・egress 分類はすべて既に no_std 純粋計算（fetchmin）で
 - enforce 点は `fetchmin::Jar` の送出（`cookie_header`）と受理（`store_from`）の前段。`Deny` は送らず受け取らない。`SessionOnly` は将来の期限を持つ cookie を session cookie に落とす（削除の指示は従う）。
 - 永続は fetchmin の `StateStore`（`COOKIE_POLICY_KEY`）。操作 UI は内部ページ `about:cookies`（両 shell 共通・`pagemin`）。
 
+- **送る Cookie を 1 つずつ選ぶ**（2026-12-12・T-38・user の裁定）: `about:cookies` の保管中の Cookie に「送らない」「送る」（`about:cookie/withhold|send/<domain>/<name>`）。送らない Cookie（domain, name）は `Jar` がどの要求にも付けない（リンク・redirect・meta refresh・サブリソース）。保管と Set-Cookie による更新は続け、戻せば次の要求から付く。永続は policy の blob の `!withhold\t<domain>\t<name>` 行（古い版は未知の token として読み飛ばす）。既定（何も選ばない）は普通のブラウザと同じ
+
 ### 6.3 egress 同意 — cross-site へ追跡データを運ぶ redirect を止める [2026-12-5-site-policy]
 
 - **分類**（`fetchmin::policy::classify`・純関数）: redirect の各 hop を **Auto**（同じサイト内で、cookie を別ホストへ運ばず、追跡 param も無い）／**Strip**（追跡 param を外し cross-site の cookie を抑えて追う）／**Gate**（cross-site で、cookie か追跡 param を運ぶか、egress の連鎖が `EGRESS_CHAIN_MAX`＝5 を超える）に分ける。追跡 param は組み込みの固定リスト（`utm_*`・`gclid`・`fbclid` など）。
@@ -250,8 +252,8 @@ freshness・egress 分類はすべて既に no_std 純粋計算（fetchmin）で
   - fetch の順序（本体の前に何かを取る、など）が変わっても fail-open しないよう、arm は「最初の fetch」でなく URL で結ぶ。
 - **同意ページ**は内部生成の HTML と `about:egress/*` リンクの傍受（両 shell 共通・`pagemin`・Java の UI は無い）。選択肢は 5 つ: 今回だけ許可／今回だけ外して行く／常に許可／常に外して行く／やめる。「常に」は `EgressPolicy`（`Prompt` 既定・`AlwaysAllow`・`AlwaysStrip`）を宛先ごとに永続する。決定の後は**中断したナビの記録可否（履歴に積むか）を引き継いで**再ナビする。「やめる」は Android では Java が gate 前のページを再取得する（Document を保持しない＝[`01 §8`](01_engine_pipeline.md)）。
 - **サブリソースは尋ねない**: 画像・CSS の redirect が Gate なら黙って Strip する。件数は `take_stripped` で数えて観測できる。
-- **meta refresh の hop**（2026-12-12・T-37。[`01 §8`](01_engine_pipeline.md)）: engine は refresh の行き先を `hal::Request.redirected_from`＝中継の文書の URL つきで取りに行き、httpmin は hop 0 からそれを `prev` として分類に掛ける（新しい取得の hop 0 として素通りさせない）。分類は、refresh から始まる連鎖（行き先と、その後の redirect の全部。`EgressGuard` が取得の間だけ立てる印）を**中継の文書のリンクを押した後の移動として緩く扱う**: tracking param は外す（cross-site）が、同意ページは出さず、Cookie は SameSite の規則に任せて落とさない（宛先が `AlwaysStrip` なら従来どおり cross-site の Cookie を落とす）。代価: 302 の bounce は同意で止まるが、refresh に替えれば同意を経ない（pending-decision/T-37-1）。URL を書き換えたら、その hop にはキャッシュの検証子（ETag など）を付けない。egress の連鎖の長さの上限（`EGRESS_CHAIN_MAX`）は、緩い扱いでは同意にも Cookie の除去にもならない＝refresh の連鎖には効かない（redirect の総数の上限と、refresh の hop の数の上限 `MAX_REFRESH_HOPS`＝3 は効く）。
-  - 却下した案: 302 と同じく arm した移動の中で対話にして同意ページを出す（DuckDuckGo の結果を押すたびにログイン中のサイトで同意を求める・同意の後の再ナビで `once` が refresh の hop に届かない）／非対話の Strip で Cookie を落とす（中継から入ったサイトが黙ってログアウトして見える）。裁定は pending-decision/T-37-1（推奨で進めた）
+- **meta refresh の hop**（2026-12-12・T-37。[`01 §8`](01_engine_pipeline.md)）: engine は refresh の行き先を `hal::Request.redirected_from`＝中継の文書の URL つきで取りに行き、httpmin は hop 0 からそれを `prev` として分類に掛ける（新しい取得の hop 0 として素通りさせない）。分類は、refresh から始まる連鎖（行き先と、その後の redirect の全部。`EgressGuard` が取得の間だけ立てる印）を**中継の文書のリンクを押した後の移動として緩く扱う**: tracking param は外す（cross-site）が、同意ページは出さず、Cookie は SameSite の規則に任せて落とさない（宛先が `AlwaysStrip` なら従来どおり cross-site の Cookie を落とす）。代価: 302 の bounce は同意で止まるが、refresh に替えれば同意を経ない（user の裁定 2026-12-12（T-37 の節））。URL を書き換えたら、その hop にはキャッシュの検証子（ETag など）を付けない。egress の連鎖の長さの上限（`EGRESS_CHAIN_MAX`）は、緩い扱いでは同意にも Cookie の除去にもならない＝refresh の連鎖には効かない（redirect の総数の上限と、refresh の hop の数の上限 `MAX_REFRESH_HOPS`＝3 は効く）。
+  - 却下した案: 302 と同じく arm した移動の中で対話にして同意ページを出す（DuckDuckGo の結果を押すたびにログイン中のサイトで同意を求める・同意の後の再ナビで `once` が refresh の hop に届かない）／非対話の Strip で Cookie を落とす（中継から入ったサイトが黙ってログアウトして見える）。裁定は user の裁定 2026-12-12（T-37 の節）
 
 ### 6.4 RequestSpec — 送るリクエストを見せて、編集して、送り直す [2026-12-5-request-spec]
 

@@ -3,7 +3,7 @@
 //! 契約の正準は docs/design/architecture/02_hal_contract.md §5.4〜5.5。
 //! 意図的逸脱（PSL 不採用・SameSite は保存のみ）も同 §6 が正準。
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -81,6 +81,8 @@ pub struct CookieView {
     pub http_only: bool,
     /// 永続でない（expiry 無し）＝プロセス終了で消える。
     pub session: bool,
+    /// 利用者が「送らない」を選んだ（[`Jar::set_withheld`]）。保管と更新は続く
+    pub withheld: bool,
 }
 
 /// Cookie jar。時刻は set_now で注入（no_std で時計を持たない——architecture/02 §5.3）。
@@ -94,7 +96,14 @@ pub struct Jar {
     policies: BTreeMap<String, CookiePolicy>,
     /// policy テーブルの永続 dirty（cookie 本体の `dirty` とは独立）。
     policy_dirty: bool,
+    /// 利用者が送らないと選んだ Cookie（domain, name）。どの要求にも付けない（保管・更新は続ける）。
+    /// 永続は policy の blob の `!withhold` 行（2026-12-12・T-38・user の裁定 2026-12-12「利用者が送る Cookie を選べる」）
+    withheld: BTreeSet<(String, String)>,
 }
+
+/// policy の blob で、送らない Cookie の行の頭（host に `!` は来ないので policy の行と混ざらない。
+/// これを知らない古い版は未知の token として読み飛ばす）
+const WITHHOLD_LINE: &str = "!withhold";
 
 impl Default for Jar {
     fn default() -> Self {
@@ -110,7 +119,26 @@ impl Jar {
             dirty: false,
             policies: BTreeMap::new(),
             policy_dirty: false,
+            withheld: BTreeSet::new(),
         }
+    }
+
+    /// Cookie（domain, name）を送るか送らないかを選ぶ。送らない Cookie も保管と更新は続ける
+    /// （戻せば次の要求から付く）。tab・改行を含む名前は永続の行を壊すので受け付けない
+    pub fn set_withheld(&mut self, domain: &str, name: &str, withheld: bool) {
+        if domain.contains(['\t', '\n', '\r']) || name.contains(['\t', '\n', '\r']) {
+            return;
+        }
+        let key = (domain.to_string(), name.to_string());
+        let changed = if withheld { self.withheld.insert(key) } else { self.withheld.remove(&key) };
+        if changed {
+            self.policy_dirty = true;
+        }
+    }
+
+    /// 送らないと選んだ Cookie か
+    pub fn is_withheld(&self, domain: &str, name: &str) -> bool {
+        self.withheld.contains(&(domain.to_string(), name.to_string()))
     }
 
     /// fetch 前に呼ぶ（失効フィルタ・Max-Age 変換・last_access の基準時刻）
@@ -174,6 +202,14 @@ impl Jar {
             out.push_str(p.token());
             out.push('\n');
         }
+        for (domain, name) in &self.withheld {
+            out.push_str(WITHHOLD_LINE);
+            out.push('\t');
+            out.push_str(domain);
+            out.push('\t');
+            out.push_str(name);
+            out.push('\n');
+        }
         out.into_bytes()
     }
 
@@ -183,6 +219,12 @@ impl Jar {
             return;
         };
         for line in text.lines() {
+            if let Some(rest) = line.strip_prefix(WITHHOLD_LINE).and_then(|r| r.strip_prefix('\t')) {
+                if let Some((domain, name)) = rest.split_once('\t') {
+                    self.withheld.insert((domain.to_string(), name.to_string()));
+                }
+                continue;
+            }
             let line = line.trim();
             if line.is_empty() {
                 continue;
@@ -218,6 +260,7 @@ impl Jar {
                 secure: c.secure,
                 http_only: c.http_only,
                 session: c.expiry_unix.is_none(),
+                withheld: self.withheld.contains(&(c.domain.clone(), c.name.clone())),
             })
             .collect()
     }
@@ -305,6 +348,7 @@ impl Jar {
         }
         let now = self.now_unix;
         let secure_ok = url.scheme == "https";
+        let withheld = &self.withheld;
         let mut matched: Vec<&mut Cookie> = self
             .cookies
             .iter_mut()
@@ -314,6 +358,7 @@ impl Jar {
                     && domain_match_cookie(c, &url.host)
                     && path_match(&url.path, &c.path)
                     && same_site_allows(c.same_site, ctx)
+                    && !withheld.contains(&(c.domain.clone(), c.name.clone()))
             })
             .collect();
         if matched.is_empty() {

@@ -48,7 +48,7 @@ pub use bookmarks::{
     BOOKMARK_ADD_URL, BOOKMARK_PREFIX, HINT_ADD_DESKTOP, HINT_ADD_TOUCH,
 };
 pub use cookies::{
-    cookie_policy_label, cookies_page, merge_policy_hosts, parse_cookie_decision,
+    cookie_policy_label, cookies_page, merge_policy_hosts, parse_cookie_decision, parse_cookie_send_decision,
     COOKIES_PAGE_URL, COOKIE_POLICY_CHOICES, COOKIE_PREFIX,
 };
 pub use history::{
