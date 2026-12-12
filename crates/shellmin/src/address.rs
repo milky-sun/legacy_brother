@@ -222,8 +222,9 @@ fn secret_shaped(t: &str) -> bool {
     }).collect();
     let words: alloc::vec::Vec<&str> = t.split_whitespace().collect();
     let mention = |w: &str| {
-        let w = w.trim_matches(['"', '\'', '(', ')']);
-        w.starts_with('@') && w.matches('@').count() == 1
+        // handle は英数字と `_` だけ（`@192.168.1.1`・`@nas.local` は mention ではない）
+        let w = w.trim_matches(['"', '\'', '(', ')', ',', '.', '!', '?']);
+        w.strip_prefix('@').is_some_and(|h| !h.is_empty() && h.chars().all(|c| c.is_alphanumeric() || c == '_'))
     };
     words.iter().enumerate().any(|(i, w)| {
         // `twitter:@jack`（`:` の前に `@` が無く、後ろが mention）は文。`me@gmail.com:@Passw0rd` は違う
@@ -236,8 +237,13 @@ fn secret_shaped(t: &str) -> bool {
             !operator && !clock
         });
         let at_word = |n: &&str| n.contains('@') && !mention(n);
+        // `:` の直後に文字が続く語（`admin:correct`）は password が空白で切れているかもしれないので、
+        // 次の 1 語でなく後ろのどの語の `@` も見る（`admin:correct horse battery staple@nas`）。
+        // `:` で終わる語（`note:`）は次の 1 語だけ（`note: hello there bob@x` は検索）
+        let password_runs_on = w.split_once(':').is_some_and(|(_, r)| !r.is_empty());
+        let later_at = if password_runs_on { &words[i + 1..] } else { &words[i + 1..(i + 2).min(words.len())] };
         (w.contains(':') && w.contains('@') && !after_colon_mention)
-            || (after_colon_plain && words.get(i + 1).is_some_and(at_word))
+            || (after_colon_plain && later_at.iter().any(at_word))
             // `me@gmail.com :Passw0rd`・`me@gmail.com : Passw0rd`（`:` で始まる語の前の語が `@` を含む）
             || (w.starts_with(':') && i > 0 && words.get(i - 1).is_some_and(at_word))
     })
@@ -592,13 +598,19 @@ mod tests {
             "site:x.com admin:my.pass word@192.168.1.1", "login admin:a/b c@nas", "admin:p@ss.word?x=1@router",
             "admin:p@ss.word?x=a@b.jp@router", "admin\u{FF1A}Passw0rd@router", "me@gmail.com\u{FF1A}Passw0rd",
             "admin:Passw0rd\u{FF20}router", "me\u{FF20}gmail.com:Passw0rd", "router admin\u{FF1A}Passw0rd@192.168.1.1",
+            // 10 回目のレビュー: 空白を 2 つ以上含む password・`@` の前の空白
+            "router admin:correct horse battery staple@192.168.1.1",
+            "site:x.com admin:correct horse battery staple@192.168.1.1", "router admin:my pass word@nas",
+            "router admin:Passw0rd @192.168.1.1", "login admin:a b c d@nas.local",
             // 代価: エラーメッセージ（`?` を頭に付ければ検索）
             "git@github.com: Permission denied (publickey).", "go: github.com/foo/bar@v1.2.3: invalid version", "user@host:~/path", "npm:lodash@4.17.21", "nginx@sha256:0d17b5", "HEAD@{1}:src/main.rs", "filetype:pdf user@example.com", "メモ:田中@会議室", "10:30@shibuya", "Re:dinner@Tokyo station", "me@corp.jp:pw@my_nas.local",
         ] {
             // 移動するなら、行き先は最後の `@` の後ろだけ（password の断片を host・URL に残さない）
             if let Some(u) = i(t) {
                 let host = t.rsplit('@').next().unwrap_or("");
-                let ok = [alloc::format!("http://{host}"), alloc::format!("https://{host}")].contains(&u);
+                // 最後の `@` の後ろに `:` と port でない文字（`root@192.168.1.1:Passw0rd`）なら移動してはいけない
+                let port_ok = host.rsplit_once(':').is_none_or(|(_, p)| p.bytes().all(|b| b.is_ascii_digit()));
+                let ok = port_ok && [alloc::format!("http://{host}"), alloc::format!("https://{host}")].contains(&u);
                 assert!(ok, "{t} → {u}");
             }
         }
