@@ -901,13 +901,15 @@ pub(crate) fn encode_query_in(
     out.push_str(&reference[..q]);
     for c in query.chars() {
         if c.is_ascii() {
-            out.push(c); // ASCII の禁止バイトは urlmin が encode する
+            // ASCII は素のまま: C0・空白・DEL は urlmin が encode する。`"`・`<`・`>`・`'` は
+            // special-query set に入るが urlmin は encode しない（UTF-8 の文書でも同じ既存の差・
+            // 04_backlog「標準適合の残り」）
+            out.push(c);
             continue;
         }
-        let mut buf = [0u8; 4];
-        let bytes = charsetmin::encode_html(c.encode_utf8(&mut buf), enc);
-        if bytes.starts_with(b"&#") {
-            // 符号化できない（非 ASCII の文字の出力が `&#` で始まるのは error のときだけ）
+        let mut bytes = Vec::new();
+        if !charsetmin::encode_char(c, enc, &mut bytes) {
+            // 符号化できない
             out.push_str("%26%23");
             out.push_str(&alloc::format!("{}", c as u32));
             out.push_str("%3B");
@@ -1409,6 +1411,48 @@ mod tests {
         );
         let urls: Vec<String> = e.image_manifest(&d).into_iter().map(|c| c.url).collect();
         assert_eq!(urls, ["http://ex.jp/i?n=%82%A0"]);
+    }
+
+    /// Shift_JIS の文書の参照は、取得・表示のどの経路でも query を文書の文字コードで（T-34）。
+    /// CSS・画像（manifest と取得の URL がバイトまで一致）・リンク（文字・画像・動画）・動画の src と poster
+    #[test]
+    fn shift_jis_document_encodes_query_on_every_path() {
+        let src = charsetmin::encode_html(
+            r#"<link rel=stylesheet href="/c.css?n=あ"><p><a href="/s?q=日本">t</a>
+               <a href="/i?q=日本"><img src="/i?n=あ" width=10 height=10></a></p>
+               <a href="/v?q=日本"><video src="/v?n=あ" poster="/p?n=あ" width=40 height=40></video></a>"#,
+            charsetmin::Encoding::ShiftJis,
+        );
+        let net = RefNet { log: RefCell::new(Vec::new()), kinds: RefCell::new(Vec::new()) };
+        let mut e = Engine::new();
+        let ct = Some("text/html; charset=Shift_JIS");
+        let mut d = e.build_document(&src, "http://ex.jp/p", Some(&net), Charset::Detect(ct));
+        assert_eq!(net.log.borrow()[0].0, "http://ex.jp/c.css?n=%82%A0", "CSS");
+        let manifest = e.image_manifest(&d);
+        let mut urls: Vec<&str> = manifest.iter().map(|c| c.url.as_str()).collect();
+        urls.sort();
+        assert_eq!(urls, ["http://ex.jp/i?n=%82%A0", "http://ex.jp/p?n=%82%A0"]);
+        // リンク・動画は layout が要る（画像は未取得の placeholder のうちに＝リンクの矩形がある）
+        if let Some(bytes) = load_font_bytes() {
+            e.ensure_font(&BytesFont(bytes)).unwrap();
+            let page = e.layout_page(&d, 300, 1.0);
+            let mut hrefs: Vec<&str> = page.links.iter().map(|l| l.href.as_str()).collect();
+            hrefs.sort();
+            hrefs.dedup();
+            assert_eq!(
+                hrefs,
+                ["http://ex.jp/i?q=%93%FA%96{", "http://ex.jp/s?q=%93%FA%96{", "http://ex.jp/v?q=%93%FA%96{"]
+            );
+            assert_eq!(page.videos.len(), 1);
+            assert_eq!(page.videos[0].src, "http://ex.jp/v?n=%82%A0");
+            assert_eq!(page.videos[0].poster.as_deref(), Some("http://ex.jp/p?n=%82%A0"));
+        } else {
+            eprintln!("skip: フォント無し（リンク・動画）");
+        }
+        for c in &manifest {
+            e.load_image(&mut d, c.node, &net);
+            assert_eq!(net.log.borrow().last().unwrap().0, c.url, "取得の URL は manifest と同じ");
+        }
     }
 
     /// 内部ページ（`about:`・基底としてパースできない）でも同一ページアンカーが効く（T-25）。

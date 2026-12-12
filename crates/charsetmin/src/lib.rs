@@ -393,23 +393,27 @@ impl Encoding {
 /// `&#N;`（10 進）にする（Encoding Standard の error mode "html"。URL Standard の urlencoded
 /// serializer がこの形で使う）
 pub fn encode_html(s: &str, enc: Encoding) -> Vec<u8> {
-    let enc = enc.output();
     let mut out = Vec::with_capacity(s.len());
     for c in s.chars() {
-        let ok = match enc {
-            Encoding::ShiftJis => encode_shift_jis_char(c, &mut out),
-            Encoding::EucJp => encode_euc_jp_char(c, &mut out),
-            _ => {
-                let mut buf = [0u8; 4];
-                out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-                true
-            }
-        };
-        if !ok {
+        if !encode_char(c, enc, &mut out) {
             out.extend_from_slice(alloc::format!("&#{};", c as u32).as_bytes());
         }
     }
     out
+}
+
+/// 1 文字を `enc` の出力の符号化で `out` に足す。符号化できなければ何も足さず false（error mode
+/// を呼び手が選ぶ: フォームは `&#N;`・URL の query は `%26%23N%3B`）
+pub fn encode_char(c: char, enc: Encoding, out: &mut Vec<u8>) -> bool {
+    match enc.output() {
+        Encoding::ShiftJis => encode_shift_jis_char(c, out),
+        Encoding::EucJp => encode_euc_jp_char(c, out),
+        _ => {
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            true
+        }
+    }
 }
 
 /// Shift_JIS の encoder（Encoding Standard §13.3.2）。符号化できなければ false
