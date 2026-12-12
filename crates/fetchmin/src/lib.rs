@@ -135,6 +135,10 @@ pub struct EgressGuard {
     pub interactive: bool,
     /// consent 決定の 1-fetch オーバーライド（HostNet が fetch 末尾で None にリセット）。
     pub once: Option<OnceDecision>,
+    /// この取得が文書の起こした自動の移動（meta refresh・`Req::redirected_from`）か。`fetch_req` が
+    /// 取得の間だけ立てる。立っている連鎖は hop 0 も後の redirect も、中継の文書のリンクを押した
+    /// のと同じ緩い扱い（[`EgressGuard`] の `classify`・pending-decision/T-37-1）
+    document_initiated: bool,
     /// gate（Stop）した hop の送出記述子（take で回収）。
     pending: Option<RequestSpec>,
     /// **実際に cookie/param を剥がした hop の数**（[`EgressGuard::take_stripped`] で回収して
@@ -261,13 +265,13 @@ impl EgressHook for EgressGuard {
         chain_depth: usize,
     ) -> EgressVerdict {
         let policy = self.policy_for(&to.host);
-        let base = if chain_depth == 0 {
-            // hop 0 が分類に来るのは、文書が起こした自動の移動（meta refresh・`Req::redirected_from`）
-            // だけ。中継の文書のリンクを押したのと同じ扱いで、Cookie は SameSite の規則に任せ、
-            // tracking param の除去だけを掛ける（同意ページは出さず、Cookie も落とさない。
-            // AlwaysStrip を選んだ宛先は従来どおり cross-site の Cookie を落とす）。
-            // 裁定 pending-decision/T-37-1（推奨で進めた）・architecture/02 §6.3
-            match policy::classify(from, to, None, policy, false, 0) {
+        let base = if self.document_initiated {
+            // 文書が起こした自動の移動（meta refresh）の連鎖（hop 0＝refresh の行き先と、その後の
+            // redirect の全部）。Cookie は SameSite の規則に任せ、tracking param の除去だけを掛ける
+            // （同意ページは出さず、Cookie も落とさない。AlwaysStrip を選んだ宛先は従来どおり
+            // cross-site の Cookie を落とす）。裁定 pending-decision/T-37-1（推奨で進めた）・
+            // architecture/02 §6.3
+            match policy::classify(from, to, None, policy, false, chain_depth) {
                 EgressVerdict::Strip { rewritten_query, drop_cookie } => EgressVerdict::Strip {
                     rewritten_query,
                     drop_cookie: drop_cookie && policy == EgressPolicy::AlwaysStrip,
@@ -429,7 +433,7 @@ pub fn fetch_req(
     req: &Req<'_>,
     mode: Mode,
     mut log: Option<&mut Vec<RequestRecord>>,
-    egress: Option<&mut EgressGuard>,
+    mut egress: Option<&mut EgressGuard>,
 ) -> Result<FetchResponse, FetchError> {
     let url = req.url;
     let referer = req.initiator.and_then(RefererPolicy::new);
@@ -491,14 +495,17 @@ pub fn fetch_req(
 
     // 全 hop の送出 spec を observer で控える（net-inspector・architecture/02 §6.4）
     let mut capture = SpecCapture::default();
-    let res = match httpmin::fetch_with(
+    let fetched = httpmin::fetch_with(
         connector,
         url,
         FetchOptions {
             jar: Some(jar),
             first_hop_headers: &cond_refs,
             observer: Some(&mut capture),
-            egress: egress.map(|g| g as &mut dyn EgressHook),
+            egress: egress.as_deref_mut().map(|g| {
+                g.document_initiated = redirected_from.is_some();
+                g as &mut dyn EgressHook
+            }),
             initial_spec: None,
             referer: referer.as_ref().map(|r| r as &dyn httpmin::RefererSource),
             method: if req.post.is_some() { httpmin::spec::Method::Post } else { httpmin::spec::Method::Get },
@@ -507,7 +514,12 @@ pub fn fetch_req(
             top_level: req.top_level,
             redirected_from: redirected_from.as_ref(),
         },
-    ) {
+    );
+    // 自動の移動の印はこの取得の間だけ（次の取得・再送〔fetch_spec〕へ持ち越さない）
+    if let Some(g) = egress {
+        g.document_initiated = false;
+    }
+    let res = match fetched {
         Ok(r) => r,
         // egress gate 停止（redirect を追わず止めた）。gate hop の spec は guard 内に
         // 載っている（shell が take_pending_request で回収）。ここでは log に blocked を

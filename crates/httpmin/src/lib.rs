@@ -155,6 +155,8 @@ pub enum EgressVerdict {
 pub trait EgressHook {
     /// redirect 遷移 `from -> to` を判定。`cookie`＝jar が `to` へ算出した Cookie
     /// ヘッダ値（hop context として渡す・hook は jar を読まない）。`chain_depth`＝hop 番号。
+    /// 普通は redirect の hop（1 から）でだけ呼ぶ。hop 0 で呼ぶのは `FetchOptions::redirected_from`
+    /// のとき（文書が起こした自動の移動の行き先）だけ
     fn classify(
         &mut self,
         from: &Url,
@@ -353,10 +355,12 @@ pub fn fetch_with(
                     drop_cookie,
                 } => {
                     // tracking 除去後 query を載せ替え・cross-site cookie を抑止（非対話）
-                    current.query = rewritten_query;
                     // hop 0 の条件付き GET の検証子（ETag など）は書き換える前の URL のもので、
-                    // 識別子にもなるので送らない
-                    validators = false;
+                    // 識別子にもなるので、URL を書き換えたら送らない
+                    if rewritten_query != current.query {
+                        validators = false;
+                    }
+                    current.query = rewritten_query;
                     if drop_cookie {
                         cookie = None;
                     }

@@ -1570,6 +1570,36 @@ fn refresh_hop_keeps_lax_cookies_unless_always_strip() {
     assert!(!sent.contains("Cookie:"), "AlwaysStrip は落とす: {sent}");
 }
 
+/// refresh から始まる連鎖の後の redirect（行き先が SSO の IdP へ 302）も、リンクを押したのと同じ
+/// 扱い（Cookie を黙って落とさない・tracking は外す）。印は取得の後に残らない（4 回目のレビュー Major-1）
+#[test]
+fn refresh_chain_redirect_keeps_cookies_and_flag_does_not_linger() {
+    let mut store = MockStore::default();
+    let mut jar = Jar::new();
+    let mut c0 = MockConnector::new(vec![
+        "HTTP/1.1 200 OK\r\nSet-Cookie: sso=1; Max-Age=1000\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    fetch(&mut store, &mut jar, &mut c0, NOW, "http://auth.com/", Mode::Normal, None, None).unwrap();
+    let chain = || {
+        MockConnector::new(vec![
+            "HTTP/1.1 302 Found\r\nLocation: http://auth.com/login?utm_source=x\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+        ])
+    };
+    let mut guard = EgressGuard::default();
+    let from = Some("http://ddg.com/l/?u=1");
+    let mut c = chain();
+    let req = Req { url: "http://site.com/app", initiator: from, top_level: true, post: None, redirected_from: from };
+    fetch_req(&mut store, &mut jar, &mut c, NOW + 1, &req, Mode::Normal, None, Some(&mut guard)).unwrap();
+    let hop1 = c.request_text(1);
+    assert!(hop1.contains("Cookie: sso=1") && !hop1.contains("utm_source"), "{hop1}");
+    // 同じ guard で続けて再送（fetch_spec は印を立てない）: 従来の非対話の Strip（Cookie を落とす）
+    let mut c = chain();
+    let spec = httpmin::spec::build_spec(&url("http://site.com/app"), 80, 80, None, &[]);
+    fetch_spec(&mut store, &mut jar, &mut c, NOW + 2, &spec, None, Some(&mut guard)).unwrap();
+    assert!(!c.request_text(1).contains("Cookie:"), "{}", c.request_text(1));
+}
+
 /// refresh の hop で URL を書き換えたら、キャッシュの検証子（ETag）は送らない（書き換える前の
 /// URL のもので、識別子にもなる＝T-37 の 3 回目のレビュー Minor-2）
 #[test]

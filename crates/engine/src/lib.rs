@@ -1524,7 +1524,7 @@ mod tests {
         // 上限で止めた文書も、CSS の無い中継のままにせず案内にする（3 回目のレビュー Minor-3）
         assert_eq!(d.title, "自動の移動ができませんでした");
         assert!(d.dom.text_content(d.dom.root()).contains("続きすぎる"));
-        // 待ちの長いものは辿らない・行き先が取れなければ refresh の文書のまま
+        // 待ちの長いものは辿らない（refresh の文書をそのまま出す）
         let d = e.load_request(&req("https://slow.test/"), &net).unwrap();
         assert_eq!(d.title, "S");
         // 行き先が取れなければ、行き先へのリンクを置いた案内（白紙の中継で止まらない）
