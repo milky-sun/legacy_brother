@@ -141,7 +141,7 @@ pub fn classify(
     }
 }
 
-/// Referer の規則（roadmap/27 §3・`referer`）。一般のブラウザの既定
+/// Referer の規則（architecture/02 §6.6・`referer`）。一般のブラウザの既定
 /// （`strict-origin-when-cross-origin`・W3C Referrer Policy §3）より**常に少なく**送る:
 ///
 /// | 宛先（その hop の URL） | 送るもの |
@@ -249,7 +249,7 @@ mod tests {
         RefererPolicy::new(from)?.referer_for(&Url::parse(to).unwrap())
     }
 
-    /// roadmap/27 §3 の表の 4 行と、参照元が http(s) でないとき
+    /// architecture/02 §6.6 の表の 4 行と、参照元が http(s) でないとき
     #[test]
     fn referer_policy_sends_less_than_browser_default() {
         let page = "https://www.example.jp/a/b?q=1#frag";

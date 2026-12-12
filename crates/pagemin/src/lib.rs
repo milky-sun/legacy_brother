@@ -88,7 +88,7 @@ pub const HINT_DESKTOP: &str = "Cmd+R で再試行・Cmd+[ で戻る";
 pub const HINT_TOUCH: &str = "⟳ で再試行";
 
 /// フォームの送信（POST）の結果を再読み込みしない・復元しないときの知らせのページ（両 shell
-/// 共通・roadmap/27 §3.1。取り直すと POST をやり直すか、黙って GET になる）
+/// 共通・architecture/02 §6.6。取り直すと POST をやり直すか、黙って GET になる）
 pub const POST_RESULT_TITLE: &str = "フォームの送信の結果";
 
 pub fn post_result_notice_html(url: &str) -> String {

@@ -1,4 +1,4 @@
-//! フォーム（GET で送るもの・architecture/01 §4 forms-get・roadmap/27 §2.1）。
+//! フォーム（GET で送るもの・architecture/01 §4 forms-get・architecture/01 §10）。
 //!
 //! 値は DOM の属性に持つ（文字入力＝`value`・チェック／ラジオ＝`checked`・選択＝`option` の
 //! `selected`）。engine は script を持たないので、属性を「今の値」として扱って差し支えない。
@@ -33,7 +33,7 @@ pub enum ControlAction {
     /// この URL へ navigate する（GET の送信）
     Navigate(String),
     /// この URL へ POST して navigate する（HTML §4.10.22.3 の「entity body として送る」・
-    /// roadmap/27 §3.1）。body は `application/x-www-form-urlencoded`（UTF-8）。body には
+    /// architecture/02 §6.6）。body は `application/x-www-form-urlencoded`（UTF-8）。body には
     /// 入力値（パスワードを含む）が入るので、ログ・永続・再送に置かないこと
     Post { url: String, body: Vec<u8> },
     /// 送信できない（`method=dialog`・urlencoded 以外の enctype・action が http(s) でない）。

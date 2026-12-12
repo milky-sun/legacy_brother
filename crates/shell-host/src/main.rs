@@ -88,7 +88,7 @@ fn main() {
 enum Request {
     /// url は UI 正規化済みの確定 URL（scheme 補完・trim 済み）
     /// `from_doc`＝ページの中のリンクからの移動で、クリックしたときの文書の通し番号
-    /// （その文書がまだ表示中なら参照元にする＝Referer・roadmap/27 §3）。入力などは None
+    /// （その文書がまだ表示中なら参照元にする＝Referer・architecture/02 §6.6）。入力などは None
     Navigate { url: String, from_doc: Option<u32>, width: u32, scale: f32 },
     Reload { width: u32, scale: f32 },
     Back { width: u32, scale: f32 },
@@ -486,7 +486,7 @@ impl EngineWorker {
     }
 
     /// ページの中のリンク・フォームからの移動。`from_doc`（クリックしたときの文書）が今も
-    /// 履歴の表示中の文書なら、その最終 URL を参照元にする（Referer・roadmap/27 §3。送るかは
+    /// 履歴の表示中の文書なら、その最終 URL を参照元にする（Referer・architecture/02 §6.6。送るかは
     /// Net の規則）。エラーページ・同意ページの上、読込中に文書が替わった後は付けない
     fn navigate_from_page(
         &mut self,
@@ -608,7 +608,7 @@ impl EngineWorker {
         if let Some(body) = post {
             // POST は egress gate で止めない（同意からの再ナビは GET になり body を失う・POST を
             // 再送もしない）。gate を arm しない＝redirect の別サイトの hop は非対話の Strip 側
-            // （Cookie を落とす・追跡パラメータを外す）に倒れる（roadmap/27 §3.1）
+            // （Cookie を落とす・追跡パラメータを外す）に倒れる（architecture/02 §6.6）
             let req = hal::Request {
                 url,
                 initiator: referrer,
@@ -785,7 +785,7 @@ impl EngineWorker {
             return None;
         }
         // フォームの送信（POST）の結果は取り直さない（POST の再送も、黙って GET にもしない・
-        // roadmap/27 §3.1）。知らせを overlay で出す（戻るで結果へ戻れる）
+        // architecture/02 §6.6）。知らせを overlay で出す（戻るで結果へ戻れる）
         if post_result {
             let html = pagemin::post_result_notice_html(&url);
             let mut doc = self.engine.parse_html(html.as_bytes(), &url);

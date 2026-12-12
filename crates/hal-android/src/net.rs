@@ -200,7 +200,7 @@ impl Net for AndroidNet {
         self.fetch_request(&hal::Request { url, initiator: referrer, top_level: true, post: None })
     }
 
-    /// 要求を送る（Referer・Origin・SameSite・POST・roadmap/27 §3.1。規則は fetchmin）
+    /// 要求を送る（Referer・Origin・SameSite・POST・architecture/02 §6.6。規則は fetchmin）
     fn fetch_request(&self, r: &hal::Request<'_>) -> Result<Response, NetError> {
         let url = r.url;
         let req = fetchmin::Req { url, initiator: r.initiator, top_level: r.top_level, post: r.post };
@@ -284,7 +284,7 @@ fn run_fetch(
     run_fetch_req(state, jar, egress, connector, &req, mode)
 }
 
-/// [`run_fetch`] の要求つき（Referer・Origin・SameSite・POST・roadmap/27 §3.1）
+/// [`run_fetch`] の要求つき（Referer・Origin・SameSite・POST・architecture/02 §6.6）
 #[allow(clippy::type_complexity)]
 fn run_fetch_req(
     state: &mut AndroidStorage,

@@ -188,7 +188,7 @@ final class EngineThread {
 
     /**
      * ページの中のリンク・フォームからの新しい訪問（履歴に記録し、今の文書を参照元にする＝
-     * Referer・roadmap/27 §3）。
+     * Referer・architecture/02 §6.6）。
      */
     void navigateFromPage(final String url, final int fromDoc, final int cssWidth, final float scale) {
         postNavigate(url, cssWidth, scale, NAV_FROM_PAGE, fromDoc);

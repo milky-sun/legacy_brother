@@ -216,7 +216,7 @@ impl Session {
     }
 
     /// ページの中のリンク・フォームからの移動（履歴に記録する）。`from_doc`（タップしたときの
-    /// 文書）が今も表示中なら、その最終 URL を参照元にする（Referer・roadmap/27 §3。送るかと
+    /// 文書）が今も表示中なら、その最終 URL を参照元にする（Referer・architecture/02 §6.6。送るかと
     /// 何を送るかは Net の規則）。同意ページ・エラーページの上、文書が替わった後は付けない
     pub fn navigate_from_page(&mut self, url: &str, from_doc: u32, css_width: u32, scale: f32) -> i32 {
         let referrer = if self.egress_shown {
@@ -421,7 +421,7 @@ impl Session {
     /// フォームの POST を送る（`FORM_POST` の後に Java が呼ぶ・履歴に記録する）。置いてある POST を
     /// 1 回だけ取る。押した文書がもう表示中でなければ送らない（描き直すだけ）。egress gate は
     /// arm しない（同意からの再ナビは GET になり body を失う。redirect の別サイトの hop は非対話の
-    /// Strip 側＝host と同じ・roadmap/27 §3.1）
+    /// Strip 側＝host と同じ・architecture/02 §6.6）
     pub fn navigate_post(&mut self, from_doc: u32, css_width: u32, scale: f32) -> i32 {
         let Some(p) = self.pending_post.take() else {
             return self.not_sent(css_width, scale);
@@ -495,7 +495,7 @@ impl Session {
         self.doc.as_ref().is_some_and(|d| d.post_result)
     }
 
-    /// POST の結果へ戻る・再読み込みするときの知らせのページ（取り直さない・roadmap/27 §3.1）。
+    /// POST の結果へ戻る・再読み込みするときの知らせのページ（取り直さない・architecture/02 §6.6）。
     /// 知らせ自身も POST の結果の印を持つ（そこで再読み込みしても取り直さない）
     pub fn show_post_notice(&mut self, url: &str, css_width: u32, scale: f32) -> i32 {
         self.pending_post = None;
@@ -510,7 +510,7 @@ impl Session {
         CODE_OK
     }
 
-    /// [`Self::navigate_inner`] に参照元（Referer・roadmap/27 §3）を添える
+    /// [`Self::navigate_inner`] に参照元（Referer・architecture/02 §6.6）を添える
     fn navigate_inner_from(
         &mut self,
         url: &str,
@@ -1673,7 +1673,7 @@ mod tests {
     }
 
     /// リンク・フォームからの移動（`navigate_from_page`）は今の文書を参照元に、入力した URL
-    /// （`navigate`）は参照元なし、文書の画像は文書を参照元にして Net へ渡る（roadmap/27 §3）
+    /// （`navigate`）は参照元なし、文書の画像は文書を参照元にして Net へ渡る（architecture/02 §6.6）
     #[test]
     fn referrer_reaches_net_for_page_moves_and_images_only() {
         let Some(font) = load_font_bytes() else {
@@ -2530,7 +2530,7 @@ mod tests {
         }
     }
 
-    /// フォームの POST（roadmap/27 §3.1）: body は Session の中だけを通り 1 回だけ送られる。
+    /// フォームの POST（architecture/02 §6.6）: body は Session の中だけを通り 1 回だけ送られる。
     /// 結果の文書には POST の印が付き（Java が戻るの履歴の 1 件ごとに持つ）、知らせのページは
     /// 取り直さない。押した文書が替わっていたら送らず `CODE_NOT_SENT`（Java は履歴を積まない）
     #[test]

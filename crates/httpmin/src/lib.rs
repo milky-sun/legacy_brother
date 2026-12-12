@@ -148,11 +148,11 @@ pub struct FetchOptions<'a> {
     /// None なら hop 0 も build_spec＝既定挙動不変（byte 一致維持）。redirect 後続 hop は常に build_spec。
     pub initial_spec: Option<&'a spec::RequestSpec>,
     /// Referer の決め手（None＝送らない＝既定挙動不変）。redirect の**各 hop で**その hop の URL に
-    /// 対して問い直す（roadmap/27 §3）。hop 0 で `initial_spec` を送るときは問わない（spec が全て）
+    /// 対して問い直す（architecture/02 §6.6）。hop 0 で `initial_spec` を送るときは問わない（spec が全て）
     pub referer: Option<&'a dyn RefererSource>,
     /// 最初の hop の method（既定 GET）。redirect で Fetch §4.5 どおりに変わる
     pub method: spec::Method,
-    /// POST の body と Content-Type（roadmap/27 §3.1）。**spec には入れない**（通信ログ・再送に
+    /// POST の body と Content-Type（architecture/02 §6.6）。**spec には入れない**（通信ログ・再送に
     /// 残さない）。method が GET に変わった hop からは送らない
     pub body: Option<(&'a [u8], &'a str)>,
     /// 要求を起こした文書の URL（SameSite と Origin の判定の基準）。None＝文書の無い移動
@@ -246,7 +246,7 @@ pub fn fetch_with(
     let mut method = opts.method;
     let mut body = opts.body;
     // POST の再送（initial_spec）は body を持たないので送らない（request-spec の forward は
-    // POST を再送しない・roadmap/27 §3.1）
+    // POST を再送しない・architecture/02 §6.6）
     if opts.initial_spec.is_some_and(|s| s.method != spec::Method::Get) {
         return Err(FetchError::Io);
     }
@@ -416,7 +416,7 @@ pub fn fetch_with(
                 body = None;
             }
             // POST のまま https から非 https へは移らない（body＝入力値・パスワードが平文で流れる。
-            // engine が https の文書から http へ POST しないのと同じ趣旨・roadmap/27 §3.1）
+            // engine が https の文書から http へ POST しないのと同じ趣旨・architecture/02 §6.6）
             if method == spec::Method::Post && current.scheme == "https" && next.scheme != "https" {
                 return Err(FetchError::Io);
             }

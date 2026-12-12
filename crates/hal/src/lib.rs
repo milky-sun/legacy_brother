@@ -19,11 +19,11 @@ pub struct Response {
     pub final_url: String,
     pub content_type: Option<String>,
     /// フォームの送信（POST）の結果か（最後の hop が POST）。shell は戻る・再読み込みで
-    /// この結果を再送しない（roadmap/27 §3.1）
+    /// この結果を再送しない（architecture/02 §6.6）
     pub post_result: bool,
 }
 
-/// 1 つの要求（roadmap/27 §3.1）。[`Net::fetch_request`] に渡す
+/// 1 つの要求（architecture/02 §6.6）。[`Net::fetch_request`] に渡す
 #[derive(Debug, Clone, Copy)]
 pub struct Request<'a> {
     pub url: &'a str,
@@ -56,7 +56,7 @@ pub enum NetError {
 pub trait Net {
     fn fetch(&self, url: &str) -> Result<Response, NetError>;
 
-    /// 参照元を添えた取得（Referer・roadmap/27 §3）。`referrer` は要求を起こした文書の最終 URL
+    /// 参照元を添えた取得（Referer・architecture/02 §6.6）。`referrer` は要求を起こした文書の最終 URL
     /// （リンク・フォームの移動、文書の CSS・画像）。何をどこへ送るかは Net 実装の規則が決める。
     /// 既定は参照元を捨てて `fetch` する＝**送らない**（実装が対応しなくても少なく送る側に倒れる）
     fn fetch_from(&self, url: &str, referrer: Option<&str>) -> Result<Response, NetError> {
@@ -64,7 +64,7 @@ pub trait Net {
         self.fetch(url)
     }
 
-    /// 要求を送る（POST・Origin・SameSite を含む。roadmap/27 §3.1）。既定の実装は GET を
+    /// 要求を送る（POST・Origin・SameSite を含む。architecture/02 §6.6）。既定の実装は GET を
     /// `fetch_from` に渡し、**POST は送らない**（`NetError::Io`）＝対応していない Net 実装は
     /// フォームの送信もサブリソースの区別もしない側に倒れる（`HostNet`・`AndroidNet` が上書き）
     fn fetch_request(&self, req: &Request<'_>) -> Result<Response, NetError> {

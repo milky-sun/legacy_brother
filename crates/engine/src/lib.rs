@@ -82,7 +82,7 @@ pub struct Document {
     /// 跨ぐと別の要素を指すので、[`ControlRef`] がこの番号と組になり、違う文書では効かない
     pub serial: u32,
     /// フォームの送信（POST）の結果の文書か（[`hal::Response::post_result`]）。shell は戻る・
-    /// 再読み込みでこの文書を取り直さない（POST を再送しない・roadmap/27 §3.1）
+    /// 再読み込みでこの文書を取り直さない（POST を再送しない・architecture/02 §6.6）
     pub post_result: bool,
 }
 
@@ -279,7 +279,7 @@ impl Engine {
     }
 
     /// [`Engine::load`] に参照元を添える（リンク・フォームで移動したときの元の文書の最終 URL。
-    /// Referer・roadmap/27 §3）。入力した URL・ブックマーク・戻るは参照元なし（`load`）
+    /// Referer・architecture/02 §6.6）。入力した URL・ブックマーク・戻るは参照元なし（`load`）
     pub fn load_from(
         &mut self,
         url: &str,
@@ -290,7 +290,7 @@ impl Engine {
         self.load_request(&req, net)
     }
 
-    /// 要求を送って文書にする（フォームの POST を含む・roadmap/27 §3.1）。`req.top_level` は
+    /// 要求を送って文書にする（フォームの POST を含む・architecture/02 §6.6）。`req.top_level` は
     /// true であること（文書の取得）
     pub fn load_request(
         &mut self,
@@ -686,7 +686,7 @@ fn collect_sheets(
                             (net, base.as_ref(), el.attr("href"))
                         {
                             if let Some(abs) = base.resolve(href) {
-                                // 要求を起こした文書＝この文書（Referer・SameSite・roadmap/27
+                                // 要求を起こした文書＝この文書（Referer・SameSite・architecture/02 §6.6
                                 // §3・§3.1。送るかは Net の規則）。トップレベルの移動ではない
                                 let referrer = alloc::string::ToString::to_string(base);
                                 let abs = alloc::string::ToString::to_string(&abs);
@@ -1129,7 +1129,7 @@ mod tests {
         }
     }
 
-    /// 参照元を記録する Net（Referer・SameSite の配線・roadmap/27 §3・§3.1）
+    /// 参照元を記録する Net（Referer・SameSite の配線・architecture/02 §6.6）
     #[allow(clippy::type_complexity)]
     struct RefNet {
         log: RefCell<Vec<(String, Option<String>)>>,

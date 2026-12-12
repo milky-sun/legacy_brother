@@ -383,7 +383,7 @@ pub fn fetch_from(
     fetch_req(store, jar, connector, now_unix, &req, mode, log, egress)
 }
 
-/// 1 つの要求（roadmap/27 §3.1）
+/// 1 つの要求（architecture/02 §6.6）
 #[derive(Debug, Clone, Copy)]
 pub struct Req<'a> {
     pub url: &'a str,
@@ -396,7 +396,7 @@ pub struct Req<'a> {
     pub post: Option<(&'a [u8], &'a str)>,
 }
 
-/// 要求を送る（Referer・Origin・SameSite・POST を含む。roadmap/27 §3・§3.1）。
+/// 要求を送る（Referer・Origin・SameSite・POST を含む。architecture/02 §6.6）。
 /// Referer は redirect の各 hop で [`RefererPolicy`] が決め直す。参照元はキャッシュの鍵に入れない
 /// （fresh ヒットはネットに出ないので Referer も出ない）。POST はキャッシュを引かず・保存せず、
 /// 成功したらその URL の保存を無効にする（RFC 9111 §4.4）

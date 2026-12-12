@@ -224,7 +224,7 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_navigate(
 
 /// `int navigateFromPage(long h, byte[] urlUtf8, int fromDoc, int cssWidth, float scale)` — navigate と
 /// 同じだがページの中のリンク・フォームからの移動。`fromDoc`（タップしたときの `docSerial`）の文書が
-/// 今も表示中なら参照元にする（Referer・roadmap/27 §3）。
+/// 今も表示中なら参照元にする（Referer・architecture/02 §6.6）。
 #[no_mangle]
 pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_navigateFromPage(
     env: *mut JNIEnv,
@@ -252,7 +252,7 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_navigateFromPage(
 }
 
 /// `int navigatePost(long h, int fromDoc, int cssWidth, float scale)` — フォームの POST を送る
-/// （`FORM_POST` の後）。body は Session の中にあり、Java を通らない（roadmap/27 §3.1）。
+/// （`FORM_POST` の後）。body は Session の中にあり、Java を通らない（architecture/02 §6.6）。
 #[no_mangle]
 pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_navigatePost(
     _env: *mut JNIEnv,
@@ -300,7 +300,7 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_isPostResult(
 }
 
 /// `int showPostNotice(long h, byte[] urlUtf8, int cssWidth, float scale)` — POST の結果へ戻る・
-/// 再読み込みするときの知らせのページ（取り直さない・roadmap/27 §3.1）
+/// 再読み込みするときの知らせのページ（取り直さない・architecture/02 §6.6）
 #[no_mangle]
 pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_showPostNotice(
     env: *mut JNIEnv,

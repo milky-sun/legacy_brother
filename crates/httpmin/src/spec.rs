@@ -27,7 +27,7 @@ use crate::{header_name_safe, header_value_safe, FetchError, USER_AGENT};
 pub enum Method {
     #[default]
     Get,
-    /// フォームの送信（roadmap/27 §3.1）。body は spec に入れない（`FetchOptions::body`）
+    /// フォームの送信（architecture/02 §6.6）。body は spec に入れない（`FetchOptions::body`）
     Post,
 }
 
@@ -51,7 +51,7 @@ pub enum Source {
     QueryParam,
     /// If-None-Match・If-Modified-Since（キャッシュ検証子・first hop のみ）
     Conditional,
-    /// Referer（`FetchOptions::referer` が hop ごとに決める・roadmap/27 §3）
+    /// Referer（`FetchOptions::referer` が hop ごとに決める・architecture/02 §6.6）
     Referer,
     /// ユーザーが編集/追加した値
     UserEdited,

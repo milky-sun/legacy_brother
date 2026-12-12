@@ -1233,7 +1233,7 @@ fn fetch_spec_cross_site_always_allow_keeps_cookie() {
 
 #[test]
 fn referer_is_decided_per_hop_and_logged_with_its_source() {
-    // roadmap/27 §3: 同じ origin は URL 全体 → redirect で同じサイトの別 origin は origin だけ →
+    // architecture/02 §6.6: 同じ origin は URL 全体 → redirect で同じサイトの別 origin は origin だけ →
     // 別サイトは送らない。各 hop の送出 spec（about:network）にも由来 Referer で載る
     let mut store = MockStore::default();
     let mut jar = Jar::new();
@@ -1274,7 +1274,7 @@ fn referer_dropped_on_https_to_http_hop_in_redirect_chain() {
     assert!(!c.request_text(1).contains("Referer:"), "{}", c.request_text(1));
 }
 
-// ---- forms-post・SameSite・Origin（roadmap/27 §3.1） ----
+// ---- forms-post・SameSite・Origin（architecture/02 §6.6） ----
 
 fn post_req<'a>(url: &'a str, initiator: Option<&'a str>, body: &'a [u8]) -> Req<'a> {
     Req { url, initiator, top_level: true, post: Some((body, "application/x-www-form-urlencoded")) }

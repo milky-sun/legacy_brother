@@ -223,12 +223,12 @@ public final class BrowserActivity extends Activity
 
     /**
      * fromDoc＝ページの中のリンク・フォームからの移動で、タップしたときの文書の通し番号（その
-     * 文書が今も表示中なら native が参照元にする＝Referer・roadmap/27 §3）。入力・ブックマーク・
+     * 文書が今も表示中なら native が参照元にする＝Referer・architecture/02 §6.6）。入力・ブックマーク・
      * 戻るは 0（参照元なし）。
      */
     /**
      * 戻る・復帰（push しない）。post＝その履歴がフォームの送信（POST）の結果なら、取り直さず
-     * 知らせを出す（POST の再送も、黙った GET もしない・roadmap/27 §3.1）。
+     * 知らせを出す（POST の再送も、黙った GET もしない・architecture/02 §6.6）。
      */
     private boolean restoreUrl(String url, boolean post) {
         if (!post) {

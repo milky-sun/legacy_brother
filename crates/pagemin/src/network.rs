@@ -179,7 +179,7 @@ pub fn network_page(log: &[RequestRecord]) -> String {
                 "<li>curl: {}</li>",
                 escape_html(&to_curl(spec))
             ));
-            // POST は body を残していないので再送しない（fetch_spec も断る・roadmap/27 §3.1）
+            // POST は body を残していないので再送しない（fetch_spec も断る・architecture/02 §6.6）
             if post {
                 body.push_str("<li>（フォームの送信＝POST。body は残していないので、curl は body なし・再送はしない）</li>");
                 body.push_str("</ul>");

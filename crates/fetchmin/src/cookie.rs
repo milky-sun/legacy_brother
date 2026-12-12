@@ -23,7 +23,7 @@ pub const MAX_COOKIES_PER_DOMAIN: usize = 50;
 pub const MAX_COOKIES_TOTAL: usize = 600;
 
 /// SameSite 属性（RFC 6265bis §4.1.2.7・§5.7・§5.8.3。2026-12-12 から送出と受け取りの判定に
-/// 使う＝roadmap/27 §3.1）。`Unset` は属性が無い・未知の値＝RFC の "Default"（Lax 相当で扱う）
+/// 使う＝architecture/02 §6.6）。`Unset` は属性が無い・未知の値＝RFC の "Default"（Lax 相当で扱う）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SameSite {
     Unset,

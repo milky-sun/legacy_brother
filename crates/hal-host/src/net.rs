@@ -126,7 +126,7 @@ impl Net for HostNet {
         self.fetch_request(&hal::Request { url, initiator: referrer, top_level: true, post: None })
     }
 
-    /// 要求を送る（Referer・Origin・SameSite・POST・roadmap/27 §3.1。規則は fetchmin）
+    /// 要求を送る（Referer・Origin・SameSite・POST・architecture/02 §6.6。規則は fetchmin）
     fn fetch_request(&self, r: &hal::Request<'_>) -> Result<Response, NetError> {
         let url = r.url;
         if let Some(path) = url.strip_prefix("file://") {

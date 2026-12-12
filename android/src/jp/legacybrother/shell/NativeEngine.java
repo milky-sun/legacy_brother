@@ -40,7 +40,7 @@ final class NativeEngine {
      */
     /**
      * ページの中のリンク・フォームからの移動。fromDoc＝タップしたときの {@link #docSerial}
-     * （その文書が今も表示中なら参照元にする＝Referer・roadmap/27 §3）。
+     * （その文書が今も表示中なら参照元にする＝Referer・architecture/02 §6.6）。
      */
     static native int navigateFromPage(long h, byte[] urlUtf8, int fromDoc, int cssWidth, float scale);
     /** フォームの POST を送る（FORM_POST の後）。body は native の中だけにある。 */

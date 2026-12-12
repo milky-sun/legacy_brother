@@ -28,7 +28,7 @@
                  ならないこと・`dumpsys meminfo jp.legacybrother.shell` の前後比較
     /slow        5 秒待ってから返すページ（?s=秒 で変えられる）。shell-host で「worker が取得で塞がっている間も
                  今のページをスクロールできる」ことの確認用（T-30・DEVELOPMENT §4.1 の 9）
-    /refs?x=1    Referer の確認（同じ origin のリンク・別サイト〔localhost⇔127.0.0.1〕のリンク・画像。roadmap/27 §3）
+    /refs?x=1    Referer の確認（同じ origin のリンク・別サイト〔localhost⇔127.0.0.1〕のリンク・画像。architecture/02 §6.6）
     /postform    POST のログインフォーム（/login へ POST。T-28 forms-post）。下に 307 で POST を保つフォーム（/keep）
     POST /login  303 で GET /welcome へ。Cookie を 3 つ置く（lax=属性なし・strict=Strict・nosec=None で Secure
                  無し＝ブラウザは捨てる。RFC 6265bis §5.7）

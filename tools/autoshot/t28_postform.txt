@@ -1,4 +1,4 @@
-# T-28 forms-post（roadmap/27 §3.1）: ログインフォームを POST（303 で /welcome）→ 戻る → 307 のフォーム
+# T-28 forms-post（architecture/02 §6.6）: ログインフォームを POST（303 で /welcome）→ 戻る → 307 のフォーム
 # → 再読み込み（POST を再送しない）。受信ログ（/log）で POST の body・Origin・Cookie を確かめる。
 # 読込中が戻らなければ wait_loaded が戻らない（レビュー R-1 の回帰も落ちる）
 nav http://127.0.0.1:8099/postform
