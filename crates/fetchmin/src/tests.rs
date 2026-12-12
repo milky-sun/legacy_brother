@@ -1099,16 +1099,16 @@ fn stripped_counts_only_actual_drops() {
     let v = g.classify(&from, &to, None, 99);
     assert!(matches!(v, EgressVerdict::Strip { .. }), "chain 超過は Strip 判定");
     assert_eq!(g.take_stripped(), 0, "落とすものが無い hop は数えない");
-    // cookie を運ぶ hop＝実際に落とす
-    let _ = g.classify(&from, &to, Some("sid=1"), 0);
+    // cookie を運ぶ hop＝実際に落とす（redirect の hop は 1 から。0 は refresh の hop）
+    let _ = g.classify(&from, &to, Some("sid=1"), 1);
     assert_eq!(g.take_stripped(), 1);
     // tracking param だけでも実際に query が変わる
     let to_t = url("http://other.com/b?utm_source=ad");
-    let _ = g.classify(&from, &to_t, None, 0);
+    let _ = g.classify(&from, &to_t, None, 1);
     assert_eq!(g.take_stripped(), 1);
     // same-site は Auto＝そもそも Strip でない
     let same = url("http://site.com/c");
-    let _ = g.classify(&from, &same, Some("sid=1"), 0);
+    let _ = g.classify(&from, &same, Some("sid=1"), 1);
     assert_eq!(g.take_stripped(), 0);
 }
 
@@ -1536,4 +1536,64 @@ fn refresh_hop_is_classified_like_a_redirect() {
     // 打った URL（文書の無い移動）は top-level の hop 0 で分類しない（従来どおり）
     let sent = run(None);
     assert!(sent.contains("utm_source=ad"), "{sent}");
+}
+
+/// refresh の hop の Cookie は、中継の文書のリンクを押したのと同じ（SameSite の規則だけ）。
+/// 対話の分類（arm した URL）でなくても黙って落とさない（T-37 の 3 回目のレビュー Major-1・
+/// 裁定 pending-decision/T-37-1）。AlwaysStrip を選んだ宛先では落とす
+#[test]
+fn refresh_hop_keeps_lax_cookies_unless_always_strip() {
+    let run = |policy: Option<EgressPolicy>, target: &str| {
+        let mut store = MockStore::default();
+        let mut jar = Jar::new();
+        let mut c0 = MockConnector::new(vec![
+            "HTTP/1.1 200 OK\r\nSet-Cookie: sid=1; Max-Age=1000\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+        ]);
+        fetch(&mut store, &mut jar, &mut c0, NOW, "http://site.com/", Mode::Normal, None, None).unwrap();
+        let mut c = MockConnector::new(vec![
+            "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+        ]);
+        let mut guard = EgressGuard::default();
+        if let Some(p) = policy {
+            guard.set_policy("site.com", p);
+        }
+        let from = Some("http://ddg.com/l/?u=1");
+        let req = Req { url: target, initiator: from, top_level: true, post: None, redirected_from: from };
+        fetch_req(&mut store, &mut jar, &mut c, NOW + 1, &req, Mode::Normal, None, Some(&mut guard)).unwrap();
+        c.request_text(0)
+    };
+    let sent = run(None, "http://site.com/home");
+    assert!(sent.contains("Cookie: sid=1"), "既定（Prompt）は Lax の Cookie を送る: {sent}");
+    let sent = run(None, "http://site.com/home?utm_source=ddg&a=1");
+    assert!(sent.contains("Cookie: sid=1") && !sent.contains("utm_source"), "{sent}");
+    let sent = run(Some(EgressPolicy::AlwaysStrip), "http://site.com/home");
+    assert!(!sent.contains("Cookie:"), "AlwaysStrip は落とす: {sent}");
+}
+
+/// refresh の hop で URL を書き換えたら、キャッシュの検証子（ETag）は送らない（書き換える前の
+/// URL のもので、識別子にもなる＝T-37 の 3 回目のレビュー Minor-2）
+#[test]
+fn refresh_hop_rewritten_by_strip_sends_no_validators() {
+    let target = "http://site.com/p?utm_source=ddg";
+    // ETag つきの古くなった項目を持つキャッシュで 1 回取り、送った要求を返す
+    let run = |from: Option<&str>| {
+        let mut store = MockStore::default();
+        let mut jar = Jar::new();
+        let mut c0 = MockConnector::new(vec![
+            "HTTP/1.1 200 OK\r\nETag: \"track-123\"\r\nCache-Control: max-age=60\r\nContent-Length: 2\r\n\r\nok",
+        ]);
+        fetch(&mut store, &mut jar, &mut c0, NOW, target, Mode::Normal, None, None).unwrap();
+        let mut c = MockConnector::new(vec![
+            "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+        ]);
+        let mut guard = EgressGuard::default();
+        let req = Req { url: target, initiator: from, top_level: true, post: None, redirected_from: from };
+        fetch_req(&mut store, &mut jar, &mut c, NOW + 100, &req, Mode::Normal, None, Some(&mut guard)).unwrap();
+        c.request_text(0)
+    };
+    let sent = run(Some("http://ddg.com/l/?u=1"));
+    assert!(!sent.contains("utm_source") && !sent.contains("If-None-Match"), "{sent}");
+    // 書き換えの無い普通の取得は検証子を送る（テストの前提の確かめ）
+    let sent = run(None);
+    assert!(sent.contains("If-None-Match: \"track-123\""), "{sent}");
 }

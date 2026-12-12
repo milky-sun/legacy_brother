@@ -310,14 +310,14 @@ impl Engine {
         let mut doc = self.document_from(res, net)?;
         doc.post_result = post_result;
         // `<meta http-equiv=refresh>` を同じ移動の中で辿る（redirect の 1 hop と同じ扱い＝履歴は
-        // 置き換え。条件と標準との差は refresh.rs）。行き先の取得に失敗したら refresh の文書のまま
+        // 置き換え。条件と標準との差は refresh.rs）
         for _ in 0..MAX_REFRESH_HOPS {
             let Some(to) = refresh::target(&doc.refresh, &doc.final_url, doc.encoding) else {
-                break;
+                return Ok(doc);
             };
-            // 要求を起こしたのは refresh の文書（Referer・SameSite の規則は Net）。GET のトップレベル
-            // refresh の文書からの redirect の hop として Net の egress の分類に掛ける（同意・tracking の
-            // 除去・cross-site の Cookie の抑止を素通りさせない＝architecture/02 §6.3）
+            // 要求を起こしたのは refresh の文書（Referer・SameSite の規則は Net）。Net には refresh の
+            // 文書からの redirect の hop として渡し、egress の分類（tracking param の除去）に掛ける
+            // （architecture/02 §6.3。Cookie は中継の文書のリンクを押したのと同じ＝pending-decision/T-37-1）
             let from = doc.final_url.clone();
             let hop = hal::Request {
                 url: &to,
@@ -328,22 +328,28 @@ impl Engine {
             };
             match net.fetch_request(&hop).map_err(LoadError::Net).and_then(|res| self.document_from(res, net)) {
                 Ok(next) => doc = next,
-                Err(_) => {
-                    // 辿れなかったことを見せる（中継の文書は白紙のことが多い＝直す前と区別が付かない）。
-                    // 行き先へのリンクを置いた案内の文書にする（基底は中継の文書の URL）
-                    let html = format!(
-                        "<title>自動の移動ができませんでした</title><h1>自動の移動ができませんでした</h1>\
-                         <p>このページは次のページへ移動しようとしましたが、読み込めませんでした。</p>\
-                         <p><a href=\"{0}\">{0}</a></p>",
-                        escape_html(&to)
-                    );
-                    let url = doc.final_url.clone();
-                    doc = self.parse_html(html.as_bytes(), &url);
-                    break;
-                }
+                // 辿れなかったことを見せる（中継の文書は白紙のことが多い＝直す前と区別が付かない）
+                Err(_) => return Ok(self.refresh_notice("このページは次のページへ移動しようとしましたが、読み込めませんでした。", &to, &from)),
             }
         }
-        Ok(doc)
+        // 上限で打ち切った文書がまだ辿る先を持つ（中継の文書は CSS も取っていない）→ 案内にする
+        match refresh::target(&doc.refresh, &doc.final_url, doc.encoding) {
+            Some(to) => {
+                let from = doc.final_url.clone();
+                Ok(self.refresh_notice("自動の移動が続きすぎるので止めました。", &to, &from))
+            }
+            None => Ok(doc),
+        }
+    }
+
+    /// 自動の移動を辿れなかったときの案内の文書（行き先へのリンクを置く。基底は中継の文書の URL）
+    fn refresh_notice(&mut self, why: &str, to: &str, base: &str) -> Document {
+        let html = format!(
+            "<title>自動の移動ができませんでした</title><h1>自動の移動ができませんでした</h1>\
+             <p>{why}</p><p><a href=\"{0}\">{0}</a></p>",
+            escape_html(to)
+        );
+        self.parse_html(html.as_bytes(), base)
     }
 
     fn document_from(&mut self, res: hal::Response, net: &dyn Net) -> Result<Document, LoadError> {
@@ -1513,8 +1519,11 @@ mod tests {
         assert_eq!(net.0.borrow()[0].2, None, "最初の移動は redirect の hop ではない");
         // 輪は MAX_REFRESH_HOPS で断つ
         net.0.borrow_mut().clear();
-        e.load_request(&req("https://loop.test/1"), &net).unwrap();
+        let d = e.load_request(&req("https://loop.test/1"), &net).unwrap();
         assert_eq!(net.0.borrow().len(), 1 + MAX_REFRESH_HOPS);
+        // 上限で止めた文書も、CSS の無い中継のままにせず案内にする（3 回目のレビュー Minor-3）
+        assert_eq!(d.title, "自動の移動ができませんでした");
+        assert!(d.dom.text_content(d.dom.root()).contains("続きすぎる"));
         // 待ちの長いものは辿らない・行き先が取れなければ refresh の文書のまま
         let d = e.load_request(&req("https://slow.test/"), &net).unwrap();
         assert_eq!(d.title, "S");
@@ -1523,6 +1532,12 @@ mod tests {
         assert_eq!(d.title, "自動の移動ができませんでした");
         assert_eq!(d.final_url, "https://bad.test/");
         assert!(d.dom.text_content(d.dom.root()).contains("https://gone.test/"));
+        // 案内のリンクは押せる（描いて Frame.links に載る。フォントが無い環境では描けないので省く）
+        if let Some(bytes) = load_font_bytes() {
+            e.ensure_font(&BytesFont(bytes)).unwrap();
+            let frame = e.render(&d, 400, 1.0);
+            assert!(frame.links.iter().any(|l| l.href == "https://gone.test/"), "{:?}", frame.links.len());
+        }
         // POST の結果が refresh なら、辿った先は GET の文書（PRG）＝POST の結果の印は付かない
         let post = |url| hal::Request { url, initiator: None, top_level: true, post: Some((&b"a=1"[..], FORM_URLENCODED)), redirected_from: None };
         assert!(e.load_request(&post("https://ex.jp/a"), &net).unwrap().post_result);

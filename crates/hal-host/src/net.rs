@@ -272,6 +272,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir); // このテストが作った dir だけ
     }
 
+    /// refresh の hop（`redirected_from`）は Net を通って egress の分類に掛かる（cross-site の
+    /// tracking param を落とす）。hal-host が redirected_from を fetchmin へ渡す線の回帰
+    /// （T-37 の 3 回目のレビュー Minor-1）
+    #[test]
+    fn refresh_hop_through_host_net_strips_tracking() {
+        let seen = Arc::new(std::sync::Mutex::new(String::new()));
+        let rec = seen.clone();
+        let (base, _) = spawn_server(vec![Box::new(move |req: &str| {
+            *rec.lock().unwrap() = String::from(req.lines().next().unwrap_or(""));
+            body_resp("Cache-Control: no-store\r\n", "ok")
+        })]);
+        let net = test_net("refresh_hop");
+        let url = format!("{base}/land?utm_source=ad&keep=1");
+        let from = "http://relay.test/l/";
+        net.fetch_request(&hal::Request {
+            url: &url,
+            initiator: Some(from),
+            top_level: true,
+            post: None,
+            redirected_from: Some(from),
+        })
+        .unwrap();
+        assert_eq!(*seen.lock().unwrap(), "GET /land?keep=1 HTTP/1.1");
+    }
+
     #[test]
     fn file_scheme_reads_local_html() {
         let dir = std::env::temp_dir();

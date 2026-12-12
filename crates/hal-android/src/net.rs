@@ -1396,6 +1396,33 @@ mod tests {
         ]
     }
 
+    /// refresh の hop（`redirected_from`）は Net を通って egress の分類に掛かる（cross-site の
+    /// tracking param を落とす）。hal-android が redirected_from を fetchmin へ渡す線の回帰
+    /// （T-37 の 3 回目のレビュー Minor-1）
+    #[test]
+    fn refresh_hop_through_android_net_strips_tracking() {
+        let seen = Arc::new(std::sync::Mutex::new(String::new()));
+        let rec = seen.clone();
+        let (port, _) = spawn_server(move |_p| {
+            vec![Box::new(move |req: &str| {
+                *rec.lock().unwrap() = String::from(req.lines().next().unwrap_or(""));
+                String::from("HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            }) as Handler]
+        });
+        let net = android_net("refresh_hop");
+        let url = alloc::format!("http://127.0.0.1:{port}/land?utm_source=ad&keep=1");
+        let from = "http://relay.test/l/";
+        net.fetch_request(&hal::Request {
+            url: &url,
+            initiator: Some(from),
+            top_level: true,
+            post: None,
+            redirected_from: Some(from),
+        })
+        .unwrap();
+        assert_eq!(*seen.lock().unwrap(), "GET /land?keep=1 HTTP/1.1");
+    }
+
     /// **arm した URL の fetch だけ**が対話 gate になり、停止して spec を回収できる。
     #[test]
     fn armed_top_level_fetch_stops_at_cross_site_tracking() {

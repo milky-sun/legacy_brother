@@ -333,6 +333,7 @@ pub fn fetch_with(
             safe_method: method == spec::Method::Get,
             top_level: opts.top_level,
         };
+        let mut validators = true;
         let mut cookie = if use_init {
             None
         } else {
@@ -342,7 +343,7 @@ pub fn fetch_with(
             }
         };
         // egress 分類（architecture/02 §6.3）: redirect 遷移 prev -> current を判定する。
-        // hop 0（prev=None）は top-level ゆえ gate しない。jar が算出済みの cookie を
+        // hop 0（prev=None）は top-level ゆえ gate しない（redirected_from のときは分類する）。jar が算出済みの cookie を
         // hop context として渡す（hook は jar を読まない）。判定は build_spec/connect の前。
         if let (Some(from), Some(hook)) = (prev.as_ref(), opts.egress.as_mut()) {
             match hook.classify(from, &current, cookie.as_deref(), hop) {
@@ -353,6 +354,9 @@ pub fn fetch_with(
                 } => {
                     // tracking 除去後 query を載せ替え・cross-site cookie を抑止（非対話）
                     current.query = rewritten_query;
+                    // hop 0 の条件付き GET の検証子（ETag など）は書き換える前の URL のもので、
+                    // 識別子にもなるので送らない
+                    validators = false;
                     if drop_cookie {
                         cookie = None;
                     }
@@ -379,7 +383,7 @@ pub fn fetch_with(
         };
         let mut stream = connector.connect(&current.host, port, tls)?;
 
-        let extra: &[(&str, &str)] = if hop == 0 { opts.first_hop_headers } else { &[] };
+        let extra: &[(&str, &str)] = if hop == 0 && validators { opts.first_hop_headers } else { &[] };
         // データ先行の RequestSpec を組み、observer に見せてから wire へ直列化する 2 段
         // （architecture/02 §6.4）。observer は build_spec と to_wire の「間」に挟むだけで to_wire は
         // 無改変ゆえ、未編集 spec の byte 一致（request-spec-core）は保たれる。

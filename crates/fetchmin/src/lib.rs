@@ -261,7 +261,22 @@ impl EgressHook for EgressGuard {
         chain_depth: usize,
     ) -> EgressVerdict {
         let policy = self.policy_for(&to.host);
-        let base = policy::classify(from, to, cookie, policy, self.interactive, chain_depth);
+        let base = if chain_depth == 0 {
+            // hop 0 が分類に来るのは、文書が起こした自動の移動（meta refresh・`Req::redirected_from`）
+            // だけ。中継の文書のリンクを押したのと同じ扱いで、Cookie は SameSite の規則に任せ、
+            // tracking param の除去だけを掛ける（同意ページは出さず、Cookie も落とさない。
+            // AlwaysStrip を選んだ宛先は従来どおり cross-site の Cookie を落とす）。
+            // 裁定 pending-decision/T-37-1（推奨で進めた）・architecture/02 §6.3
+            match policy::classify(from, to, None, policy, false, 0) {
+                EgressVerdict::Strip { rewritten_query, drop_cookie } => EgressVerdict::Strip {
+                    rewritten_query,
+                    drop_cookie: drop_cookie && policy == EgressPolicy::AlwaysStrip,
+                },
+                v => v,
+            }
+        } else {
+            policy::classify(from, to, cookie, policy, self.interactive, chain_depth)
+        };
         // base が Stop の gate hop でだけ once を消費して振り替える（良性 hop では温存）。
         if base == EgressVerdict::Stop {
             match self.once.take() {
