@@ -7,12 +7,13 @@
 //! 2. `?` で始まる → 残りを検索語（Chromium の「強制検索」と同じ）
 //! 3. 移動しない scheme（`javascript:`・`data:`・`mailto:`・`intent:`・`magnet:`・`bitcoin:`・`otpauth:`
 //!    など。`scheme://` の形も）→ 何もしない（None）。検索にも送らない（宛先・秘密を第三者へ出さない）
-//! 4. 資格情報らしい入力（`ユーザー名:password@host`。ユーザー名は英字で始まる ASCII で空白・`/` を
-//!    含まない〔メールアドレスの `@` はよい〕。password は空でなく空白で始まらず、空白・`/`・`#`・`@` を
-//!    含んでもよい。`:` の後が port〔`localhost:5173/@vite`〕なら違う）→ host として読める最初の `@` の
-//!    後ろへ、userinfo を落として移動。読めなければ None。1 label の host（`router`）は、後ろにまだ `@`
-//!    があれば None・数字だけや非 ASCII なら移動しない。host の無い `メールアドレス:password` も None。
-//!    `note: mail me@example.com`・`twitter: @jack` は `:` の後が空白なので文（検索）
+//! 4. 検索の演算子（`site:`・`inurl:` など）→ 検索。資格情報の形（`ユーザー名:password@…`。ユーザー名は
+//!    空白・`/` を含まない〔数字・`_`・メールアドレスでもよい〕。password は空白・`@`・`//` で始まらない。
+//!    `host:port/…@…` は URL）→ **検索には決して送らない**。`@` の後ろが host として読めれば userinfo を
+//!    落として移動し、読み方が決まらなければ None（host の側に空白・1 label と port の曖昧な形
+//!    `nas:5000/share@x`・英字で始まらないユーザー名や数字・非 ASCII の 1 label の host・後ろにまだ
+//!    `@` のある 1 label）。host の無い `メールアドレス:password` も None。`note: mail me@example.com`・
+//!    `twitter:@jack` は文（検索）
 //! 5. `scheme://` → そのまま（scheme は小文字・userinfo は落とす）。`about:` → そのまま。
 //!    `//` を欠いた `http:`・`https:`・`file:` は直す。それ以外の `scheme:…` で空白の無い 1 語の
 //!    うち、後ろが URI の形（`/` `?` `=` `&` `#` を含む・`host:port` でない）→ None。
@@ -53,47 +54,24 @@ pub fn interpret(input: &str) -> Option<String> {
     if scheme_end(t).is_some_and(|c| NON_NAVIGABLE.contains(&t[..c].to_ascii_lowercase().as_str())) {
         return None;
     }
-    // 資格情報らしい入力（`user:…@host…`。ユーザー名にメールアドレスの `@`、password に空白・`/`・
-    // `#`・`@` があってもよい）は、どの規則でも検索（第三者）へ送らない。`:` の後の `@` のうち、後ろが
-    // host として読める最初のものを区切りにし、userinfo を落として移動する。読めなければ何もしない
+    // 検索の演算子（`site:github.com/rust-lang`・`site:me@example.com`）は検索
+    if scheme_end(t).is_some_and(|c| SEARCH_OPERATORS.contains(&t[..c].to_ascii_lowercase().as_str())) {
+        return search_url(t);
+    }
+    // 資格情報らしい入力は、どの規則でも検索（第三者）へ送らない。読み方が 1 つに決まるときだけ
+    // userinfo を落として移動し、迷えば何もしない（None）。原則: 資格情報の形 → 検索には決して落ちない
     if let Some(colon) = t.find(':') {
-        // host の無いメールアドレスと password の組（パスワードマネージャから貼った形）も送らない
-        // （`a@nas:5000` は userinfo と port）
         let (user, pass) = (&t[..colon], &t[colon + 1..]);
-        if user.contains('@') && is_user_name(user) && !pass.is_empty()
-            && !pass.contains(|c: char| c.is_whitespace() || c == '@')
+        // host の無い `メールアドレス:password`（パスワードマネージャから貼った形）。`a@nas:5000`
+        // （port）・`git@github.com:rust-lang/rust.git`（path）・`nginx@sha256:…` は違う
+        if is_email(user) && !pass.is_empty() && !pass.starts_with(char::is_whitespace)
+            && !pass.contains(['@', '/'])
             && !pass.bytes().all(|b| b.is_ascii_digit())
         {
             return None;
         }
-        if looks_like_userinfo(t, colon) {
-            let mut any_host = false;
-            for (at, _) in t[colon..].match_indices('@') {
-                let after = &t[colon + at + 1..];
-                let host = &after[..after.find(['/', '?', '#']).unwrap_or(after.len())];
-                if host.contains('@') || host.contains(char::is_whitespace) {
-                    continue;
-                }
-                any_host = true;
-                match host_kind(host) {
-                    Some(HostKind::Domain) => return Some(alloc::format!("https://{after}")),
-                    Some(HostKind::Local) => return Some(alloc::format!("http://{after}")),
-                    // `.` も port も無い 1 label（`router`・`nas`）は弱い。後ろにまだ `@` があれば
-                    // password の一部（`admin:p@ss/1@nas`）かもしれないので送らない。数字だけ・非 ASCII
-                    // の 1 label（`Re:lunch@12`・`memo:田中@会議室`）へは移動しない
-                    None if is_label(host) && host.is_ascii() && !host.bytes().all(|b| b.is_ascii_digit()) => {
-                        if after.contains('@') {
-                            return None;
-                        }
-                        return Some(alloc::format!("http://{after}"));
-                    }
-                    None => {}
-                }
-            }
-            // host の側がどれも空白を含む（`Re:dinner@Tokyo station`）なら文として後へ
-            if any_host {
-                return None;
-            }
+        if looks_like_credentials(user, pass) {
+            return credentials_target(user, pass);
         }
     }
     if let Some(colon) = scheme_end(t) {
@@ -114,15 +92,12 @@ pub fn interpret(input: &str) -> Option<String> {
             "file" => return Some(alloc::format!("file:///{}", rest.trim_start_matches('/'))),
             _ => {}
         }
-        // 空白の無い 1 語の `scheme:…` で、後ろが URI の形（`/`・`?`・`=`・`&`・`#` を含む ASCII。
-        // `otpauth:totp/x?secret=…`・`xyz:?token=…`）なら、中身が秘密や識別子のことが多いので検索へ
-        // 送らない。`re:zero`・`site:example.com`・`std::vector` のような語は検索する
-        // 検索の演算子（`site:github.com/rust-lang`）は検索
-        if SEARCH_OPERATORS.contains(&scheme.as_str()) {
-            return search_url(t);
-        }
+        // 空白の無い 1 語の `scheme:…` で、後ろが URI の形（`/`・`?`・`=`・`&`・`#` を含み、最初の `=`
+        // までが ASCII。`otpauth:totp/x?secret=…`・`xyz:?token=秘密`）なら、中身が秘密や識別子のことが
+        // 多いので検索へ送らない。`re:zero`・`std::vector`・`Rust:所有権とは?` のような語は検索する
         let uri_like = !rest.starts_with(':')
             && rest.contains(['/', '?', '=', '&', '#'])
+            && rest[..rest.find('=').unwrap_or(rest.len())].is_ascii()
             && !t.chars().any(char::is_whitespace);
         if uri_like {
             let port_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
@@ -162,28 +137,71 @@ const NON_NAVIGABLE: &[&str] = &[
 /// 検索の演算子（1 語の `scheme:…` に見えても検索する）
 const SEARCH_OPERATORS: &[&str] = &["site", "inurl", "intitle", "intext", "filetype", "ext"];
 
-/// ユーザー名らしいか（英字で始まる ASCII・空白と `/` を含まない。`10:30@shibuya` の `10` は違う）
-fn is_user_name(user: &str) -> bool {
-    user.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
-        && user.is_ascii()
-        && !user.contains(|ch: char| ch.is_whitespace() || ch == '/')
+/// メールアドレスの形か（`@` の後ろがドメイン）
+fn is_email(s: &str) -> bool {
+    s.rsplit_once('@').is_some_and(|(local, domain)| {
+        !local.is_empty() && !local.contains(char::is_whitespace) && looks_like_domain(domain)
+    })
 }
 
-/// 資格情報らしいか: 最初の `:` の前がユーザー名らしく、`:` の直後が空白・`//`・`@`（password が
-/// 空＝`twitter:@jack`）でなく、`:` の後に `@` がある。`:` の後が port（数字の後に `/` `?` `#`。
-/// `localhost:5173/@vite/client`）なら資格情報でない（`admin:1234@nas` は資格情報）。
-/// `note: mail me@example.com`・`メモ:田中@会議室` は文として扱う
-fn looks_like_userinfo(t: &str, colon: usize) -> bool {
-    let pass = &t[colon + 1..];
-    let port = pass.find(['/', '?', '#', '@']).is_some_and(|k| {
+/// 資格情報の形か: `ユーザー名:password@…`。ユーザー名は空でなく空白・`/` を含まない（数字・`_`・
+/// 非 ASCII・メールアドレスでもよい）。password は空白・`@`・`//` で始まらず、後ろに `@` がある。
+/// ただし `host:port/…@…`（ユーザー名が host として読め、`:` の後が数字の port で `/?#` が続く。
+/// `localhost:5173/@vite/client`・`192.168.1.1:8080/api?email=a@b.jp`）は URL。
+/// `note: mail me@example.com`・`twitter:@jack` は文
+fn looks_like_credentials(user: &str, pass: &str) -> bool {
+    if user.is_empty()
+        || user.contains(|c: char| c.is_whitespace() || c == '/')
+        || pass.starts_with(char::is_whitespace)
+        || pass.starts_with('@')
+        || pass.starts_with("//")
+        || !pass.contains('@')
+    {
+        return false;
+    }
+    let port_then_path = pass.find(['/', '?', '#', '@']).is_some_and(|k| {
         k > 0 && pass[..k].bytes().all(|b| b.is_ascii_digit()) && pass.as_bytes()[k] != b'@'
     });
-    is_user_name(&t[..colon])
-        && !pass.starts_with(char::is_whitespace)
-        && !pass.starts_with("//")
-        && !pass.starts_with('@')
-        && pass.contains('@')
-        && !port
+    !(port_then_path && host_kind(user).is_some())
+}
+
+/// 資格情報の形の入力の行き先（userinfo を落とした URL）。読み方が 1 つに決まらなければ None
+fn credentials_target(user: &str, pass: &str) -> Option<String> {
+    // `nas:5000/share@x`（1 label の host と port）と `admin:1234/5678@nas`（password）は形で
+    // 見分けられない
+    let port_then_path = pass.find(['/', '?', '#', '@']).is_some_and(|k| {
+        k > 0 && pass[..k].bytes().all(|b| b.is_ascii_digit()) && pass.as_bytes()[k] != b'@'
+    });
+    if port_then_path && is_label(user) {
+        return None;
+    }
+    // `:` の後の `@` のうち、後ろが host として読める最初のもので区切る（password に `/`・`#`・`@`）
+    for (at, _) in pass.match_indices('@') {
+        let after = &pass[at + 1..];
+        let host = &after[..after.find(['/', '?', '#']).unwrap_or(after.len())];
+        if host.contains('@') {
+            continue;
+        }
+        // host の側に空白（メモの付いた貼り付け `…@192.168.1.1 office`・文の `Re:dinner@Tokyo station`）
+        // は読み方が決まらない
+        if host.contains(char::is_whitespace) {
+            return None;
+        }
+        match host_kind(host) {
+            Some(HostKind::Domain) => return Some(alloc::format!("https://{after}")),
+            Some(HostKind::Local) => return Some(alloc::format!("http://{after}")),
+            // `.` も port も無い 1 label（`router`・`nas`）は弱い。ユーザー名が英字で始まる ASCII で、
+            // host が数字だけでない ASCII で、後ろにもう `@` が無いときだけ移動する
+            // （`10:30@shibuya`・`Re:lunch@12`・`memo:田中@会議室`・`admin:p@ss/1@nas` は None）
+            None if is_label(host) => {
+                let user_ok = user.bytes().next().is_some_and(|b| b.is_ascii_alphabetic()) && user.is_ascii();
+                let host_ok = host.is_ascii() && !host.bytes().all(|b| b.is_ascii_digit());
+                return (user_ok && host_ok && !after.contains('@')).then(|| alloc::format!("http://{after}"));
+            }
+            None => {}
+        }
+    }
+    None
 }
 
 /// `scheme://userinfo@host…` の userinfo を落とす
@@ -200,7 +218,10 @@ fn strip_userinfo(url: &str) -> String {
     // password に `/`・`?`・`#` があると authority が `user:pa` で切れる（port が数字でない）。
     // その後ろの最初の `@` までを userinfo として落とす（`http://ex.jp:8080/a@b` は落とさない）
     // IPv6（`[::1]`）は `]` の後ろだけで port を見る
-    let after_host = authority.rfind(']').map_or(authority, |b| &authority[b + 1..]);
+    let after_host = match authority.strip_prefix('[') {
+        Some(v6) => v6.find(']').map_or(authority, |b| &v6[b + 1..]),
+        None => authority,
+    };
     let port_like = after_host.rsplit_once(':').is_none_or(|(_, p)| p.bytes().all(|b| b.is_ascii_digit()));
     match url[auth_start..].find('@') {
         Some(at) if !port_like => alloc::format!("{}{}", &url[..auth_start], &url[auth_start + at + 1..]),
@@ -332,8 +353,10 @@ mod tests {
         u("localhost:3000/users/@me", "http://localhost:3000/users/@me");
         u("example.com:8080/a@b", "https://example.com:8080/a@b");
         u("192.168.1.1:8080/api?email=a@b.jp", "http://192.168.1.1:8080/api?email=a@b.jp");
-        u("nas:5000/share@x", "http://nas:5000/share@x");
         u("admin:1234@nas", "http://nas");
+        u("1001:pa/ss@192.168.1.1", "http://192.168.1.1");
+        u("_svc:pa/ss@host.example.com", "https://host.example.com");
+        u("https://user:p]w/x@bank.example/", "https://bank.example/");
         u("http://[::1]/a@b", "http://[::1]/a@b");
         u("http://[fe80::1]/login?u=a@b.jp", "http://[fe80::1]/login?u=a@b.jp");
     }
@@ -356,7 +379,15 @@ mod tests {
             "admin:admin@router", "admin:password@nas", "user:pa/ss@example.com",
             "admin:pa#ss@192.168.1.1", "admin:my pass@192.168.1.1", "user:pass@my_nas.local",
             "admin:x@192.168.1", "admin:pass@host:", "admin:pass@", "admin:p@ss/1@nas", "admin:p@ss#1@nas",
-            "admin:p@ss?1@nas", "me@corp.jp:Passw0rd", "me@corp.jp:pw@my_nas.local",
+            "admin:p@ss?1@nas", "me@corp.jp:Passw0rd",
+            // 5 回目のレビュー
+            "admin:Passw0rd@192.168.1.1 office", "root:secret@192.168.1.1 router", "admin:Passw0rd@nas (office)",
+            "user:Passw0rd@router.local extra", "admin:pass@nas.local office", "admin:pass@[fe80::1] x",
+            "1001:pa/ss@nas", "1001:pa/ss@192.168.1.1", "123:my pass@192.168.1.1", "_svc:pa/ss@host.example.com",
+            "_svc:my pass@nas", "9admin:Passw0rd@router", "admin:1234/5678@nas", "admin:12345/abc@192.168.0.1",
+            "admin:12#34@router", "root:2024?x@nas",
+            // 読み方が決まらないので何もしない（代価: 検索も移動もしない）
+            "nas:5000/share@x", "メモ:田中@会議室", "10:30@shibuya", "Re:dinner@Tokyo station", "me@corp.jp:pw@my_nas.local",
         ] {
             assert!(!i(t).is_some_and(|u| u.starts_with(SEARCH_BASE) || u.contains("pa")), "{t} → {:?}", i(t));
         }
@@ -386,11 +417,14 @@ mod tests {
         // 3 回目のレビュー: 普通の検索語・文が移動や無反応にならない
         for t in [
             "python: decorator @property", "note: mail me@example.com", "twitter: @jack",
-            "メモ:田中@会議室", "Re: lunch @ 12", "std::vector", "re:zero", "Re:ゼロから始める異世界生活",
+            "Re: lunch @ 12", "std::vector", "re:zero", "Re:ゼロから始める異世界生活",
             "site:example.com", "a:b", "3.14", "1.5", "10.0", "2026.12.12", "999.1.1.1",
             // 4 回目のレビュー
-            "3.10.4", "1.2.3", "17.2.1", "12.12.26", "192.168.1", "twitter:@jack", "10:30@shibuya",
-            "Re:dinner@Tokyo station", "site:github.com/rust-lang",
+            "3.10.4", "1.2.3", "17.2.1", "12.12.26", "192.168.1", "twitter:@jack",
+            "site:github.com/rust-lang", "site:me@example.com",
+            // 5 回目のレビュー: 日本語の 1 語・git・docker の語
+            "Rust:所有権とは?", "Q:これは何?", "Re:ゼロ/感想", "memo:明日/買い物", "nginx@sha256:0d17b5",
+            "git@github.com:rust-lang/rust.git", "user@host:~/path", "HEAD@{1}:src/main.rs",
         ] {
             assert!(i(t).is_some_and(|u| u.starts_with(SEARCH_BASE)), "{t} → {:?}", i(t));
         }
