@@ -346,7 +346,8 @@ fn submission(doc: &Document, form: NodeId, submitter: Option<NodeId>) -> Contro
     let target = if action.is_empty() {
         Some(base)
     } else {
-        base.resolve(action)
+        // POST は action の query が残るので、文書の文字コードで（URL Standard の URL parser）
+        base.resolve(&crate::encode_query_in(action, doc.encoding))
     };
     let Some(mut target) = target else {
         return ControlAction::Unsupported;
@@ -581,6 +582,17 @@ mod tests {
         assert_eq!(e.submit_form(&d, q), ControlAction::Navigate(String::from("https://ex.jp/s?q=%A4%A2")));
         let r = find(&d, |el| el.attr("name") == Some("r"));
         assert_eq!(e.submit_form(&d, r), ControlAction::Navigate(String::from("https://ex.jp/t?r=%E3%81%82")));
+        // POST の action に残る query も文書の文字コードで（URL Standard の URL parser）
+        let src = charsetmin::encode_html(
+            r#"<form method=post action="/p?k=日本"><input name=q value="あ"><button>Go</button></form>"#,
+            charsetmin::Encoding::ShiftJis,
+        );
+        let (e, d) = doc_in(&src, "shift_jis");
+        let q = find(&d, |el| el.attr("name") == Some("q"));
+        assert_eq!(
+            e.submit_form(&d, q),
+            ControlAction::Post { url: String::from("https://ex.jp/p?k=%93%FA%96{"), body: b"q=%82%A0".to_vec() }
+        );
         // UTF-16 の文書（BOM 付き）は UTF-8 で送り、_charset_ も UTF-8（get an output encoding）
         let mut src = vec![0xFF, 0xFE];
         for u in r#"<form action=/s><input name=q value="あ"><input type=hidden name=_charset_></form>"#

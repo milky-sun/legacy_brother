@@ -20,4 +20,18 @@ enter
 wait_loaded
 sleep 300
 shot c02_euc_post
+
+# T-34: リンクの query も文書の文字コードで（受信ログ `GET /search?q=%96{%83\&w=%93%FA%96{` と EUC-JP の `q=%CB%DC%A5%BD&w=%C6%FC%CB%DC`）
+nav http://127.0.0.1:8099/sjisform
+wait_loaded
+sleep 300
+click_href w=%93%FA%96{
+wait_loaded
+sleep 300
+nav http://127.0.0.1:8099/eucform
+wait_loaded
+sleep 300
+click_href w=%C6%FC%CB%DC
+wait_loaded
+sleep 300
 exit

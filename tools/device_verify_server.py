@@ -42,7 +42,8 @@
     /selfpost    自分自身へ POST するフォーム（POST /selfpost は 200 で結果）。POST の後に戻ると GET のフォームが
                  出る（URL でなく履歴の 1 件ごとに POST の印を持つ・forms-post レビュー M-2）
     /sjisform・/eucform  Shift_JIS・EUC-JP の文書の検索フォーム（GET /search と POST /echo）。送られた query・body が
-                 文書の文字コードの percent-encode になっていることを受信ログで見る（T-33）
+                 文書の文字コードの percent-encode になっていることを受信ログで見る（T-33）。リンクの query（`本ソ`）も
+                 文書の文字コードで（Shift_JIS は `%96{%83\\`＝URL Standard の special-query set の外は素のまま・T-34）
     ⚠️ 受信ログは POST の body（パスワード欄を含む）を平文で残し、0.0.0.0 で待ち受ける。本物の資格情報を入れないこと
     /log         受信ログ（text/plain）。/log?clear=1 で空にする。/log 自身は記録しない
 """
@@ -149,6 +150,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     '<form action="/search"><p>検索: <input name="q" size="20"> <input type="submit" value="検索"></p></form>'
                     '<form action="/echo" method="post"><p>送信: <input name="m" size="20"> '
                     '<input type="hidden" name="_charset_"><input type="submit" value="POST"></p></form>'
+                    '<p><a href="/search?q=本ソ&amp;w=日本">リンクの query（本ソ・日本）</a></p>'
                     "</body></html>" % (label, label)).encode(codec)
             return self.send(200, body, "text/html; charset=%s" % label)
         if path == "/selfpost":

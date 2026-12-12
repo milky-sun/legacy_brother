@@ -366,7 +366,7 @@ impl Engine {
             Charset::Utf8 => (html::parse(bytes), charsetmin::Encoding::Utf8),
         };
         let title = extract_title(&dom, final_url);
-        let sheets = collect_sheets(&dom, final_url, net);
+        let sheets = collect_sheets(&dom, final_url, net, encoding);
         // 画像は **load 時に取得しない**（遅延読込——architecture/01 §9）。render が
         // 未取得ノードを placeholder 化し、ユーザークリックで load_image が
         // 個別取得する。net は CSS 取得にのみ使う（画像には渡さない）。
@@ -572,7 +572,7 @@ impl Engine {
             let Some(base) = &base else {
                 continue; // 基底が不正なら絶対化できない
             };
-            let Some(url) = base.resolve(raw.trim_start()) else {
+            let Some(url) = base.resolve(&encode_query_in(raw.trim_start(), doc.encoding)) else {
                 continue; // 解決不能は取得もできないため候補にしない
             };
             out.push(ResourceCandidate {
@@ -670,6 +670,7 @@ fn collect_sheets(
     dom: &Dom,
     base_url: &str,
     net: Option<&dyn Net>,
+    enc: charsetmin::Encoding,
 ) -> Vec<css::Stylesheet> {
     let base = Url::parse(base_url);
     let mut sheets = Vec::new();
@@ -694,7 +695,7 @@ fn collect_sheets(
                         if let (Some(net), Some(base), Some(href)) =
                             (net, base.as_ref(), el.attr("href"))
                         {
-                            if let Some(abs) = base.resolve(href) {
+                            if let Some(abs) = base.resolve(&encode_query_in(href, enc)) {
                                 // 要求を起こした文書＝この文書（Referer・SameSite・architecture/02 §6.6
                                 // §3・§3.1。送るかは Net の規則）。トップレベルの移動ではない
                                 let referrer = alloc::string::ToString::to_string(base);
@@ -752,7 +753,7 @@ fn load_one(doc: &mut Document, node_index: usize, net: &dyn Net) -> bool {
     };
     // 基底で絶対化。解決不能は placeholder 固着を避け Failed 記録→alt へ
     let resolved = Url::parse(&doc.final_url)
-        .and_then(|base| base.resolve(raw.trim_start()))
+        .and_then(|base| base.resolve(&encode_query_in(raw.trim_start(), doc.encoding)))
         .map(|u| alloc::string::ToString::to_string(&u));
     let Some(url) = resolved else {
         doc.img_load.insert(node_index, ImgLoadState::Failed);
@@ -855,8 +856,82 @@ fn collect_image_nodes(dom: &Dom) -> Vec<usize> {
     out
 }
 
-/// href を基底で絶対化（fragment のみ等は None＝無視。契約）
-fn resolve_href(base: &Option<Url>, href: &str) -> Option<String> {
+/// 文書の中の URL の参照の **query の非 ASCII** を、文書の文字コードで percent-encode する
+/// （URL Standard の URL parser の encoding・query state: 特別な scheme の query は文書の
+/// 文字コードで「percent-encode after encoding」〔special-query percent-encode set・
+/// 符号化できない文字は `%26%23N%3B`〕。path と fragment は UTF-8 のまま＝urlmin に任せる）。
+/// UTF-8 の文書・query に非 ASCII が無い参照・特別でない scheme はそのまま返す
+pub(crate) fn encode_query_in(
+    reference: &str,
+    enc: charsetmin::Encoding,
+) -> alloc::borrow::Cow<'_, str> {
+    use alloc::borrow::Cow;
+    let enc = enc.output();
+    if enc == charsetmin::Encoding::Utf8 || reference.is_ascii() {
+        return Cow::Borrowed(reference);
+    }
+    // 参照に scheme があれば、特別な scheme だけ（mailto: などの query は UTF-8）
+    let t = reference.trim_start();
+    if let Some(colon) = t.find(':') {
+        let scheme = &t[..colon];
+        let is_scheme = scheme.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+            && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+        if is_scheme
+            && !["http", "https", "file", "ws", "wss", "ftp"]
+                .iter()
+                .any(|s| scheme.eq_ignore_ascii_case(s))
+        {
+            return Cow::Borrowed(reference);
+        }
+    }
+    // query＝最初の `?` から（その前に `#` があれば query は無い）最初の `#` まで
+    let Some(q) = reference.find('?') else {
+        return Cow::Borrowed(reference);
+    };
+    if reference[..q].contains('#') {
+        return Cow::Borrowed(reference);
+    }
+    let end = reference[q..].find('#').map_or(reference.len(), |f| q + f);
+    let query = &reference[q..end];
+    if query.is_ascii() {
+        return Cow::Borrowed(reference);
+    }
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(reference.len() * 3);
+    out.push_str(&reference[..q]);
+    for c in query.chars() {
+        if c.is_ascii() {
+            out.push(c); // ASCII の禁止バイトは urlmin が encode する
+            continue;
+        }
+        let mut buf = [0u8; 4];
+        let bytes = charsetmin::encode_html(c.encode_utf8(&mut buf), enc);
+        if bytes.starts_with(b"&#") {
+            // 符号化できない（非 ASCII の文字の出力が `&#` で始まるのは error のときだけ）
+            out.push_str("%26%23");
+            out.push_str(&alloc::format!("{}", c as u32));
+            out.push_str("%3B");
+            continue;
+        }
+        for b in bytes {
+            // special-query percent-encode set（C0・空白・`"`・`#`・`<`・`>`・`'`・0x7F 超）
+            if !(0x21..=0x7E).contains(&b) || matches!(b, b'"' | b'#' | b'<' | b'>' | b'\'') {
+                out.push('%');
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0xF) as usize] as char);
+            } else {
+                out.push(b as char);
+            }
+        }
+    }
+    out.push_str(&reference[end..]);
+    Cow::Owned(out)
+}
+
+/// href を基底で絶対化（fragment のみ等は None＝無視。契約）。query は文書の文字コードで
+/// （[`encode_query_in`]）
+fn resolve_href(base: &Option<Url>, href: &str, enc: charsetmin::Encoding) -> Option<String> {
+    let href = &*encode_query_in(href, enc);
     match base {
         Some(b) => b.resolve(href).map(|u| alloc::string::ToString::to_string(&u)),
         // about: ページ等は絶対 URL のみ受ける
@@ -878,6 +953,7 @@ fn make_link(
     base: &Option<Url>,
     final_url: &str,
     anchors: &[(String, f32)],
+    enc: charsetmin::Encoding,
 ) -> Option<LinkArea> {
     if let Some(name) = raw_href.strip_prefix('#') {
         // 同一ページアンカー。名前を引く（空 / 未登録は None＝スキップ）
@@ -899,7 +975,7 @@ fn make_link(
             anchor_y: Some(y),
         });
     }
-    let abs = match resolve_href(base, raw_href) {
+    let abs = match resolve_href(base, raw_href, enc) {
         Some(a) => a,
         // 内部生成ページ（基底パース不能）の `about:` リンクだけ verbatim に通す。
         // **`about:` 前置に限定**するのは architecture/01 の「辿るのは http/https/file のみ」
@@ -931,7 +1007,7 @@ fn collect_links(
         let Some(href) = find_href(&doc.dom, anchor_idx) else {
             continue;
         };
-        if let Some(la) = make_link(run.rect, &href, &base, &doc.final_url, anchors) {
+        if let Some(la) = make_link(run.rect, &href, &base, &doc.final_url, anchors, doc.encoding) {
             out.push(la);
         }
     }
@@ -941,7 +1017,7 @@ fn collect_links(
         let Some(href) = find_href(&doc.dom, anchor_idx) else {
             continue;
         };
-        if let Some(la) = make_link(img.rect, &href, &base, &doc.final_url, anchors) {
+        if let Some(la) = make_link(img.rect, &href, &base, &doc.final_url, anchors, doc.encoding) {
             out.push(la);
         }
     }
@@ -953,7 +1029,7 @@ fn collect_links(
         let Some(href) = find_href(&doc.dom, anchor_idx) else {
             continue;
         };
-        if let Some(la) = make_link(v.rect, &href, &base, &doc.final_url, anchors) {
+        if let Some(la) = make_link(v.rect, &href, &base, &doc.final_url, anchors, doc.encoding) {
             out.push(la);
         }
     }
@@ -1022,10 +1098,10 @@ fn collect_videos(doc: &Document, tree: &layout::LayoutTree) -> Vec<VideoArea> {
         // 二重走査を避ける——レビュー Minor2）
         let (src, poster_raw) = find_video_media(&doc.dom, v.node);
         let Some(src) = src else { continue };
-        let Some(abs_src) = resolve_href(&base, &src) else {
+        let Some(abs_src) = resolve_href(&base, &src, doc.encoding) else {
             continue;
         };
-        let poster = poster_raw.and_then(|p| resolve_href(&base, &p));
+        let poster = poster_raw.and_then(|p| resolve_href(&base, &p, doc.encoding));
         out.push(VideoArea {
             rect: v.rect,
             src: abs_src,
@@ -1296,6 +1372,43 @@ mod tests {
             e.load("https://ex.jp/x.png", &net),
             Err(LoadError::UnsupportedContent(_))
         ));
+    }
+
+    /// 文書の中の URL の query は文書の文字コードで（URL Standard の URL parser・T-34）
+    #[test]
+    fn query_is_encoded_in_document_encoding() {
+        use charsetmin::Encoding::{EucJp, ShiftJis, Utf16Le, Utf8};
+        let q = |r: &str, e| String::from(&*encode_query_in(r, e));
+        // query の非 ASCII だけを文書の文字コードで。path と fragment は UTF-8（urlmin が encode）
+        assert_eq!(q("/日本?q=日本&a=b#日本", ShiftJis), "/日本?q=%93%FA%96{&a=b#日本");
+        assert_eq!(q("?q=あ", EucJp), "?q=%A4%A2");
+        // 符号化できない文字は %26%23N%3B。trail が ASCII でも special-query set の外は素のまま
+        // （「本」＝0x96 0x7B の `{` も。フォームの urlencoded と違い、URL の query は `{` を encode しない）
+        assert_eq!(q("?q=😀表", ShiftJis), "?q=%26%23128512%3B%95\\");
+        assert_eq!(q("?q=ソ", ShiftJis), "?q=%83\\");
+        // UTF-8・UTF-16 の文書・query の無い参照・fragment の中の `?`・特別でない scheme はそのまま
+        assert_eq!(q("?q=あ", Utf8), "?q=あ");
+        assert_eq!(q("?q=あ", Utf16Le), "?q=あ");
+        assert_eq!(q("/あ#x?y=あ", ShiftJis), "/あ#x?y=あ");
+        assert_eq!(q("mailto:a@b?subject=あ", ShiftJis), "mailto:a@b?subject=あ");
+        assert_eq!(q("HTTP://ex.jp/?q=あ", ShiftJis), "HTTP://ex.jp/?q=%82%A0");
+    }
+
+    /// Shift_JIS の文書のリンク・画像の URL は query を文書の文字コードで（URL Standard）
+    #[test]
+    fn shift_jis_document_resolves_query_in_its_encoding() {
+        let mut e = Engine::new();
+        let src = charsetmin::encode_html(
+            r#"<a href="/s?q=日本">x</a><img src="/i?n=あ">"#,
+            charsetmin::Encoding::ShiftJis,
+        );
+        let d = e.build_document(&src, "http://ex.jp/p", None, Charset::Detect(Some("text/html; charset=Shift_JIS")));
+        assert_eq!(
+            resolve_href(&Url::parse(&d.final_url), "/s?q=日本", d.encoding).as_deref(),
+            Some("http://ex.jp/s?q=%93%FA%96{")
+        );
+        let urls: Vec<String> = e.image_manifest(&d).into_iter().map(|c| c.url).collect();
+        assert_eq!(urls, ["http://ex.jp/i?n=%82%A0"]);
     }
 
     /// 内部ページ（`about:`・基底としてパースできない）でも同一ページアンカーが効く（T-25）。
