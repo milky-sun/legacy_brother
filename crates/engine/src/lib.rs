@@ -294,7 +294,7 @@ impl Engine {
         referrer: Option<&str>,
         net: &dyn Net,
     ) -> Result<Document, LoadError> {
-        let req = hal::Request { url, initiator: referrer, top_level: true, post: None };
+        let req = hal::Request { url, initiator: referrer, top_level: true, post: None, redirected_from: None };
         self.load_request(&req, net)
     }
 
@@ -316,13 +316,31 @@ impl Engine {
                 break;
             };
             // 要求を起こしたのは refresh の文書（Referer・SameSite の規則は Net）。GET のトップレベル
-            let hop = hal::Request { url: &to, initiator: Some(&doc.final_url), top_level: true, post: None };
-            let Ok(res) = net.fetch_request(&hop) else {
-                break;
+            // refresh の文書からの redirect の hop として Net の egress の分類に掛ける（同意・tracking の
+            // 除去・cross-site の Cookie の抑止を素通りさせない＝architecture/02 §6.3）
+            let from = doc.final_url.clone();
+            let hop = hal::Request {
+                url: &to,
+                initiator: Some(&from),
+                top_level: true,
+                post: None,
+                redirected_from: Some(&from),
             };
-            match self.document_from(res, net) {
+            match net.fetch_request(&hop).map_err(LoadError::Net).and_then(|res| self.document_from(res, net)) {
                 Ok(next) => doc = next,
-                Err(_) => break,
+                Err(_) => {
+                    // 辿れなかったことを見せる（中継の文書は白紙のことが多い＝直す前と区別が付かない）。
+                    // 行き先へのリンクを置いた案内の文書にする（基底は中継の文書の URL）
+                    let html = format!(
+                        "<title>自動の移動ができませんでした</title><h1>自動の移動ができませんでした</h1>\
+                         <p>このページは次のページへ移動しようとしましたが、読み込めませんでした。</p>\
+                         <p><a href=\"{0}\">{0}</a></p>",
+                        escape_html(&to)
+                    );
+                    let url = doc.final_url.clone();
+                    doc = self.parse_html(html.as_bytes(), &url);
+                    break;
+                }
             }
         }
         Ok(doc)
@@ -389,6 +407,9 @@ impl Engine {
         };
         let title = extract_title(&dom, final_url);
         let refresh = if network_html { refresh::find(&dom) } else { None };
+        // 辿る refresh を持つ中継の文書は描かないので CSS を取りに行かない（通信と時間を省く。
+        // 辿れなかったときは案内の文書に替わる＝load_request）
+        let net = if refresh::target(&refresh, final_url, encoding).is_some() { None } else { net };
         let sheets = collect_sheets(&dom, final_url, net, encoding);
         // 画像は **load 時に取得しない**（遅延読込——architecture/01 §9）。render が
         // 未取得ノードを placeholder 化し、ユーザークリックで load_image が
@@ -729,6 +750,7 @@ fn collect_sheets(
                                     initiator: Some(&referrer),
                                     top_level: false,
                                     post: None,
+                                    redirected_from: None,
                                 }) {
                                     let text =
                                         String::from_utf8_lossy(&res.body);
@@ -797,6 +819,7 @@ fn load_one(doc: &mut Document, node_index: usize, net: &dyn Net) -> bool {
                 initiator: Some(&doc.final_url),
                 top_level: false,
                 post: None,
+                redirected_from: None,
             }) {
                 if let Some(img) = imagedec::decode(&res.body) {
                     let next = doc.decoded_bytes.saturating_add(img.byte_len());
@@ -1302,6 +1325,7 @@ mod tests {
             initiator: Some("https://ex.jp/f"),
             top_level: true,
             post: Some((b"u=a", FORM_URLENCODED)),
+            redirected_from: None,
         };
         let d = e.load_request(&req, &net).unwrap();
         assert!(d.post_result);
@@ -1440,13 +1464,15 @@ mod tests {
     /// `<meta http-equiv=refresh>` は同じ移動の中で辿る（T-37・HTML §4.2.5.3）
     #[test]
     fn load_request_follows_meta_refresh_within_limits() {
-        struct PageNet(RefCell<Vec<(String, Option<String>)>>);
+        /// (url, initiator, redirected_from)
+        type Sent = Vec<(String, Option<String>, Option<String>)>;
+        struct PageNet(RefCell<Sent>);
         impl Net for PageNet {
             fn fetch(&self, url: &str) -> Result<Response, NetError> {
                 self.fetch_from(url, None)
             }
             fn fetch_request(&self, r: &hal::Request<'_>) -> Result<Response, NetError> {
-                self.0.borrow_mut().push((String::from(r.url), r.initiator.map(String::from)));
+                self.0.borrow_mut().push((String::from(r.url), r.initiator.map(String::from), r.redirected_from.map(String::from)));
                 let body = match r.url {
                     // DuckDuckGo の中継と同じ形（noscript の中）
                     "https://ddg.test/l/?u=1" => {
@@ -1463,23 +1489,28 @@ mod tests {
                     body: body.as_bytes().to_vec(),
                     final_url: String::from(r.url),
                     content_type: Some(String::from("text/html")),
-                    post_result: false,
+                    post_result: r.post.is_some(),
                 })
             }
             fn fetch_from(&self, url: &str, referrer: Option<&str>) -> Result<Response, NetError> {
-                self.fetch_request(&hal::Request { url, initiator: referrer, top_level: true, post: None })
+                self.fetch_request(&hal::Request { url, initiator: referrer, top_level: true, post: None, redirected_from: None })
             }
         }
-        let req = |url| hal::Request { url, initiator: None, top_level: true, post: None };
+        let req = |url| hal::Request { url, initiator: None, top_level: true, post: None, redirected_from: None };
         let net = PageNet(RefCell::new(Vec::new()));
         let mut e = Engine::new();
         let d = e.load_request(&req("https://ddg.test/l/?u=1"), &net).unwrap();
         assert_eq!((d.final_url.as_str(), d.title.as_str()), ("https://ex.jp/a", "A"));
         assert_eq!(
             net.0.borrow()[1],
-            (String::from("https://ex.jp/a"), Some(String::from("https://ddg.test/l/?u=1"))),
-            "refresh の文書が要求を起こした"
+            (
+                String::from("https://ex.jp/a"),
+                Some(String::from("https://ddg.test/l/?u=1")),
+                Some(String::from("https://ddg.test/l/?u=1"))
+            ),
+            "refresh の文書が要求を起こし、Net には redirect の hop として渡す（egress の分類）"
         );
+        assert_eq!(net.0.borrow()[0].2, None, "最初の移動は redirect の hop ではない");
         // 輪は MAX_REFRESH_HOPS で断つ
         net.0.borrow_mut().clear();
         e.load_request(&req("https://loop.test/1"), &net).unwrap();
@@ -1487,8 +1518,15 @@ mod tests {
         // 待ちの長いものは辿らない・行き先が取れなければ refresh の文書のまま
         let d = e.load_request(&req("https://slow.test/"), &net).unwrap();
         assert_eq!(d.title, "S");
+        // 行き先が取れなければ、行き先へのリンクを置いた案内（白紙の中継で止まらない）
         let d = e.load_request(&req("https://bad.test/"), &net).unwrap();
-        assert_eq!(d.title, "B");
+        assert_eq!(d.title, "自動の移動ができませんでした");
+        assert_eq!(d.final_url, "https://bad.test/");
+        assert!(d.dom.text_content(d.dom.root()).contains("https://gone.test/"));
+        // POST の結果が refresh なら、辿った先は GET の文書（PRG）＝POST の結果の印は付かない
+        let post = |url| hal::Request { url, initiator: None, top_level: true, post: Some((&b"a=1"[..], FORM_URLENCODED)), redirected_from: None };
+        assert!(e.load_request(&post("https://ex.jp/a"), &net).unwrap().post_result);
+        assert!(!e.load_request(&post("https://ddg.test/l/?u=1"), &net).unwrap().post_result);
         // 内部ページ（parse_html）は refresh を持たない
         let d = e.parse_html(b"<meta http-equiv=refresh content='0;url=http://ex.jp/'>", "about:x");
         assert_eq!(d.refresh, None);

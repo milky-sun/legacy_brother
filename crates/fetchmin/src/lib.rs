@@ -379,7 +379,7 @@ pub fn fetch_from(
     log: Option<&mut Vec<RequestRecord>>,
     egress: Option<&mut EgressGuard>,
 ) -> Result<FetchResponse, FetchError> {
-    let req = Req { url, initiator: referrer, top_level: true, post: None };
+    let req = Req { url, initiator: referrer, top_level: true, post: None, redirected_from: None };
     fetch_req(store, jar, connector, now_unix, &req, mode, log, egress)
 }
 
@@ -394,6 +394,11 @@ pub struct Req<'a> {
     pub top_level: bool,
     /// POST の body と Content-Type。None なら GET
     pub post: Option<(&'a [u8], &'a str)>,
+    /// 直前の hop の URL（`<meta http-equiv=refresh>` のように、文書が起こした自動の移動の元）。
+    /// Some なら最初の hop も redirect の hop として egress の分類（同意・tracking の除去・
+    /// cross-site の Cookie の抑止）に掛ける（architecture/02 §6.3。新しい取得の hop 0 として
+    /// 素通りさせない＝2026-12-12 の T-37 のレビュー Major-1）
+    pub redirected_from: Option<&'a str>,
 }
 
 /// 要求を送る（Referer・Origin・SameSite・POST を含む。architecture/02 §6.6）。
@@ -414,6 +419,7 @@ pub fn fetch_req(
     let url = req.url;
     let referer = req.initiator.and_then(RefererPolicy::new);
     let initiator = req.initiator.and_then(Url::parse);
+    let redirected_from = req.redirected_from.and_then(Url::parse);
     jar.set_now(now_unix);
     let mut index = load_index(store);
     let mut index_dirty = false;
@@ -484,6 +490,7 @@ pub fn fetch_req(
             body: req.post,
             initiator: initiator.as_ref(),
             top_level: req.top_level,
+            redirected_from: redirected_from.as_ref(),
         },
     ) {
         Ok(r) => r,

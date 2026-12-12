@@ -35,6 +35,11 @@ pub struct Request<'a> {
     pub top_level: bool,
     /// POST の body と Content-Type（`application/x-www-form-urlencoded`）。None なら GET
     pub post: Option<(&'a [u8], &'a str)>,
+    /// 直前の hop の URL（`<meta http-equiv=refresh>` のように、文書が起こした自動の移動の元）。
+    /// Some なら最初の hop も redirect の hop として egress の分類（同意・tracking の除去・
+    /// cross-site の Cookie の抑止）に掛ける（architecture/02 §6.3。新しい取得の hop 0 として
+    /// 素通りさせない＝2026-12-12 の T-37 のレビュー Major-1）
+    pub redirected_from: Option<&'a str>,
 }
 
 /// 通信エラー。種別を区別する（architecture/02 §trait 契約）。

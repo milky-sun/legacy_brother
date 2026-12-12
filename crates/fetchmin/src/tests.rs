@@ -1277,7 +1277,7 @@ fn referer_dropped_on_https_to_http_hop_in_redirect_chain() {
 // ---- forms-post・SameSite・Origin（architecture/02 §6.6） ----
 
 fn post_req<'a>(url: &'a str, initiator: Option<&'a str>, body: &'a [u8]) -> Req<'a> {
-    Req { url, initiator, top_level: true, post: Some((body, "application/x-www-form-urlencoded")) }
+    Req { url, initiator, top_level: true, post: Some((body, "application/x-www-form-urlencoded")), redirected_from: None }
 }
 
 #[test]
@@ -1478,7 +1478,7 @@ fn cross_site_subresource_gets_no_lax_cookie_and_cannot_set_one() {
     let mut jar = Jar::new();
     jar.store_from(&url("http://img.org/"), "d=1");
     jar.store_from(&url("http://img.org/"), "n=1; SameSite=None; Secure"); // http なので受け取られない
-    let sub = |u| Req { url: u, initiator: Some("http://page.com/"), top_level: false, post: None };
+    let sub = |u| Req { url: u, initiator: Some("http://page.com/"), top_level: false, post: None, redirected_from: None };
     // 別サイトの画像: 属性無し（Lax 相当）は付かない。Set-Cookie の Lax も受け取らない
     let mut c = MockConnector::new(vec![
         "HTTP/1.1 200 OK\r\nSet-Cookie: t=1; SameSite=Lax\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
@@ -1509,4 +1509,31 @@ fn http_document_to_https_is_cross_site_and_post_never_downgrades() {
     let r = fetch_req(&mut store, &mut jar, &mut c, NOW, &post_req("https://bank.com/pay", Some("https://bank.com/f"), b"pw=s"), Mode::Normal, None, None);
     assert!(r.is_err());
     assert_eq!(c.requests.len(), 1, "2 本目は送らない");
+}
+
+/// 文書が起こした自動の移動（meta refresh）は、最初の hop も redirect の hop として egress の
+/// 分類に掛かる（T-37 のレビュー Major-1: 新しい取得の hop 0 として素通りさせない）
+#[test]
+fn refresh_hop_is_classified_like_a_redirect() {
+    let land = "http://tracker.com/land?utm_source=ad&keep=1";
+    let run = |from: Option<&str>| {
+        let mut store = MockStore::default();
+        let mut jar = Jar::new();
+        let mut c = MockConnector::new(vec![
+            "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+        ]);
+        let mut guard = EgressGuard::default();
+        let req = Req { url: land, initiator: from, top_level: true, post: None, redirected_from: from };
+        fetch_req(&mut store, &mut jar, &mut c, NOW, &req, Mode::Normal, None, Some(&mut guard)).unwrap();
+        c.request_text(0)
+    };
+    // e.com の文書からの cross-site の refresh: tracking param を落とす（非対話の Strip）
+    let sent = run(Some("http://e.com/r"));
+    assert!(!sent.contains("utm_source") && sent.contains("keep=1"), "{sent}");
+    // 同じサイトからの refresh は書き換えない
+    let sent = run(Some("http://tracker.com/r"));
+    assert!(sent.contains("utm_source=ad"), "{sent}");
+    // 打った URL（文書の無い移動）は top-level の hop 0 で分類しない（従来どおり）
+    let sent = run(None);
+    assert!(sent.contains("utm_source=ad"), "{sent}");
 }

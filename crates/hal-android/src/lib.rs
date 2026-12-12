@@ -24,10 +24,10 @@ pub use storage::AndroidStorage;
 
 /// `hal::Clock` 実装（履歴のタイムスタンプ源）。
 ///
-/// **既存の時刻源（`libc::time`）を ms 化するだけ**——`gettimeofday`/`clock_gettime` を
-/// 足すと bionic シンボルが 1 つ増え、下限 API19 の担保（ビルド＋シンボル照合）を
-/// やり直す必要が出る。履歴の表示は分単位（`pagemin::history` の `fmt_ts`）なので
-/// ms 精度に用途は無い（implement/37 §2.1）。
+/// **壁時計の時刻源（`libc::time`）を ms 化するだけ**。履歴の表示は分単位（`pagemin::history` の
+/// `fmt_ts`）なので ms 精度に用途は無い（implement/37 §2.1）。取得の期限には別に単調な時計
+/// （`clock_gettime(CLOCK_MONOTONIC)`・net.rs の `monotonic_ms`）を使う。`clock_gettime` は 2026-12-12 に
+/// 足した bionic のシンボルで、API19 の sysroot の libc.so にあることを照合した。
 pub struct AndroidClock;
 
 impl hal::Clock for AndroidClock {

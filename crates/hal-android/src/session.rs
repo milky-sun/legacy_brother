@@ -444,6 +444,7 @@ impl Session {
             initiator: Some(&referrer),
             top_level: true,
             post: Some((&p.body, engine::FORM_URLENCODED)),
+            redirected_from: None,
         };
         let result = self.engine.load_request(&req, self.net.as_net());
         drop(p.body);

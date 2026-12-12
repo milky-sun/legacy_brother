@@ -16,8 +16,10 @@ use urlmin::Url;
 
 /// これより長く待つ refresh は辿らない（秒）
 pub const MAX_FOLLOW_DELAY_SECS: u64 = 5;
-/// 1 回の移動で辿る refresh の最大数（refresh の輪を断つ・HTTP の redirect の上限とは別に数える）
-pub const MAX_REFRESH_HOPS: usize = 5;
+/// 1 回の移動で辿る refresh の最大数（refresh の輪を断つ）。各 hop は新しい取得なので、取得の
+/// 全体の期限（60 秒）と HTTP の redirect の上限（10）は hop ごとに数え直す＝1 回の移動は最長で
+/// (1+3)×60 秒・要求 (1+3)×11 回まで
+pub const MAX_REFRESH_HOPS: usize = 3;
 
 /// 文書の最初の有効な refresh（標準: 最初に成功したものだけが効く）→ (待ち秒, 行き先の文字列)。
 /// 行き先の文字列は解決前（URL が無ければ None＝自分自身）
@@ -79,24 +81,28 @@ pub(crate) fn parse(input: &str) -> Option<(u64, Option<String>)> {
         return Some((time, None));
     }
     let mut url_string = &input[p..];
-    // `url` `=` の前置き（どれかが合わなければ「skip quotes」へ）
-    let mut matched = true;
-    for c in *b"url" {
-        if p < b.len() && b[p].eq_ignore_ascii_case(&c) {
-            p += 1;
-        } else {
-            matched = false;
-            break;
-        }
-    }
+    // `url` `=` の前置き（標準の手順 11）: `U` が合わなければ「skip quotes」へ。`U` の後の `R`・`L`・
+    // `=` が合わなければ「parse」へ（urlString は前置きを含む元のまま＝`update.html` を `pdate.html`
+    // にしない）
     let mut to_parse = false;
-    if matched {
-        skip_ws(&mut p);
-        if p >= b.len() || b[p] != b'=' {
-            to_parse = true; // 「parse」へ（urlString は前置きを含む元のまま）
-        } else {
-            p += 1;
+    if p < b.len() && b[p].eq_ignore_ascii_case(&b'u') {
+        p += 1;
+        for c in *b"rl" {
+            if p < b.len() && b[p].eq_ignore_ascii_case(&c) {
+                p += 1;
+            } else {
+                to_parse = true;
+                break;
+            }
+        }
+        if !to_parse {
             skip_ws(&mut p);
+            if p >= b.len() || b[p] != b'=' {
+                to_parse = true;
+            } else {
+                p += 1;
+                skip_ws(&mut p);
+            }
         }
     }
     if !to_parse {
@@ -162,6 +168,13 @@ mod tests {
         assert_eq!(p("1.5; url=/e"), some(1, "/e"), "小数部は読み捨てる");
         assert_eq!(p(".5;url=/f"), some(0, "/f"));
         assert_eq!(p("0;url"), some(0, "url"), "`=` が無ければ前置きごと URL");
+        // `U` で始まる相対 URL は前置きの途中で外れたら元のまま（2026-12-12 のレビュー Minor-1）
+        assert_eq!(p("0; update.html"), some(0, "update.html"));
+        assert_eq!(p("0;uk/index.html"), some(0, "uk/index.html"));
+        assert_eq!(p("0; uri.html"), some(0, "uri.html"));
+        assert_eq!(p("0;u"), some(0, "u"));
+        assert_eq!(p("0;ur"), some(0, "ur"));
+        assert_eq!(p("0;URL x"), some(0, "URL x"), "`=` が無い");
         assert_eq!(p("0; URL='/g"), some(0, "/g"), "閉じ引用符が無ければ末尾まで");
         assert_eq!(p("10"), Some((10, None)));
         assert_eq!(p("5;"), Some((5, None)));

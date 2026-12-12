@@ -134,7 +134,7 @@ impl Net for HostNet {
     }
 
     fn fetch_from(&self, url: &str, referrer: Option<&str>) -> Result<Response, NetError> {
-        self.fetch_request(&hal::Request { url, initiator: referrer, top_level: true, post: None })
+        self.fetch_request(&hal::Request { url, initiator: referrer, top_level: true, post: None, redirected_from: None })
     }
 
     /// 要求を送る（Referer・Origin・SameSite・POST・architecture/02 §6.6。規則は fetchmin）
@@ -164,7 +164,7 @@ impl Net for HostNet {
         let mut connector = self.connector();
         // 起点 URL が arm 済み top_url と byte 一致するときだけ対話 gate（architecture/02 §6.3）。
         self.net.begin_fetch(url);
-        let req = fetchmin::Req { url, initiator: r.initiator, top_level: r.top_level, post: r.post };
+        let req = fetchmin::Req { url, initiator: r.initiator, top_level: r.top_level, post: r.post, redirected_from: r.redirected_from };
         let res = fetchmin::fetch_req(
             &mut *self.net.state.borrow_mut(),
             &mut self.net.jar.borrow_mut(),

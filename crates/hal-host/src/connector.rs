@@ -222,6 +222,24 @@ pub(crate) mod tests {
         assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
     }
 
+    /// 受け取らないサーバへの大きな送信も期限で切れる（send 側の timeout も縮める）
+    #[test]
+    fn write_to_a_stalled_reader_is_cut_by_the_deadline() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            // accept して読まずに抱えたまま 20 秒
+            let s = l.accept();
+            std::thread::sleep(Duration::from_secs(20));
+            drop(s);
+        });
+        let mut c = HostConnector::new(build_tls_config(), Deadline::new(mono, 300));
+        let mut st = c.connect("127.0.0.1", port, false).unwrap();
+        let t = Instant::now();
+        assert_eq!(st.write_all(&vec![b'x'; 64 << 20]).err(), Some(StreamError::Timeout));
+        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    }
+
     /// 期限を過ぎてからの connect は試みない
     #[test]
     fn connect_after_the_deadline_is_refused() {

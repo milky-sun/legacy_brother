@@ -206,13 +206,13 @@ impl Net for AndroidNet {
     }
 
     fn fetch_from(&self, url: &str, referrer: Option<&str>) -> Result<Response, NetError> {
-        self.fetch_request(&hal::Request { url, initiator: referrer, top_level: true, post: None })
+        self.fetch_request(&hal::Request { url, initiator: referrer, top_level: true, post: None, redirected_from: None })
     }
 
     /// 要求を送る（Referer・Origin・SameSite・POST・architecture/02 §6.6。規則は fetchmin）
     fn fetch_request(&self, r: &hal::Request<'_>) -> Result<Response, NetError> {
         let url = r.url;
-        let req = fetchmin::Req { url, initiator: r.initiator, top_level: r.top_level, post: r.post };
+        let req = fetchmin::Req { url, initiator: r.initiator, top_level: r.top_level, post: r.post, redirected_from: r.redirected_from };
         // URL のクエリ以降は logcat に載せない（token 等の機微情報漏れ防止・レビュー Minor）。
         log::debug!("AndroidNet::fetch url={}", redact_query(url));
         let mut connector = self.connector();
@@ -287,7 +287,7 @@ fn run_fetch(
     Vec<RequestRecord>,
     u32,
 ) {
-    let req = fetchmin::Req { url, initiator: None, top_level: true, post: None };
+    let req = fetchmin::Req { url, initiator: None, top_level: true, post: None, redirected_from: None };
     run_fetch_req(state, jar, egress, connector, &req, mode)
 }
 
@@ -361,8 +361,8 @@ fn monotonic_ms() -> u64 {
 }
 
 /// unix 秒（fetchmin へ注入する時刻・rustls の TimeProvider と同一の源）。
-/// **壁時計の時刻源はこの 1 つ**（`AndroidClock` もこれを ms 化して使う。期限の単調な時計は別＝`monotonic_ms`。`libc::time` 以外の
-/// シンボルを増やさない＝下限 API19 の bionic シンボル照合をやり直さない・implement/37 §2.1）。
+/// **壁時計の時刻源はこの 1 つ**（`AndroidClock` もこれを ms 化して使う・implement/37 §2.1）。
+/// 取得の期限の単調な時計は別（`monotonic_ms`）。
 pub(crate) fn now_unix() -> u64 {
     // SAFETY: time(NULL) は現在の unix 時刻を返す（引数 NULL で戻り値のみ使用）。
     let t = unsafe { libc::time(core::ptr::null_mut()) };
@@ -526,7 +526,8 @@ fn resolve_and_connect(host: &str, port: u16, deadline: &Deadline) -> Result<i32
     Err(last_err)
 }
 
-/// 1 つの addrinfo に socket を作り、15s デッドラインで connect し、成否で recv/send タイムアウトを設定。
+/// 1 つの addrinfo に socket を作り、15 秒と全体の期限の残りの短い方で connect する（recv・send の
+/// timeout は TcpStream が 1 回ごとに設定する）。
 fn try_connect(node: &libc::addrinfo, deadline: &Deadline) -> Result<i32, StreamError> {
     // SAFETY: node のフィールドは getaddrinfo が設定した有効な値。
     let fd = unsafe { libc::socket(node.ai_family, node.ai_socktype, node.ai_protocol) };
@@ -1058,7 +1059,7 @@ mod tests {
             &mut egress,
             &mut log,
             &mut c,
-            &fetchmin::Req { url: "http://example.com/", initiator: None, top_level: true, post: None },
+            &fetchmin::Req { url: "http://example.com/", initiator: None, top_level: true, post: None, redirected_from: None },
             fetchmin::Mode::Normal,
         )
         .unwrap();
@@ -1084,7 +1085,7 @@ mod tests {
             &mut egress,
             &mut log,
             &mut c,
-            &fetchmin::Req { url: "gopher://example.com/", initiator: None, top_level: true, post: None },
+            &fetchmin::Req { url: "gopher://example.com/", initiator: None, top_level: true, post: None, redirected_from: None },
             fetchmin::Mode::Normal,
         )
         .unwrap_err();
@@ -1344,6 +1345,23 @@ mod tests {
         // 期限を過ぎてからの connect は試みない
         let mut c = AndroidConnector { tls_config: build_tls_config(), deadline: Deadline::new(monotonic_ms, 0) };
         assert_eq!(c.connect("127.0.0.1", port, false).err(), Some(StreamError::Timeout));
+    }
+
+    /// 受け取らないサーバへの大きな送信も期限で切れる（SO_SNDTIMEO も縮める）
+    #[test]
+    fn write_to_a_stalled_reader_is_cut_by_the_deadline() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let s = l.accept();
+            std::thread::sleep(std::time::Duration::from_secs(20));
+            drop(s);
+        });
+        let mut c = AndroidConnector { tls_config: build_tls_config(), deadline: Deadline::new(monotonic_ms, 300) };
+        let mut st = c.connect("127.0.0.1", port, false).unwrap();
+        let t = std::time::Instant::now();
+        assert_eq!(st.write_all(&alloc::vec![b'x'; 64 << 20]).err(), Some(StreamError::Timeout));
+        assert!(t.elapsed() < std::time::Duration::from_secs(3), "{:?}", t.elapsed());
     }
 
     /// AndroidNet の取得は全体の期限で包まれている（slow-drip の HTTP 応答を切る）

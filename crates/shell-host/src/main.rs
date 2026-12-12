@@ -614,6 +614,7 @@ impl EngineWorker {
                 initiator: referrer,
                 top_level: true,
                 post: Some((body, engine::FORM_URLENCODED)),
+                redirected_from: None,
             };
             return self.engine.load_request(&req, &self.net).map_err(|e| load_fail_message(e, true));
         }

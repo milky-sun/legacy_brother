@@ -194,6 +194,9 @@ pub struct FetchOptions<'a> {
     pub initiator: Option<&'a Url>,
     /// トップレベルの移動（文書の取得）か。CSS・画像は false（Lax の Cookie を別サイトへ送らない）
     pub top_level: bool,
+    /// 直前の hop の URL（文書が起こした自動の移動＝meta refresh の元）。Some なら hop 0 も
+    /// redirect の hop として egress の分類に掛け、redirect-taint もそこから数える
+    pub redirected_from: Option<&'a Url>,
 }
 
 /// Referer の値を hop ごとに決める（規則は呼び手＝fetchmin の `RefererPolicy`。httpmin は
@@ -274,8 +277,9 @@ pub fn fetch_with(
     if opts.initial_spec.is_some_and(|s| s.omit_credentials) {
         opts.jar = None;
     }
-    // 直前 hop の URL（egress 分類の from・hop 0 は None＝top-level ゆえ gate 対象外）
-    let mut prev: Option<Url> = None;
+    // 直前 hop の URL（egress 分類の from・hop 0 は None＝top-level ゆえ gate 対象外。ただし
+    // 文書が起こした自動の移動〔redirected_from〕は hop 0 から redirect の hop として分類する）
+    let mut prev: Option<Url> = opts.redirected_from.cloned();
     // method と body は redirect で変わる（Fetch §4.5 step 12）
     let mut method = opts.method;
     let mut body = opts.body;
