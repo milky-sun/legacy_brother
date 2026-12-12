@@ -40,7 +40,7 @@ use fetchmin::{
     RequestRecord,
 };
 use httpmin::spec::RequestSpec;
-use httpmin::{Connector, FetchError, FetchResponse, Stream, StreamError};
+use httpmin::{Connector, Deadline, FetchError, FetchResponse, Stream, StreamError};
 
 use rustls::client::UnbufferedClientConnection;
 use rustls::pki_types::{ServerName, UnixTime};
@@ -77,15 +77,26 @@ pub struct AndroidNet {
     /// 解釈と適用は `fetchmin::NetState`（`HostNet` と共有・T-04）。fetch ログは logcat にも
     /// 出す——観測窓が違う（アプリが落ちた後に読めるのは logcat だけ）。
     net: NetState<AndroidStorage>,
+    /// 1 回の取得の全体の期限（ms・既定 `httpmin::FETCH_DEADLINE_MS`。テストは縮める）
+    deadline_ms: u64,
 }
 
 impl AndroidNet {
+    /// 取得 1 回ぶんの Connector（全体の期限はここで始まる＝redirect の連鎖ぜんぶで 1 つ）
+    fn connector(&self) -> AndroidConnector {
+        AndroidConnector {
+            tls_config: self.tls_config.clone(),
+            deadline: Deadline::new(monotonic_ms, self.deadline_ms),
+        }
+    }
+
     /// TLS 設定を構築し、永続層から Cookie jar と egress policy を復元する
     /// （Session 生成時に 1 度・JNI create から呼ぶ）。
     pub fn new(store: AndroidStorage) -> Self {
         AndroidNet {
             tls_config: build_tls_config(),
             net: NetState::new(store, now_unix(), MAX_REQUEST_LOG),
+            deadline_ms: httpmin::FETCH_DEADLINE_MS,
         }
     }
 }
@@ -183,12 +194,7 @@ impl SessionNet for AndroidNet {
     }
     /// 再送（architecture/02 §6.4・意味論は `fetchmin::NetState::fetch_spec`＝`HostNet` と同一）。
     fn fetch_spec(&self, spec: &RequestSpec) -> Result<Response, NetError> {
-        let mut base = AndroidConnector {
-            tls_config: self.tls_config.clone(),
-        };
-        // 全体の期限（slow-drip 対策・規則は httpmin）
-        let mut connector =
-            httpmin::DeadlineConnector::new(&mut base, deadline_clock_ms, httpmin::FETCH_DEADLINE_MS);
+        let mut connector = self.connector();
         let res = self.net.fetch_spec(&mut connector, now_unix(), spec);
         Ok(to_hal_response(res.map_err(map_err)?))
     }
@@ -209,12 +215,7 @@ impl Net for AndroidNet {
         let req = fetchmin::Req { url, initiator: r.initiator, top_level: r.top_level, post: r.post };
         // URL のクエリ以降は logcat に載せない（token 等の機微情報漏れ防止・レビュー Minor）。
         log::debug!("AndroidNet::fetch url={}", redact_query(url));
-        let mut base = AndroidConnector {
-            tls_config: self.tls_config.clone(),
-        };
-        // 全体の期限（slow-drip 対策・規則は httpmin）
-        let mut connector =
-            httpmin::DeadlineConnector::new(&mut base, deadline_clock_ms, httpmin::FETCH_DEADLINE_MS);
+        let mut connector = self.connector();
         // このチェーンの起点 URL が arm 済み top_url と **byte 一致**するときだけ対話 gate を
         // 有効化する（architecture/02 §6.3）。`engine.load` は同じ url を `net.fetch` へ素通しするので
         // top-level のみに効き、サブリソース（CSS/画像・`load_image`）は非対話 strip になる。
@@ -347,16 +348,21 @@ fn disposition_str(d: Disposition) -> &'static str {
     }
 }
 
+/// 取得の全体の期限に使う単調な時計（ms・`clock_gettime(CLOCK_MONOTONIC)`）。壁時計（`time()`）だと
+/// 取得の途中の時刻合わせで期限が飛ぶ（2026-12-12 のレビュー Minor-2）。`clock_gettime` は bionic に
+/// API 1 からあり、API19 の sysroot でリンクして確かめた（下限 API19 の担保＝ビルド＋シンボル照合）
+fn monotonic_ms() -> u64 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: &mut ts は有効な timespec。clock_gettime は書き込むのみ。
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) } != 0 {
+        return 0;
+    }
+    (ts.tv_sec as u64).saturating_mul(1000).saturating_add(ts.tv_nsec as u64 / 1_000_000)
+}
+
 /// unix 秒（fetchmin へ注入する時刻・rustls の TimeProvider と同一の源）。
 /// **時刻源はこの 1 つ**（`AndroidClock` もこれを ms 化して使う——`libc::time` 以外の
 /// シンボルを増やさない＝下限 API19 の bionic シンボル照合をやり直さない・implement/37 §2.1）。
-/// 取得の全体の期限に使う時計（ms）。新しい bionic シンボルを足さないため既存の `time()`
-/// （秒・壁時計）を ms にする（AndroidClock と同じ理由・lib.rs）。秒の粒度と時計の飛びで期限が
-/// 最大 1 秒ずれる・時刻合わせで前後しうるが、目的（止まらない取得を切る）には足りる
-fn deadline_clock_ms() -> u64 {
-    now_unix().saturating_mul(1000)
-}
-
 pub(crate) fn now_unix() -> u64 {
     // SAFETY: time(NULL) は現在の unix 時刻を返す（引数 NULL で戻り値のみ使用）。
     let t = unsafe { libc::time(core::ptr::null_mut()) };
@@ -440,6 +446,8 @@ fn build_tls_config() -> Arc<ClientConfig> {
 
 struct AndroidConnector {
     tls_config: Arc<ClientConfig>,
+    /// この取得（redirect の連鎖ぜんぶ）の全体の期限。TCP の層の 1 回ごとの recv・send・connect で見る
+    deadline: Deadline,
 }
 
 impl Connector for AndroidConnector {
@@ -450,8 +458,8 @@ impl Connector for AndroidConnector {
         tls: bool,
     ) -> Result<Box<dyn Stream>, StreamError> {
         log::debug!("connect host={} port={} tls={}", host, port, tls);
-        let fd = resolve_and_connect(host, port)?;
-        let tcp = TcpStream { fd };
+        let fd = resolve_and_connect(host, port, &self.deadline)?;
+        let tcp = TcpStream { fd, deadline: self.deadline };
         if tls {
             Ok(Box::new(TlsStream::new(tcp, host, self.tls_config.clone())?))
         } else {
@@ -472,7 +480,7 @@ fn classify_socket_error() -> StreamError {
 }
 
 /// host を解決し、返ったアドレスへ順に TCP 接続する。最初に成功した fd を返す。
-fn resolve_and_connect(host: &str, port: u16) -> Result<i32, StreamError> {
+fn resolve_and_connect(host: &str, port: u16, deadline: &Deadline) -> Result<i32, StreamError> {
     // getaddrinfo の node/service は NUL 終端 C 文字列。service=ポート 10 進文字列で
     // 解決後の sockaddr にポートが載る（family ごとの手動パッチを避ける）。
     let host_c = to_cstring(host).ok_or(StreamError::Dns)?;
@@ -503,7 +511,7 @@ fn resolve_and_connect(host: &str, port: u16) -> Result<i32, StreamError> {
     while !ai.is_null() {
         // SAFETY: ai は getaddrinfo が張ったリンクリストの有効なノード（null 判定済み）。
         let node = unsafe { &*ai };
-        match try_connect(node) {
+        match try_connect(node, deadline) {
             Ok(fd) => {
                 // SAFETY: res は getaddrinfo 由来の有効なリスト先頭。
                 unsafe { libc::freeaddrinfo(res) };
@@ -519,17 +527,22 @@ fn resolve_and_connect(host: &str, port: u16) -> Result<i32, StreamError> {
 }
 
 /// 1 つの addrinfo に socket を作り、15s デッドラインで connect し、成否で recv/send タイムアウトを設定。
-fn try_connect(node: &libc::addrinfo) -> Result<i32, StreamError> {
+fn try_connect(node: &libc::addrinfo, deadline: &Deadline) -> Result<i32, StreamError> {
     // SAFETY: node のフィールドは getaddrinfo が設定した有効な値。
     let fd = unsafe { libc::socket(node.ai_family, node.ai_socktype, node.ai_protocol) };
     if fd < 0 {
         return Err(StreamError::Connect);
     }
-    match connect_with_timeout(fd, node.ai_addr, node.ai_addrlen) {
-        Ok(()) => {
-            set_socket_timeouts(fd);
-            Ok(fd)
+    let timeout_ms = match deadline.io_timeout_ms(SOCK_TIMEOUT_SECS as u64 * 1000) {
+        Ok(ms) => ms,
+        Err(e) => {
+            // SAFETY: fd は close 前の有効な socket。
+            unsafe { libc::close(fd) };
+            return Err(e);
         }
+    };
+    match connect_with_timeout(fd, node.ai_addr, node.ai_addrlen, timeout_ms) {
+        Ok(()) => Ok(fd),
         Err(e) => {
             // SAFETY: fd は close 前の有効な socket。
             unsafe { libc::close(fd) };
@@ -546,6 +559,7 @@ fn connect_with_timeout(
     fd: i32,
     addr: *const libc::sockaddr,
     addrlen: libc::socklen_t,
+    timeout_ms: u64,
 ) -> Result<(), StreamError> {
     // SAFETY: fd は有効な socket。F_GETFL/F_SETFL はフラグの取得・設定のみ。
     let orig_flags = unsafe { libc::fcntl(fd, libc::F_GETFL, 0) };
@@ -571,7 +585,7 @@ fn connect_with_timeout(
             revents: 0,
         };
         // SAFETY: pfd は 1 要素の有効な pollfd 配列。poll は revents を書き込むのみ。
-        let prc = unsafe { libc::poll(&mut pfd, 1, (SOCK_TIMEOUT_SECS * 1000) as libc::c_int) };
+        let prc = unsafe { libc::poll(&mut pfd, 1, timeout_ms.min(i32::MAX as u64) as libc::c_int) };
         if prc == 0 {
             return Err(StreamError::Timeout); // 期限超過（到達不能ホスト）
         }
@@ -604,25 +618,23 @@ fn connect_with_timeout(
     Ok(())
 }
 
-/// SO_RCVTIMEO / SO_SNDTIMEO を 15s に設定する（失敗は握り潰す＝タイムアウト無しで続行）。
-fn set_socket_timeouts(fd: i32) {
+/// 次の 1 回の recv（`SO_RCVTIMEO`）・send（`SO_SNDTIMEO`）の timeout を「15 秒と全体の期限の残りの
+/// 短い方」にする（期限を過ぎていれば Timeout）。設定の失敗は Io（timeout 無しで待ち続けない）
+fn set_io_timeout(fd: i32, opt: libc::c_int, deadline: &Deadline) -> Result<(), StreamError> {
+    let ms = deadline.io_timeout_ms(SOCK_TIMEOUT_SECS as u64 * 1000)?;
     let tv = libc::timeval {
-        tv_sec: SOCK_TIMEOUT_SECS as libc::time_t,
-        tv_usec: 0,
+        tv_sec: (ms / 1000) as libc::time_t,
+        tv_usec: ((ms % 1000) * 1000) as libc::suseconds_t,
     };
     let len = core::mem::size_of::<libc::timeval>() as libc::socklen_t;
-    for opt in [libc::SO_RCVTIMEO, libc::SO_SNDTIMEO] {
-        // SAFETY: fd は有効な socket、&tv は timeval・len はそのサイズ。setsockopt は値を読むのみ。
-        unsafe {
-            libc::setsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                opt,
-                &tv as *const libc::timeval as *const c_void,
-                len,
-            );
-        }
+    // SAFETY: fd は有効な socket、&tv は timeval・len はそのサイズ。setsockopt は値を読むのみ。
+    let rc = unsafe {
+        libc::setsockopt(fd, libc::SOL_SOCKET, opt, &tv as *const libc::timeval as *const c_void, len)
+    };
+    if rc != 0 {
+        return Err(StreamError::Io);
     }
+    Ok(())
 }
 
 /// 文字列を NUL 終端 C 文字列バイト列へ（内部 NUL があれば None＝不正 host）。
@@ -642,6 +654,7 @@ fn to_cstring(s: &str) -> Option<Vec<u8>> {
 
 struct TcpStream {
     fd: i32,
+    deadline: Deadline,
 }
 
 impl Drop for TcpStream {
@@ -653,6 +666,7 @@ impl Drop for TcpStream {
 
 impl Stream for TcpStream {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, StreamError> {
+        set_io_timeout(self.fd, libc::SO_RCVTIMEO, &self.deadline)?;
         // SAFETY: buf は有効な可変スライス、len はその長さ。recv は buf へ書き込むのみ。
         let n = unsafe {
             libc::recv(
@@ -670,6 +684,7 @@ impl Stream for TcpStream {
 
     fn write_all(&mut self, mut data: &[u8]) -> Result<(), StreamError> {
         while !data.is_empty() {
+            set_io_timeout(self.fd, libc::SO_SNDTIMEO, &self.deadline)?;
             // SAFETY: data は有効なスライス、len はその長さ。send は data を読むのみ。
             let n = unsafe {
                 libc::send(self.fd, data.as_ptr() as *const c_void, data.len(), 0)
@@ -922,7 +937,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         // getaddrinfo("127.0.0.1") は数値解決（DNS 不要）→ connect_with_timeout 成功経路。
-        let fd = resolve_and_connect("127.0.0.1", port).expect("listener へ接続成功");
+        let fd = resolve_and_connect("127.0.0.1", port, &Deadline::new(monotonic_ms, 60_000)).expect("listener へ接続成功");
         assert!(fd >= 0);
         // SAFETY: fd は resolve_and_connect が返した有効な socket。
         unsafe { libc::close(fd) };
@@ -936,7 +951,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         drop(listener);
         // 拒否は即時（ECONNREFUSED）で Timeout でなく Connect 側に落ちる。
-        let r = resolve_and_connect("127.0.0.1", port);
+        let r = resolve_and_connect("127.0.0.1", port, &Deadline::new(monotonic_ms, 60_000));
         assert!(r.is_err(), "閉じたポートは Err");
     }
 
@@ -1290,6 +1305,57 @@ mod tests {
 
     fn android_net(tag: &str) -> AndroidNet {
         AndroidNet::new(test_store(tag))
+    }
+
+    /// 少しずつ送り続けるサーバ（slow-drip）: `head` の後 20ms ごとに 1 バイト（相手が切るか 20 秒まで）
+    fn drip_server(head: &'static [u8]) -> u16 {
+        use std::io::Write;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { return };
+                std::thread::spawn(move || {
+                    let start = std::time::Instant::now();
+                    if s.write_all(head).is_err() {
+                        return;
+                    }
+                    while start.elapsed() < std::time::Duration::from_secs(20) {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        if s.write_all(b"x").is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    /// TLS の handshake を少しずつ送られても全体の期限で切れる（期限は TLS の下の TcpStream で見る＝
+    /// 2026-12-12 のレビュー Major-1）
+    #[test]
+    fn tls_handshake_drip_is_cut_by_the_deadline() {
+        let port = drip_server(b"\x16\x03\x03\x40\x00");
+        let mut c = AndroidConnector { tls_config: build_tls_config(), deadline: Deadline::new(monotonic_ms, 300) };
+        let t = std::time::Instant::now();
+        assert_eq!(c.connect("127.0.0.1", port, true).err(), Some(StreamError::Timeout));
+        assert!(t.elapsed() < std::time::Duration::from_secs(3), "{:?}", t.elapsed());
+        // 期限を過ぎてからの connect は試みない
+        let mut c = AndroidConnector { tls_config: build_tls_config(), deadline: Deadline::new(monotonic_ms, 0) };
+        assert_eq!(c.connect("127.0.0.1", port, false).err(), Some(StreamError::Timeout));
+    }
+
+    /// AndroidNet の取得は全体の期限で包まれている（slow-drip の HTTP 応答を切る）
+    #[test]
+    fn android_net_fetch_is_cut_by_the_deadline() {
+        let port = drip_server(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n");
+        let mut net = android_net("deadline");
+        net.deadline_ms = 300;
+        let t = std::time::Instant::now();
+        let r = net.fetch(&alloc::format!("http://127.0.0.1:{port}/"));
+        assert!(matches!(r, Err(NetError::Timeout)), "{r:?}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(3), "{:?}", t.elapsed());
     }
 
     /// 既存の state ディレクトリを**消さずに**開き直す（force-stop→再起動 相当）。

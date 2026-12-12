@@ -33,6 +33,8 @@ pub const MAX_REQUEST_LOG: usize = 256;
 pub struct HostNet {
     tls_config: Arc<rustls::ClientConfig>,
     net: NetState<HostStorage>,
+    /// 1 回の取得の全体の期限（ms・既定 `httpmin::FETCH_DEADLINE_MS`。テストは縮める）
+    deadline_ms: u64,
 }
 
 impl HostNet {
@@ -42,7 +44,16 @@ impl HostNet {
         HostNet {
             tls_config: build_tls_config(),
             net: NetState::new(state, now_unix(), MAX_REQUEST_LOG),
+            deadline_ms: httpmin::FETCH_DEADLINE_MS,
         }
+    }
+
+    /// 取得 1 回ぶんの Connector（全体の期限はここで始まる＝redirect の連鎖ぜんぶで 1 つ）
+    fn connector(&self) -> HostConnector {
+        HostConnector::new(
+            self.tls_config.clone(),
+            httpmin::Deadline::new(monotonic_ms, self.deadline_ms),
+        )
     }
 
     /// リロード（fresh でも検証を強制）。navigate 完了で shell が false に戻す
@@ -102,10 +113,7 @@ impl HostNet {
     /// request-spec forward: ログ済み/編集済み spec を再送する（architecture/02 §6.4・意味論は
     /// `fetchmin::NetState::fetch_spec`）。connector は実装内で調達（引数へ露出しない）。
     pub fn fetch_spec(&self, spec: &RequestSpec) -> Result<Response, NetError> {
-        let mut base = HostConnector::new(self.tls_config.clone());
-        // 全体の期限（slow-drip 対策・規則は httpmin）
-        let mut connector =
-            httpmin::DeadlineConnector::new(&mut base, monotonic_ms, httpmin::FETCH_DEADLINE_MS);
+        let mut connector = self.connector();
         let res = self
             .net
             .fetch_spec(&mut connector, now_unix(), spec)
@@ -153,10 +161,7 @@ impl Net for HostNet {
             self.net.cap_log();
             return r;
         }
-        let mut base = HostConnector::new(self.tls_config.clone());
-        // 全体の期限（slow-drip 対策・規則は httpmin）
-        let mut connector =
-            httpmin::DeadlineConnector::new(&mut base, monotonic_ms, httpmin::FETCH_DEADLINE_MS);
+        let mut connector = self.connector();
         // 起点 URL が arm 済み top_url と byte 一致するときだけ対話 gate（architecture/02 §6.3）。
         self.net.begin_fetch(url);
         let req = fetchmin::Req { url, initiator: r.initiator, top_level: r.top_level, post: r.post };
@@ -248,6 +253,23 @@ mod tests {
     fn test_net(tag: &str) -> HostNet {
         let dir = std::env::temp_dir().join(format!("lb_net_state_{tag}.{}", std::process::id()));
         HostNet::new(HostStorage::with_dir(dir).unwrap())
+    }
+
+    /// HostNet の取得は全体の期限で包まれている（slow-drip の HTTP 応答を期限で切る）
+    #[test]
+    fn host_net_fetch_is_cut_by_the_deadline() {
+        let port = crate::connector::tests::drip_server(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n",
+            std::time::Duration::from_millis(20),
+        );
+        let dir = std::env::temp_dir().join(format!("lb_net_state_deadline.{}", std::process::id()));
+        let mut net = HostNet::new(HostStorage::with_dir(dir.clone()).unwrap());
+        net.deadline_ms = 300;
+        let t = std::time::Instant::now();
+        let r = net.fetch(&format!("http://127.0.0.1:{port}/"));
+        assert!(matches!(r, Err(NetError::Timeout)), "{r:?}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(3), "{:?}", t.elapsed());
+        let _ = std::fs::remove_dir_all(&dir); // このテストが作った dir だけ
     }
 
     #[test]

@@ -943,7 +943,8 @@ fn egress_auto_follows_normally() {
     assert!(eg.gated.is_none());
 }
 
-// ---- 全体の期限（DeadlineConnector・slow-drip 対策） ----
+// ---- 全体の期限（Deadline）。slow-drip を切ることは OS の Connector の層で試す
+// （hal-host/src/connector.rs・hal-android/src/net.rs のテスト） ----
 
 std::thread_local! {
     static FAKE_NOW: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -953,67 +954,15 @@ fn fake_now() -> u64 {
     FAKE_NOW.with(|c| c.get())
 }
 
-/// 1 回の read で 1 バイトだけ返し、そのたびに時計を `step_ms` 進めるサーバ（slow-drip）
-struct DripConnector {
-    response: Vec<u8>,
-    step_ms: u64,
-    connects: usize,
-}
-
-struct DripStream {
-    data: Vec<u8>,
-    pos: usize,
-    step_ms: u64,
-}
-
-impl Stream for DripStream {
-    fn read(&mut self, buf: &mut [u8]) -> Result<usize, StreamError> {
-        FAKE_NOW.with(|c| c.set(c.get() + self.step_ms));
-        if self.pos >= self.data.len() || buf.is_empty() {
-            return Ok(0);
-        }
-        buf[0] = self.data[self.pos];
-        self.pos += 1;
-        Ok(1)
-    }
-    fn write_all(&mut self, _: &[u8]) -> Result<(), StreamError> {
-        Ok(())
-    }
-}
-
-impl Connector for DripConnector {
-    fn connect(&mut self, _: &str, _: u16, _: bool) -> Result<Box<dyn Stream>, StreamError> {
-        self.connects += 1;
-        Ok(Box::new(DripStream { data: self.response.clone(), pos: 0, step_ms: self.step_ms }))
-    }
-}
-
 #[test]
-fn deadline_cuts_a_slow_drip_server_and_spares_a_normal_one() {
-    let body = "x".repeat(500);
-    let response =
-        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_bytes();
-    // 1 バイトごとに 1 秒: socket の timeout（15 秒）には一度も掛からないが、全体の 60 秒で切る
+fn deadline_shrinks_the_io_timeout_and_expires() {
     FAKE_NOW.with(|c| c.set(1_000));
-    let mut drip = DripConnector { response: response.clone(), step_ms: 1_000, connects: 0 };
-    let mut dl = DeadlineConnector::new(&mut drip, fake_now, FETCH_DEADLINE_MS);
-    assert_eq!(fetch(&mut dl, "http://ex.jp/").err(), Some(FetchError::Timeout));
-    assert!(fake_now() <= 1_000 + FETCH_DEADLINE_MS + 1_000, "期限の直後で止まる: {}", fake_now());
-    // 同じ応答でも期限の内に届けば通る（1 バイト 1ms）
-    FAKE_NOW.with(|c| c.set(1_000));
-    let mut fast = DripConnector { response, step_ms: 1, connects: 0 };
-    let mut dl = DeadlineConnector::new(&mut fast, fake_now, FETCH_DEADLINE_MS);
-    assert_eq!(fetch(&mut dl, "http://ex.jp/").unwrap().body.len(), 500);
-}
-
-#[test]
-fn deadline_spans_the_whole_redirect_chain() {
-    // 各 hop は期限の内（約 40 秒）だが、2 つ目の hop の途中で連鎖ぜんぶの 60 秒を超える
-    let hop = b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n".to_vec();
-    let step = 40_000 / hop.len() as u64 + 1;
-    FAKE_NOW.with(|c| c.set(0));
-    let mut drip = DripConnector { response: hop, step_ms: step, connects: 0 };
-    let mut dl = DeadlineConnector::new(&mut drip, fake_now, FETCH_DEADLINE_MS);
-    assert_eq!(fetch(&mut dl, "http://ex.jp/").err(), Some(FetchError::Timeout));
-    assert_eq!(drip.connects, 2);
+    let d = Deadline::new(fake_now, FETCH_DEADLINE_MS);
+    assert_eq!(d.io_timeout_ms(15_000), Ok(15_000), "残りが長ければアイドルの timeout");
+    FAKE_NOW.with(|c| c.set(1_000 + FETCH_DEADLINE_MS - 2_000));
+    assert_eq!(d.io_timeout_ms(15_000), Ok(2_000), "残りが短ければ残りまで");
+    assert_eq!(d.remaining_ms(), Some(2_000));
+    FAKE_NOW.with(|c| c.set(1_000 + FETCH_DEADLINE_MS));
+    assert_eq!(d.io_timeout_ms(15_000), Err(StreamError::Timeout));
+    assert_eq!(d.remaining_ms(), None);
 }
