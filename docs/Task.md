@@ -51,7 +51,7 @@
 
 ### T-35 アドレスバーで URL でない文字は検索する（04_backlog「検索バー統合」）
 
-- status: `doing`
+- status: `done`
 - blockedBy: `—`
 - order: 3
 - 本文: 実用の第一歩。host は scheme 無しを https:// で補うだけ、Android は打った文字をそのまま navigate に渡していて `example.com` も開けなかった。解釈を `shellmin::address` に寄せて両 shell で使う（URL なら scheme を補い、それ以外は DuckDuckGo の HTML 版で検索）
@@ -109,4 +109,5 @@
 - 結果 2026-12-12: `Jar::set_withheld`・`CookieView.withheld`・`NetState::set_cookie_withheld`・HostNet と Android の SessionNet・`pagemin::parse_cookie_send_decision`（`about:cookie/withhold|send/<domain>/<name>`・percent-encode）・両 shell の `handle_cookie_decision`。テスト（Jar・page の往復・host の links・Android の傍受）。Jar の判定を外すと落ちる。①〜④ 済
 - レビュー 2026-12-12（65fc849）: **REQUEST_CHANGES**（Major 1・Minor 4・Nit 4）。M-1: shell-host の傍受・永続・HostNet と AndroidNet の転送・「送る」の綴りを改悪しても全テストが緑 → それぞれを通すテスト（Net の建て直しで残る・shell-host の worker で withhold と send・Android の send）を足し、7 つの改悪がどれも落ちることを確かめた。m-1: 再送（fetch_spec）が送らない Cookie を送った → 写しから外す（`Jar::drop_withheld`）。m-2: 保管していない Cookie の選択が見えなかった → 一覧に出して戻せる。m-3・m-4: 鍵が (domain, name) で path によらないこと・policy と鍵の違いを文書と UI に。Nit: 行の頭を tab に（host `!withhold` との衝突）・16 進でない `%+1` を拒む・要求ごとの clone をやめた・古い版で消えることを §6.2 に
 - 再レビュー 2026-12-12（3bade3b）: **APPROVE**（Major 0・Minor 1・Nit 3。改悪 14 件がどれも落ちると確認）。Minor-1: 再送の `drop_withheld` が名前だけで外し、送るべき同名の Cookie（`a.e.com` の host-only の sid）まで落とした → Jar と照らし、同じ名前・値で送らないにしていない Cookie を `host` へ送るなら残す（分からなければ外す）。Nit: テストの改行・`CookieView.stored` を足した（保管していない行に事実でない値を入れない）・見出しを「Cookie（保管中・送らないの選択）」に・再送で Deny の host の写しの Cookie も外す（§6.2）。①〜④ 済、⑤ 実機は未
+- 実機 2026-12-12（⑤）: 未実施。機体のポケットモード（近接センサー）が画面を数秒ごとに消し、タップを受けない（「手など覆っているものを外してください」の全面ダイアログ）。機体を表向きにしてセンサーを覆わない状態でやり直す。APK は 4c3c4c5 の前（f5538d6）で build・install 済み
 - SoT: architecture/02 §6.2
