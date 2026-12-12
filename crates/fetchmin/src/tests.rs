@@ -1668,5 +1668,16 @@ fn withheld_cookie_is_not_sent_and_persists() {
     assert_eq!(jar.header_for(&u).as_deref(), Some("pref=dark; sid=2"));
     // 永続の行を壊す名前は受け付けない
     jar.set_withheld("e.com", "a\tb", true);
-    assert!(!jar.is_withheld("e.com", "a\tb"));
+    assert!(!jar.is_withheld("e.com", "a\tb"));    // host `!withhold` の policy も送らないの行と混ざらない（行の頭は tab。レビュー n-1）
+    let mut j4 = Jar::new();
+    j4.set_policy("!withhold", CookiePolicy::Deny);
+    let mut j5 = Jar::new();
+    j5.load_policies(&j4.serialize_policies());
+    assert_eq!(j5.policy_list(), vec![(String::from("!withhold"), CookiePolicy::Deny)]);
+    // 再送の写し（`Cookie:` の値）から送らない名前を外す。Domain の Cookie は下位の host にも
+    jar.set_withheld("e.com", "sid", true);
+    assert_eq!(jar.drop_withheld("e.com", "sid=2; pref=dark").as_deref(), Some("pref=dark"));
+    assert_eq!(jar.drop_withheld("a.e.com", "pref=dark; sid=2").as_deref(), Some("pref=dark"));
+    assert_eq!(jar.drop_withheld("x.com", "sid=2").as_deref(), Some("sid=2"));
+    assert_eq!(jar.drop_withheld("e.com", "sid=2"), None);
 }

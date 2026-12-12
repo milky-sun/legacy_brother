@@ -101,9 +101,11 @@ pub struct Jar {
     withheld: BTreeSet<(String, String)>,
 }
 
-/// policy の blob で、送らない Cookie の行の頭（host に `!` は来ないので policy の行と混ざらない。
-/// これを知らない古い版は未知の token として読み飛ばす）
-const WITHHOLD_LINE: &str = "!withhold";
+/// policy の blob で、送らない Cookie の行の頭。policy の行は host で始まり tab では始まらないので
+/// 混ざらない（host `!withhold` もあり得るので `!` だけでは足りない）。古い版は行を trim してから
+/// 読むので、host `!withhold`・未知の token として読み飛ばす（ただし古い版で policy を変えると blob を
+/// 書き直し、送らない選択は消える＝architecture/02 §6.2）
+const WITHHOLD_LINE: &str = "\t!withhold";
 
 impl Default for Jar {
     fn default() -> Self {
@@ -139,6 +141,21 @@ impl Jar {
     /// 送らないと選んだ Cookie か
     pub fn is_withheld(&self, domain: &str, name: &str) -> bool {
         self.withheld.contains(&(domain.to_string(), name.to_string()))
+    }
+
+    /// `Cookie:` の値（`a=1; b=2`）から、`host` への要求で送らないと選んだ名前を外す（再送＝
+    /// `fetch_spec` の hop 0 は記録した時点の写しなので、Jar を通らない）。全部外れたら None
+    pub fn drop_withheld(&self, host: &str, header: &str) -> Option<String> {
+        let kept: Vec<&str> = header
+            .split(';')
+            .map(str::trim)
+            .filter(|pair| {
+                let name = pair.split_once('=').map_or(*pair, |(n, _)| n);
+                !self.withheld.iter().any(|(d, n)| n == name && (host == d || domain_match(host, d)))
+            })
+            .filter(|pair| !pair.is_empty())
+            .collect();
+        (!kept.is_empty()).then(|| kept.join("; "))
     }
 
     /// fetch 前に呼ぶ（失効フィルタ・Max-Age 変換・last_access の基準時刻）
@@ -262,6 +279,22 @@ impl Jar {
                 session: c.expiry_unix.is_none(),
                 withheld: self.withheld.contains(&(c.domain.clone(), c.name.clone())),
             })
+            // 送らないと選んだが今は保管していない Cookie（session の Cookie が再起動で消えた、など）も
+            // 出す（戻す手段を失わない）。path は空＝保管していない印
+            .chain(
+                self.withheld
+                    .iter()
+                    .filter(|(d, n)| !self.cookies.iter().any(|c| c.domain == *d && c.name == *n))
+                    .map(|(d, n)| CookieView {
+                        domain: d.clone(),
+                        name: n.clone(),
+                        path: String::new(),
+                        secure: false,
+                        http_only: false,
+                        session: true,
+                        withheld: true,
+                    }),
+            )
             .collect()
     }
 
@@ -358,7 +391,7 @@ impl Jar {
                     && domain_match_cookie(c, &url.host)
                     && path_match(&url.path, &c.path)
                     && same_site_allows(c.same_site, ctx)
-                    && !withheld.contains(&(c.domain.clone(), c.name.clone()))
+                    && (withheld.is_empty() || !withheld.iter().any(|(d, n)| *d == c.domain && *n == c.name))
             })
             .collect();
         if matched.is_empty() {

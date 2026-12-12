@@ -737,6 +737,44 @@ mod tests {
         );
     }
 
+    /// 送らない選択は Net を建て直しても残り、通常の取得にも再送（fetch_spec）にも付かない（T-38）
+    #[test]
+    fn withheld_cookie_persists_and_is_not_resent() {
+        let echo = || -> Handler {
+            Box::new(|req: &str| {
+                let cookie = req.lines().find(|l| l.to_ascii_lowercase().starts_with("cookie:")).unwrap_or("(no cookie)");
+                body_resp("Cache-Control: no-store\r\n", cookie)
+            })
+        };
+        let (base, _) = spawn_server(vec![
+            Box::new(|_| {
+                String::from(
+                    "HTTP/1.1 200 OK\r\nSet-Cookie: sid=1; Path=/; Max-Age=3600\r\n\
+                     Cache-Control: no-store\r\nContent-Length: 2\r\n\r\nok",
+                )
+            }),
+            echo(),
+            echo(),
+            echo(),
+        ]);
+        let dir = std::env::temp_dir().join(format!("lb_net_state_cookie_withhold.{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let spec = {
+            let net = HostNet::new(HostStorage::with_dir(dir.clone()).unwrap());
+            net.fetch(&format!("{base}/set")).unwrap();
+            let res = net.fetch(&format!("{base}/echo")).unwrap();
+            assert!(String::from_utf8_lossy(&res.body).contains("sid=1"));
+            net.set_cookie_withheld("127.0.0.1", "sid", true);
+            net.request_log().last().unwrap().spec.clone().unwrap()
+        };
+        let net2 = HostNet::new(HostStorage::with_dir(dir).unwrap());
+        assert!(net2.cookie_views().iter().any(|v| v.name == "sid" && v.withheld), "選択が永続する");
+        let res = net2.fetch(&format!("{base}/echo")).unwrap();
+        assert_eq!(String::from_utf8_lossy(&res.body), "(no cookie)");
+        let res = net2.fetch_spec(&spec).unwrap();
+        assert_eq!(String::from_utf8_lossy(&res.body), "(no cookie)", "記録した時点の写しの再送でも送らない");
+    }
+
     // ---- request-spec forward（architecture/02 §6.4）: fetch_spec 再送 E2E ----
 
     #[test]

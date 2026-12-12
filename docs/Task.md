@@ -102,6 +102,7 @@
 - blockedBy: `—`
 - order: 6
 - 本文: user の裁定（2026-12-12）「既定は普通のブラウザと同じ。ただし利用者が望めば送る Cookie を選べる」。サイトごとの Cookie の可否（about:cookies の許可・拒否・session）と宛先ごとの egress（常に外して行く）はあったが、Cookie を 1 つずつ選べなかった。about:cookies の保管中の Cookie に「送らない」「送る」のリンクを置き、送らない Cookie はどの要求（リンク・redirect・meta refresh・CSS・画像）にも付けない（保管と更新は続ける）
-- 受入: ①Jar が送らない Cookie を付けない・保管と更新は続く・戻せば付く ②選択の永続（policy の blob の `!withhold` 行・古い版は未知の行として読み飛ばす）③about:cookies のリンクが押せる（Frame.links）・両 shell が傍受して Net へ届く ④check.sh ⑤実機で 1 つ送らないにして、その Cookie だけ付かないことをサーバの受信ログで
+- 受入: ①Jar が送らない Cookie を付けない・保管と更新は続く・戻せば付く ②選択の永続（policy の blob の `\t!withhold` 行・古い版は未知の行として読み飛ばす）③about:cookies のリンクが押せる（Frame.links）・両 shell が傍受して Net へ届く ④check.sh ⑤実機で 1 つ送らないにして、その Cookie だけ付かないことをサーバの受信ログで
 - 結果 2026-12-12: `Jar::set_withheld`・`CookieView.withheld`・`NetState::set_cookie_withheld`・HostNet と Android の SessionNet・`pagemin::parse_cookie_send_decision`（`about:cookie/withhold|send/<domain>/<name>`・percent-encode）・両 shell の `handle_cookie_decision`。テスト（Jar・page の往復・host の links・Android の傍受）。Jar の判定を外すと落ちる。①〜④ 済
+- レビュー 2026-12-12（65fc849）: **REQUEST_CHANGES**（Major 1・Minor 4・Nit 4）。M-1: shell-host の傍受・永続・HostNet と AndroidNet の転送・「送る」の綴りを改悪しても全テストが緑 → それぞれを通すテスト（Net の建て直しで残る・shell-host の worker で withhold と send・Android の send）を足し、7 つの改悪がどれも落ちることを確かめた。m-1: 再送（fetch_spec）が送らない Cookie を送った → 写しから外す（`Jar::drop_withheld`）。m-2: 保管していない Cookie の選択が見えなかった → 一覧に出して戻せる。m-3・m-4: 鍵が (domain, name) で path によらないこと・policy と鍵の違いを文書と UI に。Nit: 行の頭を tab に（host `!withhold` との衝突）・16 進でない `%+1` を拒む・要求ごとの clone をやめた・古い版で消えることを §6.2 に
 - SoT: architecture/02 §6.2

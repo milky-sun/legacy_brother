@@ -695,9 +695,9 @@ impl EngineWorker {
         self.navigate(&top, width, scale)
     }
 
-    /// cookie ポリシー決定（`about:cookie/<policy>/<host>` リンク由来・architecture/02 §6.2）。
-    /// `rest` = `<policy_token>/<host>`（policy token に '/' 無し・host に '/' 無し＝urlmin
-    /// 検証済ゆえ split_once('/') で健全に分解できる）。設定後 about:cookies を再描画する。
+    /// cookie の決定（architecture/02 §6.2）。`rest` は `<policy_token>/<request host>`（policy・鍵は
+    /// request host）か `withhold|send/<domain>/<name>`（送らない・鍵は Cookie の (domain, name)＝Jar の
+    /// 照合と同じ。percent-encode）。綴りの解釈は pagemin。設定後 about:cookies を再描画する。
     fn handle_cookie_decision(
         &mut self,
         rest: &str,
@@ -2466,6 +2466,25 @@ mod tests {
             vec![(String::from("e.com"), hal_host::CookiePolicy::Deny)],
             "policy が設定される"
         );
+    }
+
+    /// 「送らない」「送る」のリンクを傍受して Net へ届け、一覧へ戻る（T-38 のレビュー M-1）
+    #[test]
+    fn worker_cookie_withhold_and_send_reach_net() {
+        let _p = TestProfile::new("lb_shell_cookie_withhold");
+        let mut w = _p.worker();
+        let withheld = |w: &EngineWorker| {
+            w.net.cookie_views().iter().filter(|v| v.withheld).map(|v| (v.domain.clone(), v.name.clone())).collect::<Vec<_>>()
+        };
+        let ev = w.handle_cookie_decision("withhold/e.com/sid%20x", 800, 1.0).expect("rendered");
+        match ev {
+            UserEvent::Rendered { page_url, .. } => assert_eq!(page_url, "about:cookies"),
+            _ => panic!("expected Rendered"),
+        }
+        assert_eq!(withheld(&w), vec![(String::from("e.com"), String::from("sid x"))]);
+        w.handle_cookie_decision("send/e.com/sid%20x", 800, 1.0);
+        assert!(withheld(&w).is_empty(), "「送る」で戻る");
+        assert!(w.net.cookie_policy_list().is_empty(), "policy の決定とは別");
     }
 
     #[test]

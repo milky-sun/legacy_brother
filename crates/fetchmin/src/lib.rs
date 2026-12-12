@@ -730,6 +730,12 @@ pub fn fetch_spec(
     // cache 検証子を除去した clone を送る（cache 迂回ゆえ無意味・空 304 を避ける）
     let mut cleaned = spec.clone();
     cleaned.headers.retain(|h| h.source != Source::Conditional);
+    // 送らないと選んだ Cookie は再送でも送らない（記録した時点の写しに残っていても。T-38）
+    let host = cleaned.url.host.clone();
+    for h in cleaned.headers.iter_mut().filter(|h| h.source == Source::Cookie) {
+        h.value = jar.drop_withheld(&host, &h.value).unwrap_or_default();
+    }
+    cleaned.headers.retain(|h| h.source != Source::Cookie || !h.value.is_empty());
     let url = httpmin::spec::request_url(&cleaned);
 
     let mut capture = SpecCapture::default();

@@ -1594,6 +1594,17 @@ mod tests {
         );
     }
 
+    /// 送らない選択が Jar へ届き、開き直しても残る（保管していない Cookie も一覧に出る。T-38）
+    #[test]
+    fn cookie_withhold_is_forwarded_and_persisted() {
+        let net = android_net("cookie_withhold");
+        net.set_cookie_withheld("e.jp", "sid", true);
+        let again = reopen_android_net("cookie_withhold");
+        assert!(again.cookie_views().iter().any(|v| v.domain == "e.jp" && v.name == "sid" && v.withheld));
+        again.set_cookie_withheld("e.jp", "sid", false);
+        assert!(reopen_android_net("cookie_withhold").cookie_views().is_empty(), "「送る」も永続する");
+    }
+
     /// 保管 cookie のサマリが読める（`about:cookies` の情報表示・**値は含めない**）。
     #[test]
     fn cookie_views_expose_metadata_without_values() {

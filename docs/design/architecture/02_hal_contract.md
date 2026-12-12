@@ -241,7 +241,7 @@ freshness・egress 分類はすべて既に no_std 純粋計算（fetchmin）で
 - enforce 点は `fetchmin::Jar` の送出（`cookie_header`）と受理（`store_from`）の前段。`Deny` は送らず受け取らない。`SessionOnly` は将来の期限を持つ cookie を session cookie に落とす（削除の指示は従う）。
 - 永続は fetchmin の `StateStore`（`COOKIE_POLICY_KEY`）。操作 UI は内部ページ `about:cookies`（両 shell 共通・`pagemin`）。
 
-- **送る Cookie を 1 つずつ選ぶ**（2026-12-12・T-38・user の裁定）: `about:cookies` の保管中の Cookie に「送らない」「送る」（`about:cookie/withhold|send/<domain>/<name>`）。送らない Cookie（domain, name）は `Jar` がどの要求にも付けない（リンク・redirect・meta refresh・サブリソース）。保管と Set-Cookie による更新は続け、戻せば次の要求から付く。永続は policy の blob の `!withhold\t<domain>\t<name>` 行（古い版は未知の token として読み飛ばす）。既定（何も選ばない）は普通のブラウザと同じ
+- **送る Cookie を 1 つずつ選ぶ**（2026-12-12・T-38・user の裁定）: `about:cookies` の保管中の Cookie に「送らない」「送る」（`about:cookie/withhold|send/<domain>/<name>`）。送らない Cookie は `Jar` がどの要求にも付けない（リンク・redirect・meta refresh・サブリソース）。about:network の再送（`fetch_spec`）も、記録した時点の写しから送らない名前を外して送る。鍵は Cookie の (domain, name)＝Jar の照合と同じ鍵で、同じ domain・名前の Cookie は path によらずまとめて選ぶ。保管と Set-Cookie による更新は続け、戻せば次の要求から付く。今は保管していない Cookie の選択（session の Cookie が再起動で消えた、など）も一覧に出して戻せる。永続は policy の blob の `\t!withhold\t<domain>\t<name>` 行（行の頭は tab＝host で始まる policy の行と混ざらない。古い版は trim して未知の token として読み飛ばすが、古い版で policy を変えると blob を書き直し、送らない選択は消える）。既定（何も選ばない）は普通のブラウザと同じ
 
 ### 6.3 egress 同意 — cross-site へ追跡データを運ぶ redirect を止める [2026-12-5-site-policy]
 

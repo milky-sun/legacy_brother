@@ -2736,6 +2736,8 @@ mod tests {
         assert_eq!(*h.withheld.borrow(), vec![(String::from("e.jp"), String::from("sid x"), true)]);
         assert!(hrefs(&s).contains(&link), "一覧へ戻る");
         assert!(h.policies.borrow().is_empty(), "policy の決定とは別");
+        assert_eq!(s.navigate("about:cookie/send/e.jp/sid%20x", 320, 1.0), CODE_OK);
+        assert_eq!(h.withheld.borrow().last(), Some(&(String::from("e.jp"), String::from("sid x"), false)));
     }
 
     /// 決定リンクの傍受＝policy を **enforce キー（request host）** で設定し、一覧へ戻る。

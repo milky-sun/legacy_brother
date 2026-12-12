@@ -1,8 +1,9 @@
 //! `about:cookies` — per-host の cookie 可否設定と保管 cookie 一覧（architecture/02 §6.2）。
 //!
-//! **操作対象は request host**（policy の enforce キーと同一）。cookie 一覧の `domain`
-//! （Set-Cookie の Domain 属性）は**情報表示のみ**で actionable にしない——別キー空間ゆえ
-//! 「domain を拒否」しても実 request host へは効かず under-enforcement になる。
+//! **policy の操作対象は request host**（policy の enforce キーと同一）。cookie 一覧の `domain`
+//! （Set-Cookie の Domain 属性）で policy は操作しない——別キー空間ゆえ「domain を拒否」しても
+//! 実 request host へは効かず under-enforcement になる。**送らない（T-38）の鍵は Cookie の
+//! (domain, name)**＝Jar が送るかを照合するのと同じ鍵（path によらずまとめる）。
 //! 値は決して出さない（診断ページに秘密を晒さない）。
 
 use alloc::format;
@@ -88,8 +89,11 @@ fn pct_decode(s: &str) -> Option<String> {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' {
-            let hex = core::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
+            let hex = b.get(i + 1..i + 3)?;
+            if !hex.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            out.push(u8::from_str_radix(core::str::from_utf8(hex).ok()?, 16).ok()?);
             i += 3;
         } else {
             out.push(b[i]);
@@ -181,7 +185,10 @@ pub fn cookies_page(
     // 保管中の cookie 一覧（値は伏せる・domain/name/path/フラグのみ）。1 つずつ送るか送らないかを
     // 選べる（T-38・user の裁定 2026-12-12「既定は普通のブラウザと同じ・利用者が送る Cookie を選べる」）
     body.push_str("<h2>保管中の Cookie</h2>");
-    body.push_str("<p>「送らない」にした Cookie は、保管と更新は続けますが、どの要求にも付けません。</p>");
+    body.push_str(
+        "<p>「送らない」にした Cookie は、保管と更新は続けますが、どの要求（再送を含む）にも付けません。\
+         同じサイト・同じ名前の Cookie は path によらずまとめて選びます。</p>",
+    );
     if views.is_empty() {
         body.push_str("<p>まだありません。</p>");
     } else {
@@ -200,12 +207,15 @@ pub fn cookies_page(
             } else {
                 ("", COOKIE_WITHHOLD, "送らない")
             };
+            let place = if v.path.is_empty() {
+                String::from("（今は保管していません）")
+            } else {
+                format!("（path {}）{}", escape_html(&v.path), escape_html(flags.trim()))
+            };
             body.push_str(&format!(
-                "<li>{state}{} = {}（path {}）{} <a href=\"{COOKIE_PREFIX}{tok}/{}/{}\">{label}</a></li>",
+                "<li>{state}{} = {}{place} <a href=\"{COOKIE_PREFIX}{tok}/{}/{}\">{label}</a></li>",
                 escape_html(&v.domain),
                 escape_html(&v.name),
-                escape_html(&v.path),
-                escape_html(flags.trim()),
                 pct_encode(&v.domain),
                 pct_encode(&v.name),
             ));
@@ -233,6 +243,16 @@ mod tests {
             session: true,
             withheld: false,
         }
+    }
+
+    /// 「送る」の綴りは送らないを解く（false）。保管していない送らない Cookie も出る（T-38 のレビュー）
+    #[test]
+    fn send_link_parses_to_false_and_orphans_are_listed() {
+        assert_eq!(parse_cookie_send_decision("send/e.jp/sid"), Some((false, "e.jp".to_string(), "sid".to_string())));
+        assert_eq!(parse_cookie_send_decision("withhold/e.jp/%+1"), None, "16 進でない綴り");
+        let orphan = CookieView { path: String::new(), withheld: true, ..view("e.jp", "sid") };
+        let page = cookies_page(&[], &[orphan], &[]);
+        assert!(page.contains("今は保管していません") && page.contains("about:cookie/send/e.jp/sid"), "{page}");
     }
 
     /// 保管中の Cookie に「送らない」「送る」のリンクが出て、綴りが往復する（T-38）
