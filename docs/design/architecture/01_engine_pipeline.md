@@ -97,7 +97,7 @@ flowchart LR
   - 残余: 基底がパースできないページでは同一ページアンカー（`#foo`）が落ちる（`make_link` が生の `final_url` を持たないため・[`backlog`](../roadmap/04_backlog.md)）。
 - **同一ページ内アンカー（`#foo`）**: engine が `collect_links` で pure fragment リンクを分類し、`id`/`<a name>` を持つ要素のページ Y を解決して `LinkArea.anchor_y` に載せる（§8）。shell はヒットテストで得た `anchor_y` へ**再フェッチせず絶対スクロール**する。未登録アンカー・bare `#` は無視。別ページの `path#foo` は path へ navigate（fragment ドロップ・cross-page スクロールは [`backlog`](../roadmap/04_backlog.md)）。shell 実装＝host（`shell-host` `ClickAction::Anchor`）／Android（`hal-android` `hit_anchor`→JNI `hitAnchor`→`EngineThread.scrollTo` 絶対スクロール・device 検証済 2026-07-22・[`implement/24`](../../implement/24_anchor_android_plan.md)）。
 
-## 8. engine API [2026-7-17-render-pipeline][2026-7-21-images][2026-7-21-in-page-anchor][2026-7-21-nav-shell][2026-12-5-lazy-resources][2026-12-12-viewport-render]
+## 8. engine API [2026-7-17-render-pipeline][2026-7-21-images][2026-7-21-in-page-anchor][2026-7-21-nav-shell][2026-12-5-lazy-resources][2026-12-12-viewport-render][2026-12-5-forms-referer]
 
 🔗依存: hal-boundary（Net/FontProvider を借りる）; url-resolution（基底 URL の解決）
 
@@ -106,6 +106,7 @@ flowchart LR
 hal-android はメモリ制約で保持せず再フェッチする＝[`roadmap/02`](../roadmap/02_android_port.md) の意図的差）:
 
 - **`load(url, hal) -> Result<Document>`**: フェッチ（外部 CSS）＋パース。**画像（`<img src>`・`<video poster>`）は取得しない**（§9）。**Document** は最終 URL（リダイレクト後＝相対解決の基底）・タイトル（`<title>`、無ければ URL）・DOM・スタイル入力・**画像ストア**（デコード済み RGBA 本体〔`images`〕＋「dom index→store index」表〔`image_refs`〕・load 直後は空）と、**画像取得の会計**（「絶対 URL→store index」表 `loaded_by_url`〔`None`＝取得失敗を記録して再試行しない〕・デコード済みバイトの累計 `decoded_bytes`）を保持する。
+- **`load_from(url, referrer, hal)` / `load_request(&hal::Request, hal)`**（2026-12-12・§10）: 要求を起こした文書の URL（参照元）や POST の body を添えた load。`load` は参照元なしの GET。文書の CSS・画像は、その文書を `initiator` にした**トップレベルでない**要求で取る（Referer・SameSite の判定は Net 実装・[`02 §6.6`](02_hal_contract.md)）。`Document.post_result`＝フォームの送信（POST）の結果か（shell は戻る・再読み込みで取り直さない）。`Document.serial`＝文書ごとの通し番号（§10 の `ControlRef` と組）。
 - **`load_image(document, node, hal)` / `load_all_images(document, hal)`**: 指定の `<img>`（または全画像と poster）を取得・デコードして画像ストアへ入れる。同じ URL は 1 回しか取得しない。上限（ユニーク URL 数 `MAX_IMAGE_FETCHES`・デコード総量 `MAX_DECODED_IMAGE_BYTES`）は取得の累積に掛かり、失敗も試行数に数える。取得とデコードはここで済ませ、render の純粋性を保つ。
 - **`image_manifest(document) -> Vec<ResourceCandidate>`**: 画像の候補（種別・絶対 URL・dom node）を**取得せずに**列挙する。絶対化できない候補は載らない。取得したかどうかに依らず全部を返し、どれを取るかの判断は shell のポリシー（[`02 §6.5`](02_hal_contract.md)）が持つ。
 - **`layout_page(document, CSS 幅, 表示スケール) -> Page`**（両 shell の主経路・§6）: スタイル解決・レイアウト・ディスプレイリスト（倍率を掛けた後）まで行い、**画素は描かない**。**Page** ＝ディスプレイリスト・物理 px の幅と高さ（1 以上・`MAX_LAYOUT_HEIGHT_PX` で切る）・リンク領域・動画オーバーレイ矩形・未取得画像の領域・truncated（レイアウトの高さの上限で切ったか）・**画像ストアの写し**。画像ストアは 1 枚ずつ `Arc` に入れてあり（`Document::images: Vec<Arc<RgbaImage>>`）、写しは `Arc` の複製だけで画素を複写しない。当たり判定 `image_at` は `Page` が持ち、`Frame` は委譲する（両 shell の定義は 1 か所）。画像の取得・幅の変更のときは `layout_page` をやり直し、shell は今の scrollY のまま帯を描き直す。
@@ -127,6 +128,20 @@ hal-android はメモリ制約で保持せず再フェッチする＝[`roadmap/0
 - **URL は DOM が正**: 画像要求の事前表は持たない。URL は node から都度引いて絶対化し、寸法は layout が属性を読む（冗長な表を持たず整合が崩れない）。layout の placeholder 化の条件と engine の取得可否は同じ判定を使う（片方だけ直すと「押しても反応しない placeholder」ができる）。URL が解決できない画像は取得失敗として記録し、alt へ落とす。
 - **shell の配線**: タップの解決順は **link → video → image**。リンク内の `<img>` はリンクが優先する（遷移）。裸の `<img>` の placeholder をタップするとその 1 枚だけを取得して再 render する（Android は scroll 位置を保ち、動画の重ね表示は作り直さず位置だけ追従させる）。`<video poster>` は `load_all_images` でだけ取得する（裸の動画のタップは再生を優先）。
 - **残り（backlog）**: placeholder の caption に alt を出す（今は固定の「画像」）／上限に達して取得できない placeholder を見分けられるようにする／リンク内 placeholder の取得手段（長押しなど）／スクロール域だけの自動取得と、取得済み画像の破棄・再取得（ビューポート描画）。
+
+## 10. フォーム [2026-12-5-forms-referer]
+
+> 昇格 2026-12-12（旧 roadmap/27 の `forms-get`・`forms-post`・T-28・user が T-28-3 の A を承認）。設計時の比較・レビューの経過の全文は commit `2ef7767` 時点の `docs/design/roadmap/27_forms_referer.md` と [`docs/Task.md`](../../Task.md) T-28。送出（POST・Referer・Origin・SameSite）の規則は [`02 §6.6`](02_hal_contract.md)。未実装の残りは [`roadmap/04_backlog`](../roadmap/04_backlog.md)「フォームの残り」。
+
+engine は部品を描き、値を持ち、送信の形（URL か URL と body）を決める。入力の UI（IME）と移動は shell が持つ。
+
+- **部品の layout**: `input`（text 系・password・submit・button/reset・checkbox・radio）・`button`・`select` を置換インラインの箱にする（hidden・image・file は出さない。button の中身・select の option は流さない）。描画は既存の `BlockBox`（枠と背景）と `TextRun`（値・文言・灰色の placeholder）で、paint は無改変。文字入力の幅は `size` 属性（既定 20・上限 200）の文字数×font-size の半分。当たり判定は `Page.controls`・`Page::control_at`。
+- **値は DOM の属性に持つ**（`value`・`checked`・option の `selected`）。readonly は変えない・`maxlength` は文字数で切る。
+- **API**（`crates/engine/src/forms.rs`）: `activate_control(doc, ControlRef) -> ControlAction`（EditText／Choose／Changed／Navigate(URL)／Post{url, body}／Unsupported／None）・`set_control_value`・`select_option`・`submit_form`（Enter＝implicit submission）。`ControlRef{doc: serial, node}` は文書を跨ぐと効かない（読込中・戻った後に古い node が別の要素へ届かない）。操作の解釈（選択は押すたびに次へ・文字の確定と送信）は両 shell 共通の `shellmin::press_control`・`commit_text`（`FormStep`）。
+- **entry list**（HTML §4.10.21.4 の必要な部分）: name の無い部品・disabled（fieldset の disabled を含む）は除く・checkbox/radio は checked だけ（value 既定 on）・送信ボタンは押したものだけ・select は選ばれた option の value か文字。
+- **送信の形**（HTML §4.10.22.3）: `formmethod`・`formaction`・`formenctype` は form に勝つ。不正な method は GET。GET は action の query を urlencoded で置き換えて移動。POST は action の URL のまま body に urlencoded（`FORM_URLENCODED`＝`application/x-www-form-urlencoded`・charset なし）。`method=dialog`・`multipart/form-data`・`text/plain`・http(s) 以外の action（`javascript:` など）・**https の文書から http への POST** は `Unsupported`。符号化は UTF-8 だけ（文書の文字コードで送る符号化器は持たない＝backlog）。
+- **implicit submission**（HTML §4.10.21.2）: Enter は既定ボタン（最初の送信ボタン）を押したのと同じ（disabled なら送らない・画像の既定ボタンは `Unsupported`）。既定ボタンが無ければ、送信を妨げる欄（text 系。color・range を除く）が 1 つのときだけ送る。
+- **shell**: host はクリックの判定をリンク → 部品 → 画像の順にし、文字入力を押すとキー入力をその欄へ向ける（Enter で送信・Esc で終える）。Android は文字入力でダイアログ（送信／OK／取消・IME の確定も送信）。GET の送信はリンクと同じ移動の経路（履歴・egress の gate・参照元）。POST の扱い（body を Java へ渡さない・戻る・再読み込みで再送しない）は [`02 §6.6`](02_hal_contract.md)。
 
 ## 参考文献
 

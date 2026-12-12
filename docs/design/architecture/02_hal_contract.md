@@ -17,7 +17,7 @@ OS 依存は 2 種類あり、混ぜない:
 
 | trait | 契約 | 用途 |
 |---|---|---|
-| `Net` | `fetch(url) -> Result<Response>`。Response ＝ 本文バイト列＋**最終 URL**（リダイレクト後）＋Content-Type。Error 型は DNS/接続/TLS/timeout を区別し、egress 同意で止めたことを `EgressBlocked` で伝える（§6.3） | ページ・外部 CSS の取得。最終 URL は相対リンク解決の基底に必須 |
+| `Net` | `fetch(url) -> Result<Response>`。Response ＝ 本文バイト列＋**最終 URL**（リダイレクト後）＋Content-Type＋`post_result`（最後の hop が POST）。Error 型は DNS/接続/TLS/timeout を区別し、egress 同意で止めたことを `EgressBlocked` で伝える（§6.3）。**`fetch_request(&Request)`**（2026-12-12・§6.6）＝要求の文脈（`initiator`＝要求を起こした文書・`top_level`・POST の body）つき。既定の実装は GET を `fetch_from` に渡し、POST は送らない（`Io`）＝対応していない実装はフォームを送らない側に倒れる。`fetch_from(url, referrer)` はトップレベルの GET の近道 | ページ・外部 CSS・画像の取得とフォームの送信。最終 URL は相対リンク解決の基底に必須 |
 | `Storage` | key-value の `get(key) -> Option<Bytes>` / `put(key, bytes)` / `remove(key)` | ブックマーク・履歴の永続化（値は shell が書式化）・Cookie とキャッシュの永続（§5。`remove` はキャッシュの eviction 用） |
 | `Clock` | `unix_millis() -> u64` | 履歴のタイムスタンプ |
 | `FontProvider` | `sans_font() -> &[u8]`（TTF/OTF バイト列） | テキスト描画。**CJK グリフを含むことが契約**（[`01 §テキストとフォント`](01_engine_pipeline.md)） |
@@ -126,11 +126,10 @@ fetchmin を分離せず httpmin に統合する案は却下: httpmin は「OS �
 
 ### 5.5 意図的逸脱とセキュリティ境界 [2026-12-5-http-state]
 
-いずれも「JS 無し・フォーム POST 無し・単一ユーザの閲覧専用ブラウザ」という現段階の攻撃面に対する判断。**フォーム対応（POST）を入れる時が再訪の期限**——その時点で CSRF が現実化する。
+いずれも「JS 無し・単一ユーザのブラウザ」という攻撃面に対する判断。フォームの POST を入れた 2026-12-12 に再訪し、SameSite と third-party の 2 つは判定を入れた（§6.6）。
 
 - **Public Suffix List 不採用**: PSL は数百 KiB・更新運用が要り、no_std 同梱はコスト過大。リスク＝`co.jp` 等のマルチラベル suffix への Domain 指定（スーパークッキー）を拒否できず、同 suffix 配下サイト間で Cookie が漏れ得る。TLD 直指定拒否（§5.4）で最悪ケースだけ塞ぐ。backlog 起票（PSL の縮約版同梱）。
-- **SameSite を判定に使わない**: 正しく判定するには fetch に「first-party サイト」文脈が要り、`Net::fetch(url)` の trait 面変更（＝エンジン改変）が波及する。JS・フォーム無しの現状、cross-site 攻撃面は `<img>` 経由の GET CSRF 程度で、GET で状態変更するサーバ側設計は元々 RFC 違反。属性は保存済みなので、フォーム対応時に判定を追加する（backlog 起票）。
-- **third-party Cookie を区別しない**: 同上の理由で fetch に文脈が無く、サブリソース（他ドメインの CSS・画像）応答の Set-Cookie も受理する。実害はトラッキングされ得ること（機能は壊れない）。SameSite 判定と同じ backlog で扱う。
+- **SameSite は RFC 6265bis どおりに判定する**（2026-12-12・§6.6）: 要求の文脈（`hal::Request` の `initiator`・`top_level`・method）を Net に渡すようにしたので、別サイトの要求に Strict を送らず、Lax と属性無しは安全な method のトップレベルの移動にだけ送る。別サイトのサブリソースの応答の `SameSite=None` 以外の Set-Cookie は受け取らない（third-party の Cookie の設定を絞る）。`SameSite=None` の Cookie は別サイトのサブリソースにも送る（標準どおり。追跡の面は残る＝§6.2 のサイトごとの可否で絞る）。
 - HttpOnly は JS が無いため実質常時満たされる（属性は保存し将来に備える）。
 
 ### 5.6 HTTP キャッシュ設計（RFC 9111 サブセット・私的 UA キャッシュ） [2026-12-5-http-state]
@@ -224,7 +223,7 @@ freshness・egress 分類はすべて既に no_std 純粋計算（fetchmin）で
 | `HEURISTIC_MAX_SECS` | 86400（24h） | 慣行値（無制限 heuristic の防止） |
 
 
-## 6. サイトごとのポリシーと送出リクエストの制御 [2026-12-5-site-policy][2026-12-5-request-spec]
+## 6. サイトごとのポリシーと送出リクエストの制御 [2026-12-5-site-policy][2026-12-5-request-spec][2026-12-5-forms-referer]
 
 > 昇格 2026-12-05（旧 roadmap/21・23 の実装済み部分・T-14）。設計時の案の比較と議論の全文は commit `64ef39c` 時点の `docs/design/roadmap/21_site_policy.md`・`23_request_spec.md`。実装記録は [`implement/25`](../../implement/25_autofetch_policy_plan.md)（自動取得）・[`29`](../../implement/29_net_inspector_plan.md)（通信ログ）・[`30`](../../implement/30_egress_consent_plan.md)（egress 同意）・[`31`](../../implement/31_cookie_policy_plan.md)（cookie ポリシー）・[`32`](../../implement/32_request_spec_forward_plan.md)・[`33`](../../implement/33_request_spec_forward_enforce_plan.md)（編集して再送）・[`35`](../../implement/35_egress_consent_android_plan.md)・[`36`](../../implement/36_android_diagnostics_plan.md)（Android）。未実装の残りは [`roadmap/04_backlog`](../roadmap/04_backlog.md) の「サイトごとの制御の残り」行。
 
@@ -234,7 +233,7 @@ freshness・egress 分類はすべて既に no_std 純粋計算（fetchmin）で
 
 - `hal::Net::fetch(url)` は URL 以外の文脈を持たない。first-party 文脈（top-level か・どのページからか）を trait に入れると engine の改変が波及する（§5.5 が SameSite を保留したのと同じ理由）。∴ **ポリシーの評価は no_std の純ロジック（`fetchmin::policy`）、状態・永続・UI は shell と Net 実装**に置き、engine は変えない。
 - shell が Net 実装を具象型で持ち、**inherent メソッドで内状態を駆動する**（`set_force_revalidate` と同じ型）: `set_cookie_policy`・`set_egress_policy`・`set_egress_once`・`arm_egress_gate`・`take_pending_request`・`fetch_spec`・`request_log`。両 Net 実装はこれらを `fetchmin::NetState` へ委譲するだけ（[`00 §3.1`](00_overview.md)）。
-- **trait 面の変更は `NetError::EgressBlocked` の 1 variant だけ**（Copy・payload なし）。engine はこれを `LoadError::Net` として素通しする。
+- **trait 面の変更は `NetError::EgressBlocked` の 1 variant だけ**（Copy・payload なし）。engine はこれを `LoadError::Net` として素通しする。2026-12-12 にフォームと Referer のため `Net::fetch_from`・`fetch_request`（既定の実装つき）を足した（§6.6・user が T-28-3 で事後承認）。
 
 ### 6.2 cookie のサイトごとの可否 [2026-12-5-site-policy]
 
@@ -269,6 +268,40 @@ freshness・egress 分類はすべて既に no_std 純粋計算（fetchmin）で
 - **永続**: shell の `hal::Storage`、キー `resource_policy_v1`、行指向のテキスト（`v1` 見出し＋1 行 1 事実）。旧 `autofetch_sites`・`resource_policy`（JSON）は host shell が読み戻してから移す。cookie・egress のポリシー（fetchmin の `StateStore`）とは別の store。
 - **UI**: host はキー操作、Android は ≡ ボタンで開く重ね表示のパネル（画像の候補一覧・「全取得」・「常に画像取得」の切り替え・通信ログ／cookie 設定／ブックマーク／履歴への入口）。「常に画像取得」は決定リンクでなく JNI の操作 2 つ（`imageAlwaysState`・`toggleImageAlways`）で出す（決定リンクだと押した瞬間にページを離れるため）。
 - **blacklist の作成**（T-11・2026-12-05）: 内部ページ `about:blocklist`（`pagemin::blocklist`＝両 shell 同じページ）。開いた時点のページを対象（`BlockSubject`＝host と画像候補の URL）として shell が控え、決定リンク `about:block/<add|remove|promote>/<idx>` の後も一覧へ戻るときは控えを使い回す（遷移で「今のページ」は一覧に替わるため）。候補をブロック（`Exact`）・一覧から外す（`remove_blacklist_at`）・昇格提案を適用（`apply_promotion`＝覆われる `Exact` を消す）。入口は host が Cmd+J、Android がパネルの「ブロック」。
+
+### 6.6 送る要求の文脈 — Referer・Origin・SameSite・POST [2026-12-5-forms-referer]
+
+> 昇格 2026-12-12（旧 roadmap/27 の `referer`・`forms-post`・T-28・user が T-28-3・T-28-4 の A を承認）。調査の原文・レビューの経過の全文は commit `2ef7767` 時点の `docs/design/roadmap/27_forms_referer.md` と [`docs/Task.md`](../../Task.md) T-28。フォームの engine 側は [`01 §10`](01_engine_pipeline.md)。
+
+user 指示（2026-12-12）「ブラウザーの標準を守る。セキュリティ面は既存のブラウザ（Chromium・Ladybird）を参考にしてよい。軽量かつセキュリティ機能を備えたブラウザに」。
+
+**要求の文脈**: `hal::Request{url, initiator, top_level, post}`。`initiator` は要求を起こした文書の最終 URL（ページの中のリンク・フォームの移動、文書の CSS・画像）。アドレスバー・ブックマーク・履歴・戻る・再読み込み・egress 同意の後の再開は `None`（文書の無い移動）。shell は押したときの文書（`Document.serial`）が今も表示中のときだけ `initiator` を付け、エラーページ・同意ページの上からは付けない。CSS・画像は `top_level=false`。httpmin は `FetchOptions` の `method`・`body`・`initiator`・`top_level`・`referer` で受け、redirect の**各 hop で**判定し直す。
+
+**Referer**（`fetchmin::RefererPolicy`）: 一般のブラウザの既定（`strict-origin-when-cross-origin`・W3C Referrer Policy §3）より常に少なく送る。ページの `Referrer-Policy`・`<meta name=referrer>` は読まない（読むなら「より絞る」向きだけ）。値は `Source::Referer` の見出しとして spec に載る（`about:network` に見える）。
+
+| 要求の宛先（その hop の URL） | 送るもの |
+|---|---|
+| 同じ origin | 参照元の URL（fragment・userinfo を除く） |
+| 同じサイトの別 origin | 参照元の origin だけ |
+| 別サイト | 送らない |
+| 参照元が https で宛先が http | 送らない |
+
+**POST・Origin・SameSite**（調べた標準と実装は 2026-12-12 時点の原文）:
+
+| 項目 | 標準・実装 | この browser の形 |
+|---|---|---|
+| 送る形 | HTML §4.10.22.3: http(s)×POST は "Submit as entity body"、urlencoded は UTF-8・MIME は `application/x-www-form-urlencoded`（charset なし） | 同じ。multipart・text/plain・ファイルは送らない（[`01 §10`](01_engine_pipeline.md)） |
+| redirect | Fetch §4.5 step 12: 301/302 の POST・303 の GET/HEAD 以外は GET にし body を null・request-body-header を外す。307/308 は保つ | 同じ（Content-Length も外れる） |
+| Origin | Fetch §3.2: GET/HEAD 以外の各 hop に付ける。referrer policy が strict-origin-when-cross-origin なら https→非 https で `null`。redirect-tainted origin（ある URL の origin が直前と違い、要求の origin も直前と違う）なら `null` | 同じ。文書が無い・http(s) でないときも `null` |
+| SameSite の受け取り | RFC 6265bis-22 §5.7 step 17: 属性が無い・未知は "Default"（Lax 相当）。step 19: `None` は Secure でなければ捨てる。step 20: 別サイトの要求で、トップレベルの移動でない応答の `None` 以外は受け取らない | 同じ |
+| SameSite の送出 | RFC 6265bis §5.8.3: 別サイトの要求に Strict は送らない。Lax・Default は安全な method かつトップレベルの移動のときだけ。Ladybird の `cookie_matches_url`（LibHTTP/Cookie/Cookie.cpp）も同じ形 | 同じ（`fetchmin::Jar::header_for_ctx`） |
+| 同じサイトの判定 | RFC 6265bis §5.2・HTML「same site」（scheme を含む）。Fetch §3.1.3: 移動を起こした文書が別サイトなら別サイト・redirect の途中で別サイトを通ったら以後も別サイト | `initiator` と各 hop の URL を scheme つきで比べ、一度別サイトを通ったら以後も別サイト。文書の無い移動は同じサイト扱い。PSL を持たない近似（`urlmin::same_site`）で、兄弟のサブドメインは別サイト＝サブドメインをまたぐログインのフォームに Lax・Strict の Cookie が付かない（安全側の誤り）。egress・Referer の同じサイトは scheme を見ない |
+| Lax+POST | Chromium の 2 分以内の Cookie を別サイトの POST に送る緩和は、RFC 6265bis §8.8.6 が一時措置とする | **入れない** |
+| https→http | 一般のブラウザは https の文書から http へ送るフォームを警告する（mixed form） | 確認の UI が無いので、https の文書から http への POST は送らない。POST のまま https から非 https への redirect も止める（`Io`）。GET の送信は送る |
+| キャッシュ | RFC 9111 §4.4: 安全でない method の成功応答は、その URL の保存を無効にする | POST はキャッシュを引かず・保存せず、成功（2xx・3xx）でその URL の項目を消す |
+| 戻る・再読み込み | HTML §7.4.5: 再送は allowPOST のときだけ・確認の UI は規定しない | POST の結果（`post_result`）へ戻る・再読み込みするときは再送せず、黙った GET もせず、「フォームの送信の結果」を出す。host は Document を履歴に保持するので戻るは描き直すだけ・再読み込みの知らせは overlay（戻ると結果の本文）。Android は文書の印を Java の戻るの履歴が 1 件ごとに持ち（`BrowserApp.BackEntry`）、戻る・⟳・同意の取り消しの復帰で `showPostNotice`（表示を置き換える） |
+| 残さない | — | body は `RequestSpec`・通信ログ（`about:network` は method と Content-Length だけ・再送のリンクを出さない・curl は `-X POST` で body なし）・logcat・キャッシュに残さない。POST の spec の再送（`fetch_spec`）は断る。Android は body を Session の中だけに置き、Java へ渡さない（ほかの移動の入口と `dropPendingPost` で捨てる） |
+| egress 同意 | §6.3 | POST では gate を arm しない（同意からの再ナビは GET になり body を失う）。redirect の別サイトの hop は非対話の Strip 側（Cookie を落とす・追跡パラメータを外す） |
 
 ## 参考文献
 

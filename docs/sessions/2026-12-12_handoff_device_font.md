@@ -16,7 +16,7 @@
 | T-30 shell-host の目視 | done | user の指示「ADB＋screenshot などで自分で確かめて」→ shell-host に自己撮影の自動操作（`LB_AUTOSHOT`）を入れ、`/long` で 4 項目とも確認 | Task.md T-30 |
 | 裁定待ち 7 件 | 6 件を決定 | user の指示「標準や資料を調べ、自分で判断できるなら進めて」→ T-11-1・T-13-1・T-20-1・T-27-1・T-28-1・T-28-2 を決めて実装。T-14-1（architecture への昇格の承認）だけ人間に残す | Task.md 各タスク |
 | T-27・T-11・T-32 | done | cookie 無しの再送は全 hop で omit・「全取得」がブロックを守る・縦マージンの相殺（reftest css_ok 122→182） | Task.md |
-| T-28 フォーム・Referer | `forms-get`・`referer` 済 | GET のフォーム（両 shell・実機 OK）と Referer（hop ごと・既定のブラウザより少なく・実機 OK）。独立レビュー 2 回（M-1 Enter の送信・M-2 文書を跨ぐ node・R-1 読込中が戻らない回帰）を回収。残りは `forms-post` | roadmap/27 §2.1・§2.3 |
+| T-28 フォーム・Referer | done | GET のフォーム・Referer（独立レビュー 3 回）と、user の裁定（T-28-4 A・「標準を守る・Chromium・Ladybird を参考に・軽量でセキュリティ機能を備える」）に沿った POST（urlencoded・Origin〔redirect-taint で null〕・SameSite〔RFC 6265bis §5.7・§5.8.3・schemeful〕・redirect の method・POST のキャッシュの無効化・戻る・再読み込みで再送しない・body を残さない）。POST は独立レビュー 2 回（M-1 Origin の taint・M-2 Android が URL で覚える・M-3 配線のテスト）を回収して APPROVE、実機 2 回 PASS。architecture へ昇格して roadmap/27 を撤去（T-28-3 A） | architecture/01 §10・02 §6.6 |
 
 実機の数字（KYV43・同じページ）:
 
@@ -31,8 +31,8 @@
 ## 1. 次の一手（この順）
 
 1. **台帳の掃除**: done の T-12・T-29・T-31・T-30・T-27・T-11・T-32・T-13・T-20 を Task-Archive.md へ移す（T-13・T-20 は裁定が決まったので「判断待ち」節からも外れる）。
-2. **承認待ちは無い**（2026-12-12 に user が T-14-1・T-28-3・T-28-4 をすべて推奨＝A で裁定。決定は Task.md の T-14・T-28 と roadmap/27 §3.1）。
-3. **T-28 の残り**: T-28-4 が A なら `forms-post`。T-28-3 が A なら architecture への昇格を書く。フォームの残り（04_backlog の「フォームの残り」①〜⑨）は承認を待たずに進めてよい。
+2. **承認待ちは無い**（2026-12-12 に user が T-14-1・T-28-3・T-28-4 をすべて推奨＝A で裁定。決定は Task.md の T-14・T-28 と architecture/02 §6.6）。T-28 も done なので、1 の掃除に T-28 を足す。
+3. **フォームの残り**（04_backlog の「フォームの残り」①〜⑮）は承認を待たずに進めてよい。⑪（別サイトの SameSite の実機確認）は USB で `adb reverse` が使えるときに `tools/autoshot/t28_xsite.txt` と同じ手順を端末で。
 
 ## 2. 知っておくこと
 
@@ -42,5 +42,6 @@
 - roadmap/26 の削除は、先に stage してあったため memory の commit（`ceb81a2`）に入った。push 済みなので履歴は直していない。
 - 実機確認用のサーバはこのセッションの終わりに止めた。端末の画面消灯は 15 秒に戻した。
 - **shell-host の自己撮影**: `LB_AUTOSHOT=<script> LB_AUTOSHOT_OUT=<dir>` で、命令（`nav`・`wait_loaded`・`click_href`・`click_control`・`type`・`enter`・`shot` など）を順に実行して窓の画素を ppm に書く。台本は `tools/autoshot/`。`wait_loaded` の直後のクリックは `sleep 300` を挟む（描画の前に押すと外れる）。検証サーバのログの `referer=` で Referer を判定できる。
+- **フォームの確かめ**: 検証サーバの `/postform`（POST /login は 303 と Cookie 3 つ）・`/keep`（307）・`/echo`・`/xsite`（別サイトからの POST とリンク）・`/selfpost`（自分自身へ POST）。受信ログに `origin=` と POST の `type=`・`body=` が出る（本物の資格情報を入れない）。自動操作に `reload`・`back` を足した。入力ダイアログの「送信」はその場でフォームを送るので、欄を埋めるだけなら「OK」
 - **端末の日本語 IME**: 初期がかな入力のことがあり、`adb shell input text abc` が「あbc」になる。英数へ切り替えてから打つ。
 - commit は日本語・細かく・ファイルを明示して add し、都度 origin/main へ push する。

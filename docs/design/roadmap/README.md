@@ -11,7 +11,6 @@
 | [10_async_fetch.md](10_async_fetch.md) | 実2b | 取得の非同期化（shell-host を worker スレッド化。engine/Net 無改変・Android と同型モデル。実装/ホスト検証済・設計2R＋実装1R 独立レビュー APPROVE。残=手動視覚・架昇格） |
 | [22_resource_filter.md](22_resource_filter.md) | 設2（残り） | リソース・フィルタの**残りの設計**＝iframe／CSS／JS への拡張・inspect element。実装済みの部分（per-site の画像モード・blacklist の純ロジック・画像候補の列挙・Android のパネル）は architecture/02 §6.5 へ昇格済（T-14） |
 | [25_conformance.md](25_conformance.md) | 実3 | 標準適合の測り方と現状（WPT・html5lib-tests・WHATWG の表・badssl.com で URL・文字コード・HTML・TLS の一致数を測り、`tools/conformance.sh` に下限を固定。HTTP キャッシュ・Cookie・CSS は T-19・T-20） |
-| [27_forms_referer.md](27_forms_referer.md) | 設1 | フォーム・POST と Referer（GET の検索窓・POST と SameSite・Referer の送出範囲。裁定待ち T-28-1・T-28-2） |
 | [19_threat_hardening.md](19_threat_hardening.md) | MIXED | 脅威耐性（サイト側妨害への設計耐性・fuchrome カタログ対応・spec カバレッジ方針・設計哲学〔最小取得/細粒度ポリシー/状態・リソース分離〕。**§5.1 資源バジェット〔tokenizer トークン数/属性数上限〕＝実2b 実装済・両レビュー APPROVE**／§5.2 遅延読込・§5.3 細粒度ポリシー・§7 JS wiring＝設計。no-JS 免疫は JS 導入で復活する前提の前向き設計） |
 
 > 2026-07-17: MVP（旧 01_mvp.md）は完成・検証済で撤去。検証記録は [`implement/09`](../../implement/09_mvp_verification.md)、契約は architecture/00〜02（実3）。
@@ -20,3 +19,4 @@
 > 2026-12-05: 06 HTTP 状態層（Cookie・キャッシュ）を architecture/02 §5 へ昇格し撤去（T-14）。設計時の検証計画と backlog の整理は implement/14 付録 A へ。
 > 2026-12-05: 20 遅延リソース読込を architecture/01 §9（契約は §4・§6・§8 にも反映）へ昇格し撤去（T-14）。検証方針と as-built は implement/23 付録 B へ。
 > 2026-12-05: 21 サイトごとのポリシー層・23 RequestSpec を architecture/02 §6 へ昇格し撤去（T-14）。未実装の残りは 04_backlog の「サイトごとの制御の残り」行へ。
+> 2026-12-12: 27 フォーム・POST と Referer を architecture/01 §10（フォームの engine 側・§8 の API）と architecture/02 §6.6（Referer・Origin・SameSite・POST の送出の規則）へ昇格し撤去（T-28・user が T-28-3 の A を承認）。調査の原文とレビューの経過は commit `2ef7767` 時点の roadmap/27 と Task.md T-28、残りは 04_backlog の「フォームの残り」行へ。

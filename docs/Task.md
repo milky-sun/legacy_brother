@@ -121,24 +121,25 @@
 
 ### T-28 フォーム・POST と Referer
 
-- status: `open`
+- status: `done`
 - blockedBy: `—`
 - order: 23
 - 判断 2026-12-12（Claude・T-28-1 を閉じた）: **A＝GET で送るフォームを先に入れ、POST は SameSite の判定とまとめて次の段で。** GET の送信は HTML Standard の form submission で「action の URL の query を書き換えて navigate する」だけで、`hal::Net` の trait も CSRF の面も変えない。POST は architecture/02 §5.5 の再訪（SameSite・third-party）と「戻る・再読み込みで再送しない」をまとめて入れる必要があり、段を分けた方が検証しやすい
 - 判断 2026-12-12（Claude・T-28-2 を閉じた）: **起票時の選択肢のどれでもなく「一般のブラウザの既定（`strict-origin-when-cross-origin`）より常に少なく送る」規則にする**: 同じ origin には URL（fragment と userinfo を除く）・同じサイトの別 origin には origin だけ・別サイトには送らない・https から http へは送らない。redirect の各 hop で、その hop の URL に対して判定し直す。根拠: Referrer Policy の既定は `strict-origin-when-cross-origin`（W3C Referrer Policy §3・Fetch main fetch）。推奨だった A は「同じサイトの別 origin に URL 全体」を送り、既定のブラウザより**多く**渡す場合がある（例: `www.example.jp/news/1?q=…` の path と query が `img.example.jp` へ）。直リンク防止はふつう Referer のホストを見るので origin で足り、自サイトの CSRF 検査も同じ origin の送信なら URL 全体が届く。別サイトに何も渡さないのは「最小送出」（DEVELOPMENT §1.2）どおりで、既定のブラウザより少ない。ページの `Referrer-Policy`・`<meta name=referrer>` は当面読まない（読むなら「より絞る」向きだけを効かせる）
 - 承認 2026-12-12（user・T-28-3 を閉じた）: **A＝`hal::Net::fetch_from` の追加を事後承認し、forms-get・referer を architecture へ昇格する**（「推奨で進んでください」）
-- 裁定 2026-12-12（user・T-28-4 を閉じた）: **A＝forms-post に推奨の形で進む**。あわせて user 指示「ブラウザーの標準を守ってください。セキュリティ面は、ネットの既存 Project（Chromium・Ladybird）を参考して良い。軽量且つセキュリティー機能を備えているブラウザーにしましょう」。形: `hal::Net` に既定の実装つきの `fetch_request`（未対応の実装は POST を送らない）・`application/x-www-form-urlencoded` だけ（UTF-8）・POST の結果は戻る・再読み込みで再送しない・Cookie の SameSite を RFC 6265bis §5.8.3 どおりに効かせる（属性無しは Lax 相当・None は Secure 必須・Chromium の Lax+POST は §8.8.6 が一時措置とするので入れない）・Origin を Fetch §3.2 どおり GET/HEAD 以外に付ける・redirect の method は Fetch §4.5（301/302 の POST と 303 は GET へ・307/308 は保つ）・body は通信ログ・logcat・キャッシュ・再送に残さない。根拠の調査（Fetch・RFC 6265bis・HTML・Ladybird・Chromium の該当節）は roadmap/27 §3
-- 本文: T-12 から分けた。フォーム部品・GET の送信・POST（`hal::Net` の trait の変更と SameSite の判定）・Referer の送出。設計の枠は [`roadmap/27`](design/roadmap/27_forms_referer.md)。
-- 受入: 裁定に沿って roadmap/27 の closure ごとに書く
-- SoT: roadmap/27・architecture/02 §5.5・§6
-- 結果 2026-12-12（`forms-get`）: engine・両 shell に GET のフォームを入れた。中身は roadmap/27 §2.1 の as-built。コード `0ebf5a4`（engine）・`f35f6aa`（host）・`b9c9862`（Android）。あわせて urlmin の `javascript:` などを相対パスとして解決する既存の不具合を直した（`73dea19`）
-- 結果 2026-12-12（`referer`）: roadmap/27 §3 の規則で Referer を送る（hop ごと・ページの中のリンク・フォーム・文書の CSS・画像だけ）。中身は roadmap/27 §2.3 の as-built。コード `6d57c2d`（httpmin・fetchmin）・`303a5d4`（hal・engine・両 shell）
+- 裁定 2026-12-12（user・T-28-4 を閉じた）: **A＝forms-post に推奨の形で進む**。あわせて user 指示「ブラウザーの標準を守ってください。セキュリティ面は、ネットの既存 Project（Chromium・Ladybird）を参考して良い。軽量且つセキュリティー機能を備えているブラウザーにしましょう」。形: `hal::Net` に既定の実装つきの `fetch_request`（未対応の実装は POST を送らない）・`application/x-www-form-urlencoded` だけ（UTF-8）・POST の結果は戻る・再読み込みで再送しない・Cookie の SameSite を RFC 6265bis §5.8.3 どおりに効かせる（属性無しは Lax 相当・None は Secure 必須・Chromium の Lax+POST は §8.8.6 が一時措置とするので入れない）・Origin を Fetch §3.2 どおり GET/HEAD 以外に付ける・redirect の method は Fetch §4.5（301/302 の POST と 303 は GET へ・307/308 は保つ）・body は通信ログ・logcat・キャッシュ・再送に残さない。根拠の調査（Fetch・RFC 6265bis・HTML・Ladybird・Chromium の該当節）は architecture/02 §6.6
+- 本文: T-12 から分けた。フォーム部品・GET の送信・POST（`hal::Net` の trait の変更と SameSite の判定）・Referer の送出。設計の枠だった roadmap/27 は 2026-12-12 に architecture/01 §10・02 §6.6 へ昇格して撤去（全文は commit `2ef7767`）。
+- 受入: 裁定に沿って closure（`forms-get`・`forms-post`・`referer`）ごとに書く
+- SoT: architecture/01 §10・architecture/02 §5.5・§6.6
+- 結果 2026-12-12（`forms-get`）: engine・両 shell に GET のフォームを入れた。中身は architecture/01 §10。コード `0ebf5a4`（engine）・`f35f6aa`（host）・`b9c9862`（Android）。あわせて urlmin の `javascript:` などを相対パスとして解決する既存の不具合を直した（`73dea19`）
+- 結果 2026-12-12（`referer`）: architecture/02 §6.6 の規則で Referer を送る（hop ごと・ページの中のリンク・フォーム・文書の CSS・画像だけ）。中身は architecture/02 §6.6。コード `6d57c2d`（httpmin・fetchmin）・`303a5d4`（hal・engine・両 shell）
 - 実機 2026-12-12（KYV43・Sonnet）: フォーム＝文字入力のダイアログから送信（`GET /search?q=abc&lang=ja&src=form`）・チェックと選択を変えてボタンで送信（`…&exact=on&lang=en&src=form&btn=2`）。Referer＝同じ origin のリンク・画像・フォームは URL 全体、VIEW インテントで開いたページは無し。T-11 の「全取得」がブロックした画像を取らず、単発のタップでは取ることもあわせて確認（ブロックは後で外した）。日本語 IME の初期がかな入力で `input text abc` が「あbc」になったのは端末側の都合
 - レビュー 2026-12-12（独立・3 回）: 1 回目 REQUEST_CHANGES（M-1 Enter の送信が既定ボタンを無視＝POST のログインで Enter するとパスワードが URL に乗る・M-2 部品の node が読込中・戻った後に別の文書へ届く・minor 9）→ 回収（`1d6f4cf`〜`33735bc`）。2 回目 REQUEST_CHANGES（R-1 送れなかったときに host の「読込中」が戻らない回帰）→ 回収（`6d5aa98`・修正を戻すと `tools/autoshot/t28_postform.txt` が止まることを確認）。3 回目 APPROVE（nit 1 は 04_backlog「フォームの残り」⑨）。修正後の APK も KYV43 でフォーム・Referer の 5 項目を再確認（PASS）
-- 結果 2026-12-12（`forms-post`）: T-28-4 の A の形で POST を入れた（urlencoded・Origin・SameSite・redirect の method・POST のキャッシュ・戻る・再読み込みで再送しない）。中身は roadmap/27 §2.2 の as-built、規則と根拠は §3.1。コード `5d7e2d6`（httpmin・fetchmin）・`4d6da04`（hal〜両 shell）・`9e434aa`（tools）
+- 結果 2026-12-12（`forms-post`）: T-28-4 の A の形で POST を入れた（urlencoded・Origin・SameSite・redirect の method・POST のキャッシュ・戻る・再読み込みで再送しない）。中身と規則・根拠は architecture/02 §6.6（engine 側は 01 §10）。コード `5d7e2d6`（httpmin・fetchmin）・`4d6da04`（hal〜両 shell）・`9e434aa`（tools）
 - レビュー 2026-12-12（`forms-post`・独立・2 回）: 1 回目 REQUEST_CHANGES（M-1 redirect-tainted origin の Origin が null にならない・M-2 Android が POST の結果を URL で覚えるので同じ URL の GET のページへ戻れない・M-3 httpmin の配線の改悪で落ちるテストが無い・minor 6・nit 2）→ 回収（`b721971`・`46c3b01`。改悪 8 種がそれぞれテストを 1 本落とすことを確認）。2 回目 APPROVE（残りの nit は 04_backlog「フォームの残り」⑭⑮・Nit-3 は §3.1 に記載）
 - 実機 2026-12-12（`forms-post`・KYV43・Sonnet・2 回）: ログインの POST（body・Origin・Content-Type）→ 303 → GET（`lax=1; strict=1`・Secure の無い `SameSite=None` は捨てた）、307 で method と body を保つ、⟳ で再送せず知らせ、戻るで再送しない、自分自身へ POST するフォームから戻ると GET のフォーム、履歴の二重積みなし。すべて PASS。別サイトの SameSite（`/xsite`）は host の autoshot でだけ確認（ネットワーク ADB で `adb reverse` が使えず、端末から 2 つのサイトを作れない＝04_backlog ⑪）
-- 残り: architecture への昇格（T-28-3 の A）・フォームの残り（04_backlog）
+- 昇格 2026-12-12（T-28-3 の A）: forms-get・forms-post・referer を architecture/01 §10（§8 の API）・02 §2・§5.5・§6.1・§6.6 へ書き、roadmap/27 を撤去。GLOSSARY・roadmap/README・04_backlog（「SameSite 判定・third-party 制限」行を消し、「サイトごとの制御の残り」④を済に）とコードのコメントの参照を付け替えた
+- 残り: フォームの残り（04_backlog）
 
 ## 判断待ち
 
