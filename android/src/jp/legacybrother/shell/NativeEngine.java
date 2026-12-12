@@ -43,6 +43,8 @@ final class NativeEngine {
      * （その文書が今も表示中なら参照元にする＝Referer・roadmap/27 §3）。
      */
     static native int navigateFromPage(long h, byte[] urlUtf8, int fromDoc, int cssWidth, float scale);
+    /** フォームの POST を送る（FORM_POST の後）。body は native の中だけにある。 */
+    static native int navigatePost(long h, int fromDoc, int cssWidth, float scale);
 
     /** 表示中の文書の通し番号（タップの時点で控え、リンク・部品の操作と組にして返す。無しは 0）。 */
     static native int docSerial(long h);
@@ -102,6 +104,8 @@ final class NativeEngine {
     static final int FORM_EDIT_PASSWORD = 3;
     static final int FORM_NAVIGATE = 4;
     static final int FORM_UNSUPPORTED = 5;
+    /** POST の送信: navigatePost で送る（controlPayloadUtf8 は宛先の URL）。 */
+    static final int FORM_POST = 6;
 
     /** node の未取得画像を取得して再フェッチせず再 render。戻り＝エラーコード（0=成功）。 */
     static native int loadImage(long h, int node, int cssWidth, float scale);

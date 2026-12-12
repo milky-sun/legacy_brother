@@ -112,6 +112,7 @@ impl HostNet {
             body: res.body,
             final_url: res.final_url,
             content_type,
+            post_result: false,
         })
     }
 }
@@ -121,8 +122,13 @@ impl Net for HostNet {
         self.fetch_from(url, None)
     }
 
-    /// 参照元つき（Referer の規則は `fetchmin::RefererPolicy`・hop ごと）
     fn fetch_from(&self, url: &str, referrer: Option<&str>) -> Result<Response, NetError> {
+        self.fetch_request(&hal::Request { url, initiator: referrer, top_level: true, post: None })
+    }
+
+    /// 要求を送る（Referer・Origin・SameSite・POST・roadmap/27 §3.1。規則は fetchmin）
+    fn fetch_request(&self, r: &hal::Request<'_>) -> Result<Response, NetError> {
+        let url = r.url;
         if let Some(path) = url.strip_prefix("file://") {
             // file:// は wire request が無い（spec=None）。inspector が全リソース取得を
             // honest に見せるため、成否ともに Network 記録として残す。
@@ -147,13 +153,13 @@ impl Net for HostNet {
         let mut connector = HostConnector::new(self.tls_config.clone());
         // 起点 URL が arm 済み top_url と byte 一致するときだけ対話 gate（architecture/02 §6.3）。
         self.net.begin_fetch(url);
-        let res = fetchmin::fetch_from(
+        let req = fetchmin::Req { url, initiator: r.initiator, top_level: r.top_level, post: r.post };
+        let res = fetchmin::fetch_req(
             &mut *self.net.state.borrow_mut(),
             &mut self.net.jar.borrow_mut(),
             &mut connector,
             now_unix(),
-            url,
-            referrer,
+            &req,
             self.net.mode(),
             Some(&mut self.net.log.borrow_mut()),
             Some(&mut self.net.egress.borrow_mut()),
@@ -172,6 +178,7 @@ impl Net for HostNet {
             body: res.body,
             final_url: res.final_url,
             content_type,
+            post_result: res.post_result,
         })
     }
 }
@@ -190,6 +197,7 @@ fn fetch_file(path: &str) -> Result<Response, NetError> {
         body,
         final_url: format!("file://{path}"),
         content_type,
+        post_result: false,
     })
 }
 

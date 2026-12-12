@@ -18,6 +18,23 @@ pub struct Response {
     pub body: Vec<u8>,
     pub final_url: String,
     pub content_type: Option<String>,
+    /// フォームの送信（POST）の結果か（最後の hop が POST）。shell は戻る・再読み込みで
+    /// この結果を再送しない（roadmap/27 §3.1）
+    pub post_result: bool,
+}
+
+/// 1 つの要求（roadmap/27 §3.1）。[`Net::fetch_request`] に渡す
+#[derive(Debug, Clone, Copy)]
+pub struct Request<'a> {
+    pub url: &'a str,
+    /// 要求を起こした文書の最終 URL（リンク・フォームの移動、文書の CSS・画像）。Net 実装は
+    /// これを基準に Referer・Origin・Cookie の SameSite を決める。None＝文書の無い移動
+    /// （アドレスバー・ブックマーク・戻る）
+    pub initiator: Option<&'a str>,
+    /// トップレベルの移動（文書の取得）か。CSS・画像は false
+    pub top_level: bool,
+    /// POST の body と Content-Type（`application/x-www-form-urlencoded`）。None なら GET
+    pub post: Option<(&'a [u8], &'a str)>,
 }
 
 /// 通信エラー。種別を区別する（architecture/02 §trait 契約）。
@@ -45,6 +62,16 @@ pub trait Net {
     fn fetch_from(&self, url: &str, referrer: Option<&str>) -> Result<Response, NetError> {
         let _ = referrer;
         self.fetch(url)
+    }
+
+    /// 要求を送る（POST・Origin・SameSite を含む。roadmap/27 §3.1）。既定の実装は GET を
+    /// `fetch_from` に渡し、**POST は送らない**（`NetError::Io`）＝対応していない Net 実装は
+    /// フォームの送信もサブリソースの区別もしない側に倒れる（`HostNet`・`AndroidNet` が上書き）
+    fn fetch_request(&self, req: &Request<'_>) -> Result<Response, NetError> {
+        if req.post.is_some() {
+            return Err(NetError::Io);
+        }
+        self.fetch_from(req.url, req.initiator)
     }
 }
 
@@ -79,6 +106,7 @@ mod tests {
             body: b"<html>".to_vec(),
             final_url: "https://example.com/".to_string(),
             content_type: Some("text/html".to_string()),
+            post_result: false,
         };
         assert_eq!(r.body.len(), 6);
         assert_eq!(r.final_url, "https://example.com/");

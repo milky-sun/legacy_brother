@@ -464,6 +464,7 @@ mod tests {
                 body: b"GIF89a\x01\x00\x01\x00\x00\x00\x00;".to_vec(),
                 final_url: String::from(url),
                 content_type: Some(String::from("image/gif")),
+                post_result: false,
             })
         }
     }

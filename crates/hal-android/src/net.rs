@@ -196,8 +196,14 @@ impl Net for AndroidNet {
         self.fetch_from(url, None)
     }
 
-    /// 参照元つき（Referer の規則は `fetchmin::RefererPolicy`・hop ごと）
     fn fetch_from(&self, url: &str, referrer: Option<&str>) -> Result<Response, NetError> {
+        self.fetch_request(&hal::Request { url, initiator: referrer, top_level: true, post: None })
+    }
+
+    /// 要求を送る（Referer・Origin・SameSite・POST・roadmap/27 §3.1。規則は fetchmin）
+    fn fetch_request(&self, r: &hal::Request<'_>) -> Result<Response, NetError> {
+        let url = r.url;
+        let req = fetchmin::Req { url, initiator: r.initiator, top_level: r.top_level, post: r.post };
         // URL のクエリ以降は logcat に載せない（token 等の機微情報漏れ防止・レビュー Minor）。
         log::debug!("AndroidNet::fetch url={}", redact_query(url));
         let mut connector = AndroidConnector {
@@ -215,8 +221,7 @@ impl Net for AndroidNet {
             &mut self.net.egress.borrow_mut(),
             &mut self.net.log.borrow_mut(),
             &mut connector,
-            url,
-            referrer,
+            &req,
             self.net.mode(),
         );
         match &r {
@@ -250,11 +255,10 @@ fn fetch_with_state(
     egress: &mut EgressGuard,
     log: &mut Vec<RequestRecord>,
     connector: &mut dyn Connector,
-    url: &str,
-    referrer: Option<&str>,
+    req: &fetchmin::Req<'_>,
     mode: fetchmin::Mode,
 ) -> Result<Response, NetError> {
-    let (res, records, stripped) = run_fetch_from(state, jar, egress, connector, url, referrer, mode);
+    let (res, records, stripped) = run_fetch_req(state, jar, egress, connector, req, mode);
     log_records(&records, stripped);
     log.extend(records);
     Ok(to_hal_response(res.map_err(map_err)?))
@@ -276,18 +280,18 @@ fn run_fetch(
     Vec<RequestRecord>,
     u32,
 ) {
-    run_fetch_from(state, jar, egress, connector, url, None, mode)
+    let req = fetchmin::Req { url, initiator: None, top_level: true, post: None };
+    run_fetch_req(state, jar, egress, connector, &req, mode)
 }
 
-/// [`run_fetch`] に参照元を添える（Referer・roadmap/27 §3）
+/// [`run_fetch`] の要求つき（Referer・Origin・SameSite・POST・roadmap/27 §3.1）
 #[allow(clippy::type_complexity)]
-fn run_fetch_from(
+fn run_fetch_req(
     state: &mut AndroidStorage,
     jar: &mut Jar,
     egress: &mut EgressGuard,
     connector: &mut dyn Connector,
-    url: &str,
-    referrer: Option<&str>,
+    req: &fetchmin::Req<'_>,
     mode: fetchmin::Mode,
 ) -> (
     Result<FetchResponse, FetchError>,
@@ -295,13 +299,12 @@ fn run_fetch_from(
     u32,
 ) {
     let mut records: Vec<RequestRecord> = Vec::new();
-    let res = fetchmin::fetch_from(
+    let res = fetchmin::fetch_req(
         state,
         jar,
         connector,
         now_unix(),
-        url,
-        referrer,
+        req,
         mode,
         Some(&mut records),
         Some(egress),
@@ -359,6 +362,7 @@ fn to_hal_response(res: FetchResponse) -> Response {
         body: res.body,
         final_url: res.final_url,
         content_type,
+        post_result: res.post_result,
     }
 }
 
@@ -1026,8 +1030,7 @@ mod tests {
             &mut egress,
             &mut log,
             &mut c,
-            "http://example.com/",
-            None,
+            &fetchmin::Req { url: "http://example.com/", initiator: None, top_level: true, post: None },
             fetchmin::Mode::Normal,
         )
         .unwrap();
@@ -1053,8 +1056,7 @@ mod tests {
             &mut egress,
             &mut log,
             &mut c,
-            "gopher://example.com/",
-            None,
+            &fetchmin::Req { url: "gopher://example.com/", initiator: None, top_level: true, post: None },
             fetchmin::Mode::Normal,
         )
         .unwrap_err();

@@ -32,9 +32,17 @@ pub enum ControlAction {
     Changed,
     /// この URL へ navigate する（GET の送信）
     Navigate(String),
-    /// 送信できない（`method=post` など未対応・action が http(s) でない）。shell は伝えるだけ
+    /// この URL へ POST して navigate する（HTML §4.10.22.3 の「entity body として送る」・
+    /// roadmap/27 §3.1）。body は `application/x-www-form-urlencoded`（UTF-8）。body には
+    /// 入力値（パスワードを含む）が入るので、ログ・永続・再送に置かないこと
+    Post { url: String, body: Vec<u8> },
+    /// 送信できない（`method=dialog`・urlencoded 以外の enctype・action が http(s) でない）。
+    /// shell は伝えるだけ
     Unsupported,
 }
+
+/// フォームの POST の Content-Type（HTML §4.10.22.3: charset を付けない）
+pub const FORM_URLENCODED: &str = "application/x-www-form-urlencoded";
 
 fn element_name(dom: &Dom, id: NodeId) -> Option<&str> {
     match &dom.node(id).kind {
@@ -264,8 +272,8 @@ fn foreign_scheme(s: &str) -> bool {
     valid && !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https")
 }
 
-/// form を送る URL（GET）。`submitter` は押された送信ボタン（Enter なら None）。
-/// `method=post` など未対応は `Unsupported`。
+/// form の送信（GET の URL か POST の URL と body）。`submitter` は押された送信ボタン
+/// （Enter なら None）。`method=dialog`・urlencoded 以外の enctype は `Unsupported`。
 fn submission(doc: &Document, form: NodeId, submitter: Option<NodeId>) -> ControlAction {
     let dom = &doc.dom;
     // 送信ボタンの formmethod・formaction は form の属性に勝つ
@@ -275,12 +283,23 @@ fn submission(doc: &Document, form: NodeId, submitter: Option<NodeId>) -> Contro
             .or_else(|| attr(dom, form, name))
             .map(String::from)
     };
-    // 不正な値の既定は GET（HTML Standard の method 属性）。post と dialog は送らない
+    // 不正な値の既定は GET（HTML Standard の method 属性）。dialog は送らない（script 無し）
     let method = pick("method", "formmethod")
         .map(|m| m.trim().to_ascii_lowercase())
         .unwrap_or_else(|| String::from("get"));
-    if method == "post" || method == "dialog" {
+    if method == "dialog" {
         return ControlAction::Unsupported;
+    }
+    let post = method == "post";
+    // enctype は POST だけに効く。不正な値の既定は urlencoded。multipart（ファイル）と
+    // text/plain はまだ送らない（roadmap/04 backlog）
+    if post {
+        let enctype = pick("enctype", "formenctype")
+            .map(|m| m.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        if enctype == "multipart/form-data" || enctype == "text/plain" {
+            return ControlAction::Unsupported;
+        }
     }
     let Some(base) = Url::parse(&doc.final_url) else {
         return ControlAction::Unsupported;
@@ -292,6 +311,7 @@ fn submission(doc: &Document, form: NodeId, submitter: Option<NodeId>) -> Contro
     if foreign_scheme(action) {
         return ControlAction::Unsupported;
     }
+    let from_https = base.scheme == "https";
     let target = if action.is_empty() {
         Some(base)
     } else {
@@ -303,7 +323,20 @@ fn submission(doc: &Document, form: NodeId, submitter: Option<NodeId>) -> Contro
     if target.scheme != "http" && target.scheme != "https" {
         return ControlAction::Unsupported;
     }
-    target.query = Some(form_urlencode(&entry_list(dom, form, submitter)));
+    // https の文書から平文の http へ POST しない（入力値・パスワードが平文で流れる。Chromium・
+    // Firefox は確認を出す「mixed form」。確認の UI を持たないので送らない側に倒す）
+    if post && from_https && target.scheme != "https" {
+        return ControlAction::Unsupported;
+    }
+    let body = form_urlencode(&entry_list(dom, form, submitter));
+    if post {
+        // action の query はそのまま残す（HTML §4.10.22.3「entity body として送る」）
+        return ControlAction::Post {
+            url: alloc::string::ToString::to_string(&target),
+            body: body.into_bytes(),
+        };
+    }
+    target.query = Some(body);
     ControlAction::Navigate(alloc::string::ToString::to_string(&target))
 }
 
@@ -545,7 +578,11 @@ mod tests {
                <button formmethod=post>Login</button></form>"#,
         );
         let pw = find(&d, |el| el.attr("name") == Some("pw"));
-        assert_eq!(e.submit_form(&d, pw), ControlAction::Unsupported);
+        // 既定ボタンの formmethod=post で body に乗る（URL には乗らない）
+        assert_eq!(
+            e.submit_form(&d, pw),
+            ControlAction::Post { url: String::from("https://ex.jp/login"), body: b"u=a&pw=s".to_vec() }
+        );
         let (e, d) = doc(
             r#"<form action=/s><input name=q value=a><input type=submit disabled name=g value=1>
                <input type=submit name=h value=2></form>"#,
@@ -598,7 +635,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_action_uses_document_url_and_post_is_unsupported() {
+    fn empty_action_uses_document_url_and_post_goes_in_body() {
         let (e, d) = doc(r#"<form><input name=q value=a></form>"#);
         let q = find(&d, |el| el.name == "input");
         // query は置き換わる（元の ?x=1 は消える）。fragment は urlmin が持たない
@@ -606,7 +643,36 @@ mod tests {
             e.submit_form(&d, q),
             ControlAction::Navigate(String::from("https://ex.jp/dir/page?q=a"))
         );
-        let (e, d) = doc(r#"<form method=POST action=/login><input name=u value=a></form>"#);
+        // POST は body で送る（action の query は残す・UTF-8 の urlencoded）
+        let (e, d) = doc(r#"<form method=POST action="/login?next=1"><input name=u value="a b"><input type=password name=pw value="ひ"><button>Go</button></form>"#);
+        let u = find(&d, |el| el.name == "input");
+        assert_eq!(
+            e.submit_form(&d, u),
+            ControlAction::Post {
+                url: String::from("https://ex.jp/login?next=1"),
+                body: b"u=a+b&pw=%E3%81%B2".to_vec(),
+            }
+        );
+        // multipart・text/plain はまだ送らない。不正な enctype は urlencoded。GET の enctype は効かない
+        for (enc, sent) in [("multipart/form-data", false), ("TEXT/PLAIN", false), ("bogus", true)] {
+            let src = format!(r#"<form method=post enctype="{enc}" action=/p><input name=u value=a></form>"#);
+            let (e, d) = doc(&src);
+            let u = find(&d, |el| el.name == "input");
+            assert_eq!(matches!(e.submit_form(&d, u), ControlAction::Post { .. }), sent, "{enc}");
+        }
+        let (e, d) = doc(r#"<form enctype=multipart/form-data action=/g><input name=u value=a></form>"#);
+        let u = find(&d, |el| el.name == "input");
+        assert_eq!(e.submit_form(&d, u), ControlAction::Navigate(String::from("https://ex.jp/g?u=a")));
+        // 送信ボタンの formenctype は form に勝つ
+        let (e, mut d) = doc(r#"<form method=post action=/p><input name=u value=a><button formenctype=multipart/form-data>Go</button></form>"#);
+        let b = find(&d, |el| el.name == "button");
+        assert_eq!(e.activate_control(&mut d, b), ControlAction::Unsupported);
+        // https の文書から http へは POST しない（GET は送る）
+        let (e, d) = doc(r#"<form method=post action="http://ex.jp/p"><input name=u value=a></form>"#);
+        let u = find(&d, |el| el.name == "input");
+        assert_eq!(e.submit_form(&d, u), ControlAction::Unsupported);
+        // method=dialog は送らない
+        let (e, d) = doc(r#"<form method=dialog><input name=u></form>"#);
         let u = find(&d, |el| el.name == "input");
         assert_eq!(e.submit_form(&d, u), ControlAction::Unsupported);
         // 送信ボタンの formmethod は form に勝つ

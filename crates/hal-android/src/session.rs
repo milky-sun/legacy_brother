@@ -44,8 +44,21 @@ pub const FORM_EDIT: i32 = 2;
 pub const FORM_EDIT_PASSWORD: i32 = 3;
 /// 送信: Java が `control_payload` の URL へ移動する（リンクと同じ経路）
 pub const FORM_NAVIGATE: i32 = 4;
-/// 送信できない（POST など未対応）
+/// 送信できない（multipart・https から http への POST など）
 pub const FORM_UNSUPPORTED: i32 = 5;
+/// POST の送信: Java が `navigate_post` で送る（body は Session の中にだけ置き、Java へ渡さない。
+/// `control_payload` は宛先の URL）
+pub const FORM_POST: i32 = 6;
+
+/// POST の結果として覚えておく URL の数（戻る・再読み込みで再送しないための目印・メモリだけ）
+const MAX_POST_URLS: usize = 32;
+
+/// 送る前の POST（フォームを送ったときに置き、`navigate_post` が 1 回だけ取る）
+struct PendingPost {
+    url: String,
+    body: Vec<u8>,
+    from_doc: u32,
+}
 /// egress gate 停止（architecture/02 §6.3）＝**同意ページを表示中**。`navigate` だけでなく
 /// `rerender` もこの状態では本コードを返す（Java が状態を code から導出できるように）。
 pub const CODE_EGRESS_BLOCKED: i32 = -10;
@@ -110,6 +123,11 @@ pub struct Session {
     control_payload: String,
     /// 表示中のエラーページの文書の通し番号（その上のリンクには参照元を付けない）
     error_serial: Option<u32>,
+    /// 送る前の POST（body を含む。ログ・永続に置かない）
+    pending_post: Option<PendingPost>,
+    /// POST の結果（と失敗）の URL。戻る・再読み込みでこの URL を取り直さず、知らせを出す
+    /// （Java の戻るスタックは URL だけを持つので、Session が覚える。新しい順・上限あり）
+    post_urls: alloc::collections::VecDeque<String>,
 }
 
 impl Session {
@@ -138,6 +156,8 @@ impl Session {
             block_subject: None,
             control_payload: String::new(),
             error_serial: None,
+            pending_post: None,
+            post_urls: alloc::collections::VecDeque::new(),
         })
     }
 
@@ -256,6 +276,18 @@ impl Session {
         // 画像のブロック（T-11）。一覧 `about:blocklist` は prefix `about:block/` の下に無い。
         if let Some(rest) = url.strip_prefix(pagemin::BLOCK_PREFIX) {
             return self.handle_block_decision(rest, css_width, scale);
+        }
+        // POST の結果の URL へ戻る・再読み込み（記録しないナビ）は取り直さない。取り直すと POST の
+        // 再送か、黙った GET になる（roadmap/27 §3.1）。知らせのページを出す
+        if !record && self.post_urls.iter().any(|u| u == url) {
+            let html = pagemin::post_result_notice_html(url);
+            let doc = self.engine.parse_html(html.as_bytes(), url);
+            self.error_serial = Some(doc.serial);
+            self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
+            self.doc = Some(doc);
+            self.refresh_manifest();
+            self.egress_shown = false;
+            return CODE_OK;
         }
         if url == pagemin::BLOCKLIST_PAGE_URL {
             // 遷移で `doc` が一覧に替わる前に対象を控える
@@ -397,6 +429,72 @@ impl Session {
     /// 連続同一 URL の畳み込み（`shellmin`）と二重に効かせて、履歴の実用性を守る。
     fn navigate_inner(&mut self, url: &str, css_width: u32, scale: f32, record: bool) -> i32 {
         self.navigate_inner_from(url, css_width, scale, record, None)
+    }
+
+    /// フォームの POST を送る（`FORM_POST` の後に Java が呼ぶ・履歴に記録する）。置いてある POST を
+    /// 1 回だけ取る。押した文書がもう表示中でなければ送らない（描き直すだけ）。egress gate は
+    /// arm しない（同意からの再ナビは GET になり body を失う。redirect の別サイトの hop は非対話の
+    /// Strip 側＝host と同じ・roadmap/27 §3.1）
+    pub fn navigate_post(&mut self, from_doc: u32, css_width: u32, scale: f32) -> i32 {
+        let Some(p) = self.pending_post.take() else {
+            return self.rerender(css_width, scale);
+        };
+        let referrer = if self.egress_shown || p.from_doc != from_doc {
+            None
+        } else {
+            self.doc
+                .as_ref()
+                .filter(|d| d.serial == from_doc && Some(d.serial) != self.error_serial)
+                .map(|d| d.final_url.clone())
+        };
+        let Some(referrer) = referrer else {
+            return self.rerender(css_width, scale);
+        };
+        self.pending_top = None;
+        self.pending_host = None;
+        let req = hal::Request {
+            url: &p.url,
+            initiator: Some(&referrer),
+            top_level: true,
+            post: Some((&p.body, engine::FORM_URLENCODED)),
+        };
+        let result = self.engine.load_request(&req, self.net.as_net());
+        drop(p.body);
+        match result {
+            Ok(mut doc) => {
+                if doc.post_result {
+                    self.remember_post_url(&doc.final_url);
+                }
+                let title = doc.title.clone();
+                self.record_history(&doc.final_url.clone(), &title);
+                self.apply_autofetch(&mut doc);
+                self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
+                self.doc = Some(doc);
+                self.refresh_manifest();
+                self.egress_shown = false;
+                CODE_OK
+            }
+            Err(e) => {
+                // 失敗の表示も取り直さない（取り直すと GET になる）
+                self.remember_post_url(&p.url);
+                let code = load_error_code(&e);
+                let html =
+                    pagemin::error_page_html(&p.url, &error_message(&e), Some(pagemin::HINT_TOUCH));
+                let doc = self.engine.parse_html(html.as_bytes(), &p.url);
+                self.error_serial = Some(doc.serial);
+                self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
+                self.doc = Some(doc);
+                self.refresh_manifest();
+                self.egress_shown = false;
+                code
+            }
+        }
+    }
+
+    fn remember_post_url(&mut self, url: &str) {
+        self.post_urls.retain(|u| u != url);
+        self.post_urls.push_front(String::from(url));
+        self.post_urls.truncate(MAX_POST_URLS);
     }
 
     /// [`Self::navigate_inner`] に参照元（Referer・roadmap/27 §3）を添える
@@ -718,6 +816,11 @@ impl Session {
                 self.control_payload = url;
                 FORM_NAVIGATE
             }
+            shellmin::FormStep::Post { url, body } => {
+                self.control_payload = url.clone();
+                self.pending_post = Some(PendingPost { url, body, from_doc: doc.serial });
+                FORM_POST
+            }
             shellmin::FormStep::Unsupported => {
                 // 値は入っているので描き直す（送れなくても欄には入れた値が見える・レビュー R-2）
                 self.page = Some(self.engine.layout_page(&doc, css_width.max(1), scale));
@@ -942,6 +1045,7 @@ mod tests {
                     body: r.body.clone(),
                     final_url: r.final_url.clone(),
                     content_type: r.content_type.clone(),
+                    post_result: false,
                 }),
                 Err(e) => Err(*e),
             }
@@ -954,6 +1058,7 @@ mod tests {
                 body: body.as_bytes().to_vec(),
                 final_url: String::from(url),
                 content_type: Some(String::from("text/html")),
+                post_result: false,
             }),
         })
     }
@@ -1029,6 +1134,7 @@ mod tests {
                 body: "<html><body><p>着地</p></body></html>".as_bytes().to_vec(),
                 final_url: String::from("http://site.test/land"),
                 content_type: Some(String::from("text/html")),
+                post_result: false,
             })
         }
     }
@@ -1251,6 +1357,7 @@ mod tests {
                     body: b"<html><body><p>x</p></body></html>".to_vec(),
                     final_url: String::from("http://example.com/"),
                     content_type: Some(String::from("text/html")),
+                    post_result: false,
                 })
             }
         }
@@ -1521,6 +1628,7 @@ mod tests {
                         body: body.clone(),
                         final_url: String::from(*u),
                         content_type: Some(String::from(*ct)),
+                        post_result: false,
                     });
                 }
             }
@@ -1791,6 +1899,7 @@ mod tests {
                 body: b"<html><body><p>page</p></body></html>".to_vec(),
                 final_url: String::from(url),
                 content_type: Some(String::from("text/html")),
+                post_result: false,
             })
         }
     }
@@ -1825,6 +1934,7 @@ mod tests {
                 body: b"ok".to_vec(),
                 final_url: String::from("resent"),
                 content_type: None,
+                post_result: false,
             })
         }
     }
@@ -1889,6 +1999,7 @@ mod tests {
                         body: body.clone(),
                         final_url: String::from(*u),
                         content_type: Some(String::from(*ct)),
+                        post_result: false,
                     });
                 }
             }
@@ -2377,6 +2488,86 @@ mod tests {
         assert_ne!(s.doc_serial(), d);
         assert_eq!(s.activate_control(d, go, 320, 1.0), FORM_NONE);
         assert_eq!(s.set_control_value(d, q, "x", true, 320, 1.0), FORM_NONE);
+    }
+
+    /// POST を記録し、成功を POST の結果として返す Net（body は記録して照合する）
+    type Posts = Rc<core::cell::RefCell<Vec<(String, Option<String>, Vec<u8>)>>>;
+    struct PostNet {
+        pages: PagesNet,
+        posts: Posts,
+    }
+    impl Net for PostNet {
+        fn fetch(&self, url: &str) -> Result<Response, NetError> {
+            self.pages.fetch(url)
+        }
+        fn fetch_request(&self, r: &hal::Request<'_>) -> Result<Response, NetError> {
+            let Some((body, ct)) = r.post else {
+                return self.fetch_from(r.url, r.initiator);
+            };
+            assert_eq!(ct, "application/x-www-form-urlencoded");
+            self.posts.borrow_mut().push((String::from(r.url), r.initiator.map(String::from), body.to_vec()));
+            let mut res = self.pages.fetch(r.url)?;
+            res.post_result = true;
+            Ok(res)
+        }
+    }
+    impl SessionNet for PostNet {
+        fn as_net(&self) -> &dyn Net {
+            self
+        }
+    }
+
+    /// フォームの POST（roadmap/27 §3.1）: body は Session の中だけを通り 1 回だけ送られる。
+    /// 戻る・再読み込み（記録しないナビ）では結果の URL を取り直さず、知らせを出す。
+    /// 押した文書が替わっていたら送らない
+    #[test]
+    fn form_post_sends_once_and_is_not_refetched_on_back_or_reload() {
+        let Some(font) = load_font_bytes() else {
+            return;
+        };
+        let posts = Rc::new(core::cell::RefCell::new(Vec::new()));
+        let net: Box<dyn SessionNet> = Box::new(PostNet {
+            pages: PagesNet {
+                pages: vec![
+                    (
+                        "http://e/f",
+                        b"<body><form method=post action=/login><input name=u><input type=submit></form></body>".to_vec(),
+                        "text/html",
+                    ),
+                    ("http://e/login", b"<body>welcome</body>".to_vec(), "text/html"),
+                ],
+            },
+            posts: posts.clone(),
+        });
+        let mut s = session(&font, net);
+        assert_eq!(s.navigate("http://e/f", 320, 1.0), CODE_OK);
+        let u = s.page().unwrap().controls[0].node;
+        let d = s.doc_serial();
+        assert_eq!(s.set_control_value(d, u, "me", true, 320, 1.0), FORM_POST);
+        assert_eq!(s.control_payload(), "http://e/login", "Java へ渡るのは URL だけ");
+        assert_eq!(s.navigate_post(d, 320, 1.0), CODE_OK);
+        assert_eq!(s.current_url(), "http://e/login");
+        assert_eq!(
+            *posts.borrow(),
+            vec![(String::from("http://e/login"), Some(String::from("http://e/f")), b"u=me".to_vec())]
+        );
+        // 2 回目の navigate_post は送らない（置いた POST は 1 回だけ）
+        let _ = s.navigate_post(s.doc_serial(), 320, 1.0);
+        assert_eq!(posts.borrow().len(), 1);
+        // 戻る（restore）・再読み込みで結果の URL は取り直さない（POST も GET も出ない）
+        assert_eq!(s.navigate("http://e/f", 320, 1.0), CODE_OK);
+        assert_eq!(s.navigate_restore("http://e/login", 320, 1.0), CODE_OK);
+        assert_eq!(s.navigate_reload("http://e/login", 320, 1.0), CODE_OK);
+        assert_eq!(posts.borrow().len(), 1);
+        assert_eq!(s.current_title(), pagemin::POST_RESULT_TITLE, "知らせのページ（結果の本文ではない）");
+        // 押した文書が替わっていたら送らない
+        assert_eq!(s.navigate("http://e/f", 320, 1.0), CODE_OK);
+        let d = s.doc_serial();
+        let u = s.page().unwrap().controls[0].node;
+        assert_eq!(s.set_control_value(d, u, "x", true, 320, 1.0), FORM_POST);
+        assert_eq!(s.navigate("http://e/f", 320, 1.0), CODE_OK);
+        let _ = s.navigate_post(d, 320, 1.0);
+        assert_eq!(posts.borrow().len(), 1);
     }
 
     /// パネルの「全取得」（`load_images`）は blacklist を守り、1 枚のタップ取得（`load_image`）は

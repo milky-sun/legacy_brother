@@ -251,6 +251,25 @@ pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_navigateFromPage(
     session.navigate_from_page(url, from_doc as u32, css_width_u32(css_width), scale)
 }
 
+/// `int navigatePost(long h, int fromDoc, int cssWidth, float scale)` — フォームの POST を送る
+/// （`FORM_POST` の後）。body は Session の中にあり、Java を通らない（roadmap/27 §3.1）。
+#[no_mangle]
+pub extern "C" fn Java_jp_legacybrother_shell_NativeEngine_navigatePost(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    h: jlong,
+    from_doc: jint,
+    css_width: jint,
+    scale: jfloat,
+) -> jint {
+    // SAFETY: h は create 由来のハンドル、単一スレッド契約で排他不要。
+    let Some(session) = (unsafe { session_mut(h) }) else {
+        log::error!("navigatePost: 無効なハンドル");
+        return CODE_INTERNAL;
+    };
+    session.navigate_post(from_doc as u32, css_width_u32(css_width), scale)
+}
+
 /// `int docSerial(long h)` — 表示中の文書の通し番号（タップの時点で控え、リンク・部品の操作と
 /// 組にして返す。u32 のビットをそのまま int に入れる）。無効ハンドル・文書無しは 0。
 #[no_mangle]

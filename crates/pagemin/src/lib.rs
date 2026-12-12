@@ -87,6 +87,20 @@ pub const HINT_DESKTOP: &str = "Cmd+R で再試行・Cmd+[ で戻る";
 /// タッチ shell 用（⟳ ボタンは `BrowserActivity` に実在する）。
 pub const HINT_TOUCH: &str = "⟳ で再試行";
 
+/// フォームの送信（POST）の結果を再読み込みしない・復元しないときの知らせのページ（両 shell
+/// 共通・roadmap/27 §3.1。取り直すと POST をやり直すか、黙って GET になる）
+pub const POST_RESULT_TITLE: &str = "フォームの送信の結果";
+
+pub fn post_result_notice_html(url: &str) -> String {
+    format!(
+        "<html><head><title>{POST_RESULT_TITLE}</title></head><body>\
+         <h1>{POST_RESULT_TITLE}</h1><p>このページはフォームの送信の結果です。取り直すと送信を\
+         やり直すことになるので、取り直しません。もう一度送るときは、フォームから送ってください。</p>\
+         <p>URL: {}</p></body></html>",
+        escape_html(url)
+    )
+}
+
 /// 読み込みエラーページ。`hint` は shell 固有の操作案内（[`HINT_DESKTOP`]／[`HINT_TOUCH`]／`None`）。
 pub fn error_page_html(url: &str, msg: &str, hint: Option<&str>) -> String {
     let hint_html = match hint {

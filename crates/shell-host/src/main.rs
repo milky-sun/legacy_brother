@@ -155,6 +155,10 @@ enum AutoCmd {
     Type(String),
     /// 入力中の欄で Enter（送信）
     Enter,
+    /// 再読み込み（Cmd+R と同じ）
+    Reload,
+    /// 戻る（Cmd+[ と同じ）
+    Back,
     /// 終了
     Exit,
 }
@@ -209,6 +213,8 @@ fn parse_auto_script(text: &str) -> Result<Vec<AutoCmd>, String> {
             "click_control" => AutoCmd::ClickControl(arg.parse().map_err(|_| bad())?),
             "type" if !arg.is_empty() => AutoCmd::Type(arg.to_string()),
             "enter" => AutoCmd::Enter,
+            "reload" => AutoCmd::Reload,
+            "back" => AutoCmd::Back,
             "exit" => AutoCmd::Exit,
             _ => return Err(bad()),
         };
@@ -274,8 +280,21 @@ struct EngineWorker {
 enum LoadFail {
     /// egress gate 停止（pending_egress は Net から回収済・同意 overlay を出す）。
     Egress,
-    /// 通常のロード失敗（エラーページ）。
-    Message(String),
+    /// 通常のロード失敗（エラーページ）。bool＝POST の失敗（再読み込みで取り直さない）
+    Message(String, bool),
+}
+
+fn load_fail_message(e: engine::LoadError, post: bool) -> LoadFail {
+    LoadFail::Message(
+        match e {
+            engine::LoadError::Net(n) => format!("通信エラー: {n:?}"),
+            engine::LoadError::UnsupportedContent(ct) => {
+                format!("表示できない Content-Type: {}", ct.unwrap_or_default())
+            }
+            engine::LoadError::InvalidUrl => String::from("不正な URL"),
+        },
+        post,
+    )
 }
 
 impl EngineWorker {
@@ -443,7 +462,11 @@ impl EngineWorker {
             shellmin::FormStep::Edit { value, .. } => Some(UserEvent::EditControl { at, value }),
             shellmin::FormStep::Rerender => self.make_rendered(width, scale, false),
             shellmin::FormStep::Navigate(url) => {
-                self.navigate_from_page(&url, Some(at.doc), width, scale)
+                self.navigate_from_page(&url, Some(at.doc), None, width, scale)
+            }
+            // body はこの呼び出しの中だけに置く（履歴・ログ・永続に残さない）
+            shellmin::FormStep::Post { url, body } => {
+                self.navigate_from_page(&url, Some(at.doc), Some(&body), width, scale)
             }
             // 送れなかった・何もしなかったときも描き直して Rendered を返す: UI の「読込中」
             // （Enter で立てる）は Rendered でしか戻らず、入れた値も描き直す必要がある
@@ -459,7 +482,7 @@ impl EngineWorker {
     /// URL へ移動。成功は履歴に push・失敗はエラーページ（積まない）。
     /// `about:egress/*` は同意決定の傍受（リンククリック由来・architecture/02 §6.3）。
     fn navigate(&mut self, url: &str, width: u32, scale: f32) -> Option<UserEvent> {
-        self.navigate_with(url, None, width, scale)
+        self.navigate_with(url, None, None, width, scale)
     }
 
     /// ページの中のリンク・フォームからの移動。`from_doc`（クリックしたときの文書）が今も
@@ -469,6 +492,7 @@ impl EngineWorker {
         &mut self,
         url: &str,
         from_doc: Option<u32>,
+        post: Option<&[u8]>,
         width: u32,
         scale: f32,
     ) -> Option<UserEvent> {
@@ -480,16 +504,25 @@ impl EngineWorker {
                 .map(|e| e.doc.final_url.clone()),
             _ => None,
         };
-        self.navigate_with(url, referrer.as_deref(), width, scale)
+        // POST は文書が替わっていたら送らない（押した form の文書でない文書から送らない）
+        if post.is_some() && referrer.is_none() {
+            return self.make_rendered(width, scale, false);
+        }
+        self.navigate_with(url, referrer.as_deref(), post, width, scale)
     }
 
     fn navigate_with(
         &mut self,
         url: &str,
         referrer: Option<&str>,
+        post: Option<&[u8]>,
         width: u32,
         scale: f32,
     ) -> Option<UserEvent> {
+        if post.is_some() {
+            let loaded = self.load_or_internal(url, referrer, post);
+            return self.finish_navigation(url, loaded, width, scale);
+        }
         if let Some(suffix) = url.strip_prefix(pagemin::EGRESS_PREFIX) {
             // 綴り→決定の解釈は pagemin が唯一の正（生成側と同じ 1 箇所・未知は Cancel）
             let decision = pagemin::EgressDecision::parse_suffix(suffix);
@@ -528,7 +561,19 @@ impl EngineWorker {
             self.block_subject =
                 pagemin::capture_block_subject(&self.engine, self.display_doc(), prev);
         }
-        match self.load_or_internal(url, referrer) {
+        let loaded = self.load_or_internal(url, referrer, None);
+        self.finish_navigation(url, loaded, width, scale)
+    }
+
+    /// 読み込みの結果を表示する（成功は履歴に push・失敗はエラーページ）
+    fn finish_navigation(
+        &mut self,
+        url: &str,
+        loaded: Result<engine::Document, LoadFail>,
+        width: u32,
+        scale: f32,
+    ) -> Option<UserEvent> {
+        match loaded {
             Ok(mut doc) => {
                 self.record_history(&doc.final_url, &doc.title);
                 // 「常に全取得」site なら push 前に全画像を載せる（architecture/02 §6.5）
@@ -543,9 +588,11 @@ impl EngineWorker {
                 self.make_rendered(width, scale, true)
             }
             Err(LoadFail::Egress) => self.show_egress_consent(width, scale),
-            Err(LoadFail::Message(msg)) => {
+            Err(LoadFail::Message(msg, post)) => {
                 let html = pagemin::error_page_html(url, &msg, Some(pagemin::HINT_DESKTOP));
-                let doc = self.engine.parse_html(html.as_bytes(), url);
+                let mut doc = self.engine.parse_html(html.as_bytes(), url);
+                // POST の失敗の表示も再読み込みで取り直さない（取り直すと GET になる）
+                doc.post_result = post;
                 self.overlay = Some(doc);
                 self.make_rendered(width, scale, true)
             }
@@ -556,7 +603,20 @@ impl EngineWorker {
         &mut self,
         url: &str,
         referrer: Option<&str>,
+        post: Option<&[u8]>,
     ) -> Result<engine::Document, LoadFail> {
+        if let Some(body) = post {
+            // POST は egress gate で止めない（同意からの再ナビは GET になり body を失う・POST を
+            // 再送もしない）。gate を arm しない＝redirect の別サイトの hop は非対話の Strip 側
+            // （Cookie を落とす・追跡パラメータを外す）に倒れる（roadmap/27 §3.1）
+            let req = hal::Request {
+                url,
+                initiator: referrer,
+                top_level: true,
+                post: Some((body, engine::FORM_URLENCODED)),
+            };
+            return self.engine.load_request(&req, &self.net).map_err(|e| load_fail_message(e, true));
+        }
         if let Some(page) = self.internal_page_html(url) {
             return Ok(self.engine.parse_html(page.as_bytes(), url));
         }
@@ -577,13 +637,7 @@ impl EngineWorker {
                 self.pending_egress_top = Some(url.to_string());
                 Err(LoadFail::Egress)
             }
-            Err(e) => Err(LoadFail::Message(match e {
-                engine::LoadError::Net(n) => format!("通信エラー: {n:?}"),
-                engine::LoadError::UnsupportedContent(ct) => {
-                    format!("表示できない Content-Type: {}", ct.unwrap_or_default())
-                }
-                engine::LoadError::InvalidUrl => String::from("不正な URL"),
-            })),
+            Err(e) => Err(load_fail_message(e, false)),
         }
     }
 
@@ -726,9 +780,18 @@ impl EngineWorker {
     }
 
     fn reload(&mut self, width: u32, scale: f32) -> Option<UserEvent> {
-        let url = self.display_doc().map(|d| d.final_url.clone())?;
+        let (url, post_result) = self.display_doc().map(|d| (d.final_url.clone(), d.post_result))?;
         if url.is_empty() {
             return None;
+        }
+        // フォームの送信（POST）の結果は取り直さない（POST の再送も、黙って GET にもしない・
+        // roadmap/27 §3.1）。知らせを overlay で出す（戻るで結果へ戻れる）
+        if post_result {
+            let html = pagemin::post_result_notice_html(&url);
+            let mut doc = self.engine.parse_html(html.as_bytes(), &url);
+            doc.post_result = true;
+            self.overlay = Some(doc);
+            return self.make_rendered(width, scale, false);
         }
         // overlay 有無は成功パスのクリアより前に捕える（roadmap/15）。
         // overlay あり＝エラー表示中のため、reload 対象 URL は現在の履歴
@@ -739,7 +802,7 @@ impl EngineWorker {
         // リロード＝fresh でもキャッシュ検証を強制（寿命はこのナビゲーション
         // 単位・解除は shell 責務——architecture/02 §5.6）
         self.net.set_force_revalidate(true);
-        let ev = match self.load_or_internal(&url, None) {
+        let ev = match self.load_or_internal(&url, None, None) {
             Ok(mut doc) => {
                 self.overlay = None;
                 // reload も fresh load ゆえ「常に全取得」site を尊重（architecture/02 §6.5）
@@ -767,7 +830,7 @@ impl EngineWorker {
                 }
             }
             Err(LoadFail::Egress) => self.show_egress_consent(width, scale),
-            Err(LoadFail::Message(msg)) => {
+            Err(LoadFail::Message(msg, _)) => {
                 let html = pagemin::error_page_html(&url, &msg, Some(pagemin::HINT_DESKTOP));
                 let doc = self.engine.parse_html(html.as_bytes(), &url);
                 self.overlay = Some(doc);
@@ -936,7 +999,7 @@ fn run_worker(rx: Receiver<Request>, proxy: EventLoopProxy<UserEvent>) {
     while let Ok(req) = rx.recv() {
         let ev = match req {
             Request::Navigate { url, from_doc, width, scale } => {
-                w.navigate_from_page(&url, from_doc, width, scale)
+                w.navigate_from_page(&url, from_doc, None, width, scale)
             }
             Request::Reload { width, scale } => w.reload(width, scale),
             Request::Back { width, scale } => w.back(width, scale),
@@ -1359,6 +1422,18 @@ impl App {
             }
             AutoCmd::Type(text) => self.field_type(&text),
             AutoCmd::Enter => self.field_enter(),
+            AutoCmd::Reload if self.page.is_some() => {
+                let (width, scale) = (self.css_width(), self.scale());
+                self.address_dirty = false;
+                self.loading = true;
+                self.dispatch(Request::Reload { width, scale });
+            }
+            AutoCmd::Reload => eprintln!("auto: ページが無いので reload しない"),
+            AutoCmd::Back => {
+                let (width, scale) = (self.css_width(), self.scale());
+                self.address_dirty = false;
+                self.dispatch(Request::Back { width, scale });
+            }
             AutoCmd::Nav(url) => {
                 self.address_input = url;
                 self.go();

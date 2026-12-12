@@ -547,11 +547,22 @@ public final class BrowserActivity extends Activity
     }
 
     @Override
+    public void onFormPost(String url, int docSerial) {
+        if (destroyed || navInFlight) {
+            return; // ロード中は送らない（native の置いた POST は次の送信で置き換わる）
+        }
+        loadingPanel.hide();
+        app.setPendingPush(true); // 着地してから積む（loadUrl と同じ）
+        navInFlight = true;
+        engine.navigatePost(url, docSerial, cssWidth, scale);
+    }
+
+    @Override
     public void onFormUnsupported() {
         if (destroyed) {
             return;
         }
-        android.widget.Toast.makeText(this, "このフォームの送信は未対応です（POST など）",
+        android.widget.Toast.makeText(this, "このフォームは送れません（ファイルの送信・https から http への送信など）",
                 android.widget.Toast.LENGTH_SHORT).show();
     }
 

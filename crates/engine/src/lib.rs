@@ -26,7 +26,7 @@ use layout::Rect;
 use urlmin::Url;
 
 mod forms;
-pub use forms::{form_urlencode, ControlAction};
+pub use forms::{form_urlencode, ControlAction, FORM_URLENCODED};
 pub use layout::ControlKind;
 
 /// 1 ページの画像取得試行の上限（**ユニーク URL 数**。architecture/01 §9 で遅延読込へ
@@ -81,6 +81,9 @@ pub struct Document {
     /// 文書ごとの通し番号（作るたびに変わる）。フォーム部品の node（arena index）は文書を
     /// 跨ぐと別の要素を指すので、[`ControlRef`] がこの番号と組になり、違う文書では効かない
     pub serial: u32,
+    /// フォームの送信（POST）の結果の文書か（[`hal::Response::post_result`]）。shell は戻る・
+    /// 再読み込みでこの文書を取り直さない（POST を再送しない・roadmap/27 §3.1）
+    pub post_result: bool,
 }
 
 /// 文書の通し番号の元（プロセスで 1 つ。Engine が複数あっても重ならない）
@@ -283,7 +286,25 @@ impl Engine {
         referrer: Option<&str>,
         net: &dyn Net,
     ) -> Result<Document, LoadError> {
-        let res = net.fetch_from(url, referrer).map_err(LoadError::Net)?;
+        let req = hal::Request { url, initiator: referrer, top_level: true, post: None };
+        self.load_request(&req, net)
+    }
+
+    /// 要求を送って文書にする（フォームの POST を含む・roadmap/27 §3.1）。`req.top_level` は
+    /// true であること（文書の取得）
+    pub fn load_request(
+        &mut self,
+        req: &hal::Request<'_>,
+        net: &dyn Net,
+    ) -> Result<Document, LoadError> {
+        let res = net.fetch_request(req).map_err(LoadError::Net)?;
+        let post_result = res.post_result;
+        let mut doc = self.document_from(res, net)?;
+        doc.post_result = post_result;
+        Ok(doc)
+    }
+
+    fn document_from(&mut self, res: hal::Response, net: &dyn Net) -> Result<Document, LoadError> {
         let ct = res.content_type.as_deref().unwrap_or("");
         let is_html = ct.contains("html") || ct.is_empty();
         let is_text = ct.starts_with("text/");
@@ -352,6 +373,7 @@ impl Engine {
             loaded_by_url: alloc::collections::BTreeMap::new(),
             decoded_bytes: 0,
             serial: DOC_SERIAL.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
+            post_result: false,
         }
     }
 
@@ -664,12 +686,16 @@ fn collect_sheets(
                             (net, base.as_ref(), el.attr("href"))
                         {
                             if let Some(abs) = base.resolve(href) {
-                                // 参照元＝この文書（Referer・roadmap/27 §3。送るかは Net の規則）
+                                // 要求を起こした文書＝この文書（Referer・SameSite・roadmap/27
+                                // §3・§3.1。送るかは Net の規則）。トップレベルの移動ではない
                                 let referrer = alloc::string::ToString::to_string(base);
-                                if let Ok(res) = net.fetch_from(
-                                    &alloc::string::ToString::to_string(&abs),
-                                    Some(&referrer),
-                                ) {
+                                let abs = alloc::string::ToString::to_string(&abs);
+                                if let Ok(res) = net.fetch_request(&hal::Request {
+                                    url: &abs,
+                                    initiator: Some(&referrer),
+                                    top_level: false,
+                                    post: None,
+                                }) {
                                     let text =
                                         String::from_utf8_lossy(&res.body);
                                     sheets.push(css::parse_stylesheet(&text));
@@ -731,8 +757,13 @@ fn load_one(doc: &mut Document, node_index: usize, net: &dyn Net) -> bool {
                 return false; // ユニーク URL 上限（記録しない＝上限を超えない）
             }
             let mut got: Option<usize> = None;
-            // 参照元＝この文書（Referer・roadmap/27 §3）
-            if let Ok(res) = net.fetch_from(&url, Some(&doc.final_url)) {
+            // 要求を起こした文書＝この文書（Referer・SameSite。トップレベルの移動ではない）
+            if let Ok(res) = net.fetch_request(&hal::Request {
+                url: &url,
+                initiator: Some(&doc.final_url),
+                top_level: false,
+                post: None,
+            }) {
                 if let Some(img) = imagedec::decode(&res.body) {
                     let next = doc.decoded_bytes.saturating_add(img.byte_len());
                     if next <= MAX_DECODED_IMAGE_BYTES {
@@ -1090,6 +1121,7 @@ mod tests {
                         body: body.as_bytes().to_vec(),
                         final_url: String::from(url),
                         content_type: Some(String::from(*ct)),
+                        post_result: false,
                     });
                 }
             }
@@ -1097,14 +1129,22 @@ mod tests {
         }
     }
 
-    /// 参照元を記録する Net（Referer の配線・roadmap/27 §3）
+    /// 参照元を記録する Net（Referer・SameSite の配線・roadmap/27 §3・§3.1）
     #[allow(clippy::type_complexity)]
     struct RefNet {
         log: RefCell<Vec<(String, Option<String>)>>,
+        /// (url, top_level, POST の body)
+        kinds: RefCell<Vec<(String, bool, Option<Vec<u8>>)>>,
     }
     impl Net for RefNet {
         fn fetch(&self, url: &str) -> Result<Response, NetError> {
             self.fetch_from(url, None)
+        }
+        fn fetch_request(&self, r: &hal::Request<'_>) -> Result<Response, NetError> {
+            self.kinds.borrow_mut().push((String::from(r.url), r.top_level, r.post.map(|(b, _)| b.to_vec())));
+            let mut res = self.fetch_from(r.url, r.initiator)?;
+            res.post_result = r.post.is_some();
+            Ok(res)
         }
         fn fetch_from(&self, url: &str, referrer: Option<&str>) -> Result<Response, NetError> {
             self.log.borrow_mut().push((String::from(url), referrer.map(String::from)));
@@ -1117,6 +1157,7 @@ mod tests {
                 body: body.as_bytes().to_vec(),
                 final_url: String::from(url),
                 content_type: Some(String::from(ct)),
+                post_result: false,
             })
         }
     }
@@ -1124,7 +1165,7 @@ mod tests {
     /// `load_from` は参照元を本体の取得へ、文書の CSS は文書の最終 URL を参照元にして渡す
     #[test]
     fn load_from_passes_referrer_and_css_uses_document_url() {
-        let net = RefNet { log: RefCell::new(Vec::new()) };
+        let net = RefNet { log: RefCell::new(Vec::new()), kinds: RefCell::new(Vec::new()) };
         let mut e = Engine::new();
         e.load_from("https://ex.jp/dir/p", Some("https://prev.jp/x"), &net).unwrap();
         e.load("https://ex.jp/dir/q", &net).unwrap();
@@ -1135,6 +1176,32 @@ mod tests {
                 (String::from("https://ex.jp/dir/s.css"), Some(String::from("https://ex.jp/dir/p"))),
                 (String::from("https://ex.jp/dir/q"), None),
                 (String::from("https://ex.jp/dir/s.css"), Some(String::from("https://ex.jp/dir/q"))),
+            ]
+        );
+    }
+
+    /// 文書は top_level・CSS は top_level でない（SameSite の Lax を別サイトの CSS に送らない）。
+    /// POST の結果の文書には印が付く
+    #[test]
+    fn load_request_marks_post_result_and_subresources_are_not_top_level() {
+        let net = RefNet { log: RefCell::new(Vec::new()), kinds: RefCell::new(Vec::new()) };
+        let mut e = Engine::new();
+        let req = hal::Request {
+            url: "https://ex.jp/dir/p",
+            initiator: Some("https://ex.jp/f"),
+            top_level: true,
+            post: Some((b"u=a", FORM_URLENCODED)),
+        };
+        let d = e.load_request(&req, &net).unwrap();
+        assert!(d.post_result);
+        assert!(!e.load("https://ex.jp/dir/q", &net).unwrap().post_result);
+        assert_eq!(
+            *net.kinds.borrow(),
+            alloc::vec![
+                (String::from("https://ex.jp/dir/p"), true, Some(b"u=a".to_vec())),
+                (String::from("https://ex.jp/dir/s.css"), false, None),
+                (String::from("https://ex.jp/dir/q"), true, None),
+                (String::from("https://ex.jp/dir/s.css"), false, None),
             ]
         );
     }
@@ -1399,6 +1466,7 @@ mod tests {
                         body: body.clone(),
                         final_url: String::from(url),
                         content_type: None,
+                        post_result: false,
                     });
                 }
             }
@@ -1897,6 +1965,7 @@ mod tests {
                 body: self.body.clone(),
                 final_url: String::from(url),
                 content_type: self.ct.map(String::from),
+                post_result: false,
             })
         }
     }

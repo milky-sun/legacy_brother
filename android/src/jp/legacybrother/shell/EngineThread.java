@@ -53,6 +53,9 @@ final class EngineThread {
         void onEditControl(int docSerial, int node, String value, boolean password);
         /** フォームの送信先 URL（GET）。UI はリンクと同じ経路で移動する。 */
         void onFormNavigate(String url, int docSerial);
+
+        /** フォームの POST: navigatePost で送る（url は宛先・表示用）。 */
+        void onFormPost(String url, int docSerial);
         /** 送信できないフォーム（POST など未対応）。UI は伝えるだけ。 */
         void onFormUnsupported();
         /**
@@ -190,8 +193,15 @@ final class EngineThread {
         postNavigate(url, cssWidth, scale, NAV_FROM_PAGE, fromDoc);
     }
 
+    /** フォームの POST（履歴に記録・参照元つき。body は native の中だけ）。 */
+    void navigatePost(final String url, final int fromDoc, final int cssWidth, final float scale) {
+        postNavigate(url, cssWidth, scale, NAV_POST, fromDoc);
+    }
+
     /** 新しい訪問（履歴に記録する）。 */
     private static final int NAV_VISIT = 0;
+    /** フォームの POST。 */
+    private static final int NAV_POST = 4;
     /** ページの中からの新しい訪問（参照元つき）。 */
     private static final int NAV_FROM_PAGE = 3;
     /** リロード（HTTP キャッシュ強制検証・履歴に記録しない）。 */
@@ -217,6 +227,9 @@ final class EngineThread {
             } else if (kind == NAV_RESTORE) {
                 code = NativeEngine.navigateRestore(handle, u, cssWidth, scale);
                 what = "navigateRestore";
+            } else if (kind == NAV_POST) {
+                code = NativeEngine.navigatePost(handle, fromDoc, cssWidth, scale);
+                what = "navigatePost";
             } else if (kind == NAV_FROM_PAGE) {
                 code = NativeEngine.navigateFromPage(handle, u, fromDoc, cssWidth, scale);
                 what = "navigateFromPage";
@@ -375,6 +388,13 @@ final class EngineThread {
                 blit();
                 if (l != null) {
                     mainHandler.post(() -> l.onFormNavigate(payload, docSerial));
+                }
+                break;
+            case NativeEngine.FORM_POST:
+                refreshBitmap();
+                blit();
+                if (l != null) {
+                    mainHandler.post(() -> l.onFormPost(payload, docSerial));
                 }
                 break;
             case NativeEngine.FORM_UNSUPPORTED:
