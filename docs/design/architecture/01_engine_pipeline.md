@@ -118,6 +118,8 @@ hal-android はメモリ制約で保持せず再フェッチする＝[`roadmap/0
 - **エラーページの生成**: shell が用意するエラー HTML 文字列を Document 化できるよう、`load` の HTML パース部を文字列入力で呼ぶ入口も公開する。
 - **エラーの契約**: `load` の失敗（DNS/接続/TLS/timeout は `hal::Net` の Error 型で区別）は panic せず Err を返し、shell がエラーページ（自前生成の Document）を表示する。エラー表示は履歴に積まない。HTTP 4xx/5xx でも HTML ボディがあればコンテンツとして描画する。Content-Type が text 系の非 HTML はプレーンテキストとして包んで描画、それ以外はエラー扱い。**エラー表示（履歴外の一時表示＝overlay）からのリロードで load が成功した場合は、現在の履歴エントリを置換せず新規エントリとして積む（navigate 扱い）**——overlay は履歴外の別 URL の一時表示であって置換対象ではないため（通常ページのリロードは従来どおり履歴位置を保って in-place 置換）。
 
+- **`<meta http-equiv=refresh>`（2026-12-12・T-37）**: `Engine::load_request` が、読んだ文書の最初の有効な refresh（HTML §4.2.5.3 の shared declarative refresh steps で content を解析・`noscript` の中も＝scripting は無効）を、待たずに同じ移動の中の 1 hop として辿る（redirect と同じ扱い＝履歴は置き換え・要求を起こしたのは refresh の文書）。辿らない（標準との差）: 待ち 5 秒超（`MAX_FOLLOW_DELAY_SECS`・定期の再読込の用途＝通信を食う）・自分自身・http(s) 以外の行き先。1 回の移動で最大 `MAX_REFRESH_HOPS`（5）。行き先が取れなければ refresh の文書のまま。内部ページは持たない（`Document.refresh` はネットワークの HTML だけ）。HTTP の `Refresh` ヘッダは未対応
+
 ## 9. 遅延リソース — 画像は既定で取得しない [2026-12-5-lazy-resources]
 
 > 昇格 2026-12-05（旧 roadmap/20・T-14）。実装記録は [`implement/23`](../../implement/23_lazy_image_android_plan.md)（Android）と旧 roadmap/20 §8（as-built・本節に吸収）。

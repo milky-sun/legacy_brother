@@ -82,7 +82,7 @@ worker は起動時に `Engine`・Font・`HostNet`・全 `HostStorage`・`HostCl
 
 ## 5. In-flight・coalescing・キャンセルの割り切り [2026-7-18-async-fetch]
 
-- **FIFO 処理**: worker は Request を到着順に 1 件ずつ処理する（Android の単一 HandlerThread と同じ）。ナビ系（Navigate/Reload/Back/Forward）は各々が明示的ユーザ意図ゆえ**間引かない**。∴ 15s 級の遅い load が先行すると後続がその分待つ。これは**意図的な割り切り**——真のキャンセルには進行中の同期ソケット read を中断する必要があり、それは `hal::Net` 面の変更（backlog「fetch の全体デッドライン」）。本 doc の範囲外とし、そこで解消する。
+- **FIFO 処理**: worker は Request を到着順に 1 件ずつ処理する（Android の単一 HandlerThread と同じ）。ナビ系（Navigate/Reload/Back/Forward）は各々が明示的ユーザ意図ゆえ**間引かない**。∴ 15s 級の遅い load が先行すると後続がその分待つ。これは**意図的な割り切り**——真のキャンセルには進行中の同期ソケット read を中断する必要があり、それは `hal::Net` 面の変更（backlog「fetch の全体デッドライン」）。本 doc の範囲外とし、そこで解消する。→ 2026-12-12（T-36）: 全体の期限 60 秒で、遅い load が後続を待たせる長さに上限が付いた（キャンセルそのものは無い）。
 - **リサイズの coalescing**: winit の resize はドラッグ中に高頻度発火する。UI は **in-flight ラッチ**を持ち、`Rerender` を送るのは「前回の `Rerender` 結果が返るまで新規を送らない・返った時点で幅が変わっていれば 1 回だけ再送」に絞る（backlog を溜めない）。ナビ系にはラッチをかけない。
 - **load 中の表示**: worker ビジー中、UI は**直前のページ Frame を保持したまま blit し続ける**（scroll も現 Frame 上で効く）。**アドレスバーは chrome_engine で live に echo される**（§3.1）。UI は依頼送出時に `loading=true`、`Rendered` 受信で false にし、ツールバーに軽い読込中ヒントを出してよい（最小実装は現 Frame 据え置きのみでも可）。
 - **結果の順序**: worker が単一スレッド FIFO で処理し proxy へ順に送るため、`Rendered` は依頼順に届く（並べ替え／世代番号は不要）。UI は届いた順に適用すればよい。

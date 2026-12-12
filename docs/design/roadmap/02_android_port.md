@@ -85,7 +85,7 @@ hal-android はこれを `hal::Response` へ写像する: Content-Type は**ヘ�
 | リダイレクト | 301/302/303/307/308・**上限 10**（ureq 既定とパリティ・超過は `Io`）・Location は urlmin `resolve` で相対解決（`crates/urlmin/src/lib.rs:resolve`）・http↔https 跨ぎ可。**Location 欠落 or resolve 不能＝その 3xx 応答をそのまま返す**（body 返却）。非 http(s) スキームへの redirect＝`UnsupportedScheme`。注記: urlmin は userinfo・IPv6 ブラケットを扱わない（レガシー閲覧では実害稀・必要になったら urlmin 側に起票） |
 | ステータス | 4xx/5xx もボディを返す（hal 契約: コンテンツとして描画） |
 | 上限 | `MAX_BODY_BYTES = 32MiB`——**値は hal-host と同値・適用点は強化**: wire バイトに加え**伸長後サイズにも適用**（`_with_limit` 変種で機械的に切る。hal-host の ureq は伸長前のみで gzip 爆弾に無防備——backlog に起票済み） |
-| timeout | httpmin は計時しない。hal-android の `SO_RCVTIMEO`/`SO_SNDTIMEO`（15s）が実体。**意味論差に注意**: hal-host の `timeout_global` は全体デッドライン、こちらは syscall 単位のアイドルタイムアウト（slow-drip には切れない）——全体デッドラインは backlog |
+| timeout | httpmin は計時しない。hal-android の `SO_RCVTIMEO`/`SO_SNDTIMEO`（15s）が実体。**意味論差に注意**: hal-host の `timeout_global` は全体デッドライン、こちらは syscall 単位のアイドルタイムアウト（slow-drip には切れない）——全体デッドラインは backlog。**→ 2026-12-12 に解いた（T-36）**: 全体の期限 60 秒を TCP の層の recv・send・connect ごとに見る（`httpmin::Deadline`・architecture/02 §6.1） |
 
 ### エラー写像（httpmin → hal::NetError）
 
