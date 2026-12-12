@@ -214,16 +214,27 @@ fn search_unless_secret(t: &str) -> Option<String> {
 /// 代価: `site:me@example.com`・`npm:lodash@4.17.21`・`user@host:~/path`・`nginx@sha256:…` も検索
 /// しない（`?` を頭に付ければ検索できる）
 fn secret_shaped(t: &str) -> bool {
+    // 全角の `：`・`＠`（日本語の IME で打ちやすい）も同じに読む。関門の中だけ（移動の規則は変えない）
+    let t: String = t.chars().map(|c| match c {
+        '\u{FF1A}' => ':',
+        '\u{FF20}' => '@',
+        c => c,
+    }).collect();
     let words: alloc::vec::Vec<&str> = t.split_whitespace().collect();
     let mention = |w: &str| {
         let w = w.trim_matches(['"', '\'', '(', ')']);
         w.starts_with('@') && w.matches('@').count() == 1
     };
     words.iter().enumerate().any(|(i, w)| {
-        // `twitter:@jack`（`:` の後ろが mention）は文
-        let after_colon_mention = w.split_once(':').is_some_and(|(_, r)| mention(r));
-        // `:` の後ろがドメイン・path（`site:github.com foo@bar`）なら、次の語は別の語
-        let after_colon_plain = w.split_once(':').is_some_and(|(_, r)| !r.contains(['.', '/']));
+        // `twitter:@jack`（`:` の前に `@` が無く、後ろが mention）は文。`me@gmail.com:@Passw0rd` は違う
+        let after_colon_mention = w.split_once(':').is_some_and(|(l, r)| !l.contains('@') && mention(r));
+        // 検索の演算子の後ろがドメイン・path（`site:github.com foo@bar`）なら、次の語は別の語。
+        // 時刻・比率（`10:30 bob@example.com`）も。password（`admin:my.pass word@nas`）は別の語にしない
+        let after_colon_plain = w.split_once(':').is_some_and(|(l, r)| {
+            let operator = SEARCH_OPERATORS.contains(&l.to_ascii_lowercase().as_str()) && r.contains(['.', '/']);
+            let clock = !l.is_empty() && !r.is_empty() && l.bytes().chain(r.bytes()).all(|b| b.is_ascii_digit());
+            !operator && !clock
+        });
         let at_word = |n: &&str| n.contains('@') && !mention(n);
         (w.contains(':') && w.contains('@') && !after_colon_mention)
             || (after_colon_plain && words.get(i + 1).is_some_and(at_word))
@@ -328,8 +339,12 @@ fn tail_at_is_query_value(tail: &str) -> bool {
     let (path, query) = before_frag.split_once('?').map_or((before_frag, ""), |(a, b)| (a, b));
     !path.contains('@')
         && !frag.contains('@')
+        // 値の `@` は 1 つで、後ろがドメインのときだけ（`?mail=a@b.jp`。`?x=1@router` は password の断片かも）
         && query.split('&').all(|kv| match kv.find('@') {
-            Some(at) => kv[..at].contains('='),
+            Some(at) => {
+                let domain = &kv[at + 1..];
+                kv[..at].contains('=') && !domain.contains('@') && looks_like_domain(domain)
+            }
             None => true,
         })
 }
@@ -427,7 +442,8 @@ fn is_label(l: &str) -> bool {
         && l.chars().all(|c| c.is_alphanumeric() || c == '-')
 }
 
-/// 検索語 → 検索の URL。空白だけなら None
+/// 検索語 → 検索の URL。空白だけなら None。shell はこれを直接呼ばず `interpret` を通すこと
+/// （資格情報の形を止める関門は `interpret` の中にある）
 pub fn search_url(query: &str) -> Option<String> {
     let q = query.trim();
     if q.is_empty() {
@@ -570,9 +586,21 @@ mod tests {
             "admin:p@ss.word#1@192.168.1.1", "me@gmail.com:Pa@ss.io?7@nas", "me@gmail.com:p@ss.word?x=a@b",
             "root@192.168.1.1:Passw0rd", "root@192.168.1.1:my pass", "admin@router:Passw0rd", "me@localhost:Passw0rd",
             "me@gmail.com:p@ssword", "me@gmail.com:p@ss.word", "me@corp.jp:Passw0rd@nas", "taro@example.com:pw@router/x",
-            "site:me@example.com", "intext:john@gmail.com", "user@host:~/path", "npm:lodash@4.17.21", "nginx@sha256:0d17b5", "HEAD@{1}:src/main.rs", "filetype:pdf user@example.com", "メモ:田中@会議室", "10:30@shibuya", "Re:dinner@Tokyo station", "me@corp.jp:pw@my_nas.local",
+            "site:me@example.com", "intext:john@gmail.com",
+            // 9 回目のレビュー
+            "me@gmail.com:@Passw0rd", "site:x.com me@gmail.com:@Passw0rd", "router admin:my.pass word@192.168.1.1",
+            "site:x.com admin:my.pass word@192.168.1.1", "login admin:a/b c@nas", "admin:p@ss.word?x=1@router",
+            "admin:p@ss.word?x=a@b.jp@router", "admin\u{FF1A}Passw0rd@router", "me@gmail.com\u{FF1A}Passw0rd",
+            "admin:Passw0rd\u{FF20}router", "me\u{FF20}gmail.com:Passw0rd", "router admin\u{FF1A}Passw0rd@192.168.1.1",
+            // 代価: エラーメッセージ（`?` を頭に付ければ検索）
+            "git@github.com: Permission denied (publickey).", "go: github.com/foo/bar@v1.2.3: invalid version", "user@host:~/path", "npm:lodash@4.17.21", "nginx@sha256:0d17b5", "HEAD@{1}:src/main.rs", "filetype:pdf user@example.com", "メモ:田中@会議室", "10:30@shibuya", "Re:dinner@Tokyo station", "me@corp.jp:pw@my_nas.local",
         ] {
-            assert!(!i(t).is_some_and(|u| u.starts_with(SEARCH_BASE) || u.contains("pa")), "{t} → {:?}", i(t));
+            // 移動するなら、行き先は最後の `@` の後ろだけ（password の断片を host・URL に残さない）
+            if let Some(u) = i(t) {
+                let host = t.rsplit('@').next().unwrap_or("");
+                let ok = [alloc::format!("http://{host}"), alloc::format!("https://{host}")].contains(&u);
+                assert!(ok, "{t} → {u}");
+            }
         }
         // 移動しない scheme・未知の 1 語の scheme は何もしない（検索にも送らない）
         for t in [
@@ -613,7 +641,7 @@ mod tests {
             "intitle:\"@home\"",
             // 5 回目のレビュー: 日本語の 1 語・git・docker の語
             "Rust:所有権とは?", "Q:これは何?", "Re:ゼロ/感想", "memo:明日/買い物",
-            "note: hello @jack",
+            "note: hello @jack", "meeting 10:30 bob@example.com", "site:github.com foo@bar",
         ] {
             assert!(i(t).is_some_and(|u| u.starts_with(SEARCH_BASE)), "{t} → {:?}", i(t));
         }
