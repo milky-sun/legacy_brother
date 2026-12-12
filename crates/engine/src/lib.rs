@@ -26,6 +26,8 @@ use layout::Rect;
 use urlmin::Url;
 
 mod forms;
+mod refresh;
+pub use refresh::{MAX_FOLLOW_DELAY_SECS, MAX_REFRESH_HOPS};
 pub use forms::{form_urlencode, ControlAction, FORM_URLENCODED};
 pub use layout::ControlKind;
 
@@ -87,6 +89,9 @@ pub struct Document {
     /// 文書の文字コード（検出した結果。内部ページ・プレーンテキストは UTF-8）。フォームはこれで
     /// 送る（HTML §4.10.21.6・architecture/01 §10）
     pub encoding: charsetmin::Encoding,
+    /// 最初の有効な `<meta http-equiv=refresh>`（待ち秒・解決前の URL。ネットワークの HTML だけ）。
+    /// 辿るかは [`Engine::load_request`] が決める（refresh.rs）
+    pub refresh: Option<(u64, Option<String>)>,
 }
 
 /// 文書の通し番号の元（プロセスで 1 つ。Engine が複数あっても重ならない）
@@ -304,6 +309,22 @@ impl Engine {
         let post_result = res.post_result;
         let mut doc = self.document_from(res, net)?;
         doc.post_result = post_result;
+        // `<meta http-equiv=refresh>` を同じ移動の中で辿る（redirect の 1 hop と同じ扱い＝履歴は
+        // 置き換え。条件と標準との差は refresh.rs）。行き先の取得に失敗したら refresh の文書のまま
+        for _ in 0..MAX_REFRESH_HOPS {
+            let Some(to) = refresh::target(&doc.refresh, &doc.final_url, doc.encoding) else {
+                break;
+            };
+            // 要求を起こしたのは refresh の文書（Referer・SameSite の規則は Net）。GET のトップレベル
+            let hop = hal::Request { url: &to, initiator: Some(&doc.final_url), top_level: true, post: None };
+            let Ok(res) = net.fetch_request(&hop) else {
+                break;
+            };
+            match self.document_from(res, net) {
+                Ok(next) => doc = next,
+                Err(_) => break,
+            }
+        }
         Ok(doc)
     }
 
@@ -354,6 +375,7 @@ impl Engine {
         net: Option<&dyn Net>,
         charset: Charset,
     ) -> Document {
+        let network_html = matches!(charset, Charset::Detect(_));
         let (dom, encoding) = match charset {
             // ネットワーク文書は charset 検出→UTF-8 正規化（ヒント任意）。検出した文字コードは
             // フォームの送信に使う（architecture/01 §10）
@@ -366,6 +388,7 @@ impl Engine {
             Charset::Utf8 => (html::parse(bytes), charsetmin::Encoding::Utf8),
         };
         let title = extract_title(&dom, final_url);
+        let refresh = if network_html { refresh::find(&dom) } else { None };
         let sheets = collect_sheets(&dom, final_url, net, encoding);
         // 画像は **load 時に取得しない**（遅延読込——architecture/01 §9）。render が
         // 未取得ノードを placeholder 化し、ユーザークリックで load_image が
@@ -383,6 +406,7 @@ impl Engine {
             serial: DOC_SERIAL.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
             post_result: false,
             encoding,
+            refresh,
         }
     }
 
@@ -1411,6 +1435,63 @@ mod tests {
         );
         let urls: Vec<String> = e.image_manifest(&d).into_iter().map(|c| c.url).collect();
         assert_eq!(urls, ["http://ex.jp/i?n=%82%A0"]);
+    }
+
+    /// `<meta http-equiv=refresh>` は同じ移動の中で辿る（T-37・HTML §4.2.5.3）
+    #[test]
+    fn load_request_follows_meta_refresh_within_limits() {
+        struct PageNet(RefCell<Vec<(String, Option<String>)>>);
+        impl Net for PageNet {
+            fn fetch(&self, url: &str) -> Result<Response, NetError> {
+                self.fetch_from(url, None)
+            }
+            fn fetch_request(&self, r: &hal::Request<'_>) -> Result<Response, NetError> {
+                self.0.borrow_mut().push((String::from(r.url), r.initiator.map(String::from)));
+                let body = match r.url {
+                    // DuckDuckGo の中継と同じ形（noscript の中）
+                    "https://ddg.test/l/?u=1" => {
+                        "<noscript><meta http-equiv=\"refresh\" content=\"0;URL='https://ex.jp/a'\"></noscript>"
+                    }
+                    "https://ex.jp/a" => "<title>A</title>",
+                    "https://loop.test/1" => "<meta http-equiv=refresh content='0;url=/2'>",
+                    "https://loop.test/2" => "<meta http-equiv=refresh content='0;url=/1'>",
+                    "https://slow.test/" => "<meta http-equiv=refresh content='30;url=/next'><title>S</title>",
+                    "https://bad.test/" => "<meta http-equiv=refresh content='0;url=https://gone.test/'><title>B</title>",
+                    _ => return Err(NetError::Io),
+                };
+                Ok(Response {
+                    body: body.as_bytes().to_vec(),
+                    final_url: String::from(r.url),
+                    content_type: Some(String::from("text/html")),
+                    post_result: false,
+                })
+            }
+            fn fetch_from(&self, url: &str, referrer: Option<&str>) -> Result<Response, NetError> {
+                self.fetch_request(&hal::Request { url, initiator: referrer, top_level: true, post: None })
+            }
+        }
+        let req = |url| hal::Request { url, initiator: None, top_level: true, post: None };
+        let net = PageNet(RefCell::new(Vec::new()));
+        let mut e = Engine::new();
+        let d = e.load_request(&req("https://ddg.test/l/?u=1"), &net).unwrap();
+        assert_eq!((d.final_url.as_str(), d.title.as_str()), ("https://ex.jp/a", "A"));
+        assert_eq!(
+            net.0.borrow()[1],
+            (String::from("https://ex.jp/a"), Some(String::from("https://ddg.test/l/?u=1"))),
+            "refresh の文書が要求を起こした"
+        );
+        // 輪は MAX_REFRESH_HOPS で断つ
+        net.0.borrow_mut().clear();
+        e.load_request(&req("https://loop.test/1"), &net).unwrap();
+        assert_eq!(net.0.borrow().len(), 1 + MAX_REFRESH_HOPS);
+        // 待ちの長いものは辿らない・行き先が取れなければ refresh の文書のまま
+        let d = e.load_request(&req("https://slow.test/"), &net).unwrap();
+        assert_eq!(d.title, "S");
+        let d = e.load_request(&req("https://bad.test/"), &net).unwrap();
+        assert_eq!(d.title, "B");
+        // 内部ページ（parse_html）は refresh を持たない
+        let d = e.parse_html(b"<meta http-equiv=refresh content='0;url=http://ex.jp/'>", "about:x");
+        assert_eq!(d.refresh, None);
     }
 
     /// Shift_JIS の文書の参照は、取得・表示のどの経路でも query を文書の文字コードで（T-34）。
