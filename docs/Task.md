@@ -135,7 +135,10 @@
 - 結果 2026-12-12（`referer`）: roadmap/27 §3 の規則で Referer を送る（hop ごと・ページの中のリンク・フォーム・文書の CSS・画像だけ）。中身は roadmap/27 §2.3 の as-built。コード `6d57c2d`（httpmin・fetchmin）・`303a5d4`（hal・engine・両 shell）
 - 実機 2026-12-12（KYV43・Sonnet）: フォーム＝文字入力のダイアログから送信（`GET /search?q=abc&lang=ja&src=form`）・チェックと選択を変えてボタンで送信（`…&exact=on&lang=en&src=form&btn=2`）。Referer＝同じ origin のリンク・画像・フォームは URL 全体、VIEW インテントで開いたページは無し。T-11 の「全取得」がブロックした画像を取らず、単発のタップでは取ることもあわせて確認（ブロックは後で外した）。日本語 IME の初期がかな入力で `input text abc` が「あbc」になったのは端末側の都合
 - レビュー 2026-12-12（独立・3 回）: 1 回目 REQUEST_CHANGES（M-1 Enter の送信が既定ボタンを無視＝POST のログインで Enter するとパスワードが URL に乗る・M-2 部品の node が読込中・戻った後に別の文書へ届く・minor 9）→ 回収（`1d6f4cf`〜`33735bc`）。2 回目 REQUEST_CHANGES（R-1 送れなかったときに host の「読込中」が戻らない回帰）→ 回収（`6d5aa98`・修正を戻すと `tools/autoshot/t28_postform.txt` が止まることを確認）。3 回目 APPROVE（nit 1 は 04_backlog「フォームの残り」⑨）。修正後の APK も KYV43 でフォーム・Referer の 5 項目を再確認（PASS）
-- 残り: `forms-post`（SameSite とまとめて）・フォームの残り（04_backlog）
+- 結果 2026-12-12（`forms-post`）: T-28-4 の A の形で POST を入れた（urlencoded・Origin・SameSite・redirect の method・POST のキャッシュ・戻る・再読み込みで再送しない）。中身は roadmap/27 §2.2 の as-built、規則と根拠は §3.1。コード `5d7e2d6`（httpmin・fetchmin）・`4d6da04`（hal〜両 shell）・`9e434aa`（tools）
+- レビュー 2026-12-12（`forms-post`・独立・2 回）: 1 回目 REQUEST_CHANGES（M-1 redirect-tainted origin の Origin が null にならない・M-2 Android が POST の結果を URL で覚えるので同じ URL の GET のページへ戻れない・M-3 httpmin の配線の改悪で落ちるテストが無い・minor 6・nit 2）→ 回収（`b721971`・`46c3b01`。改悪 8 種がそれぞれテストを 1 本落とすことを確認）。2 回目 APPROVE（残りの nit は 04_backlog「フォームの残り」⑭⑮・Nit-3 は §3.1 に記載）
+- 実機 2026-12-12（`forms-post`・KYV43・Sonnet・2 回）: ログインの POST（body・Origin・Content-Type）→ 303 → GET（`lax=1; strict=1`・Secure の無い `SameSite=None` は捨てた）、307 で method と body を保つ、⟳ で再送せず知らせ、戻るで再送しない、自分自身へ POST するフォームから戻ると GET のフォーム、履歴の二重積みなし。すべて PASS。別サイトの SameSite（`/xsite`）は host の autoshot でだけ確認（ネットワーク ADB で `adb reverse` が使えず、端末から 2 つのサイトを作れない＝04_backlog ⑪）
+- 残り: architecture への昇格（T-28-3 の A）・フォームの残り（04_backlog）
 
 ## 判断待ち
 

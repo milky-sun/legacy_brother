@@ -1,6 +1,6 @@
 # フォーム・POST と Referer — 送出の種類を GET の外へ広げる [2026-12-5-forms-referer]
 
-> 状態: 実2（`forms-get`・`referer` 実装済＝host・Android・2026-12-12。`forms-post` は設1） · 最終更新: 2026-12-12 · SoT: このdoc
+> 状態: 実2（`forms-get`・`referer`・`forms-post` 実装済＝host・Android・2026-12-12） · 最終更新: 2026-12-12 · SoT: このdoc
 > **核心**: engine はフォームを持たない（`<form>`・`<input>` は描かず、送れない）。httpmin の送出は GET だけで、`Method` と由来 `Source::Referer` は枠だけある（[`architecture/02 §6`](../architecture/02_hal_contract.md)）。検索窓とログインが使えないのが、現役サイトを読むうえでの最大の欠け。フォームの送信と Referer の送出は、どちらも「何を外へ送るか」を広げる変更で、architecture/02 §5.5 が「フォーム対応（POST）を入れる時が再訪の期限」とした CSRF・SameSite の判断と一緒に決める。
 > **昇格先予約**: 実装・検証後に [`architecture/01 §4・§8`](../architecture/01_engine_pipeline.md)（フォーム部品のレイアウトと engine API）・[`architecture/02 §5.5・§6`](../architecture/02_hal_contract.md)（POST・SameSite・Referer の送出）へ吸収。closure `forms-get`・`forms-post`・`referer` を [`GLOSSARY`](../GLOSSARY.md) へ。
 > 前提 doc: [`architecture/02 §5.5`](../architecture/02_hal_contract.md)（意図的逸脱とセキュリティ境界）・§6（RequestSpec と由来）・[`04_backlog`](04_backlog.md)「SameSite 判定・third-party 制限」「サイトごとの制御の残り」④・「戻るの境界付き Document キャッシュ」（POST の再訪）。
@@ -30,12 +30,17 @@
   - **レビュー（独立・2026-12-12・REQUEST_CHANGES の後に対応）**: ①Enter の送信（implicit submission）は既定ボタン（最初の送信ボタン）を押したのと同じにした（HTML Standard §4.10.21.2。`formmethod=post` の既定ボタンなら Enter でも送らない＝パスワードを URL に乗せない・disabled なら送らない・既定ボタンが無く妨げる欄が 2 つ以上なら送らない）②部品の node は文書を跨ぐと別の要素を指すので、`Document.serial`（通し番号）と組の `ControlRef` にし、engine は文書が替わっていれば何もしない（読込中・戻った後の取り違え）。リンクの移動もクリックした文書の通し番号を持ち、参照元はその文書が表示中のときだけ ③readonly・maxlength・不正な method は GET ④操作の解釈は `shellmin::press_control`・`commit_text` に寄せた（両 shell 共通）⑤Android のナビ失敗ログの URL は query を伏せる
   - あわせて直した既存の不具合: urlmin が `scheme:` のある参照（`javascript:`・`mailto:` など）を相対パスとして解決し、実ページのそれらが `https://host/dir/javascript:…` への 404 リンクになっていた（URL Standard どおり相対でないとし、リンクにしない）。また、query に `://` を含む相対参照（`/url?q=https://…`）を絶対 URL と取り違えて押せなかった（先頭の scheme で判定する）
 
-### 2.2 `forms-post` — POST で送るフォーム（ログイン）
+### 2.2 `forms-post` — POST で送るフォーム（ログイン） — as-built 2026-12-12
 
-- `Net` の trait に method と body を渡す口を足す（`fetch_request(&RequestSpec)` を足し、`fetch(url)` は GET の近道として残す）。hal-host・hal-android・fetchmin・httpmin の送出に波及する。
-- POST の結果は戻る・再読み込みで再送しない（再送の確認を出すか、GET で取り直さず「再送が要る」と表示する）。Android の「戻る＝再取得」の契約（[`roadmap/02`](02_android_port.md)）と衝突するので、POST の結果の扱いを決める。
-- SameSite の判定を入れる（送出の文脈＝トップレベルのナビゲーションか、どのサイトからか、を `RequestSpec` に持たせる）。cross-site の POST に `SameSite=Lax`（既定）の Cookie を付けない。
-- 302・303 の後は GET に変える（RFC 9110 §15.4）。307・308 は method と body を保つ。
+規則と根拠は §3.1。置き場所:
+
+- **網（httpmin・fetchmin）**: `FetchOptions` に `method`・`body`（`&[u8]` と Content-Type）・`initiator`（要求を起こした文書）・`top_level`。body は `RequestSpec` に入れず wire にだけ書く（`about:network` には Content-Length だけ）。redirect は Fetch §4.5 step 12（301/302 の POST と 303 は GET・307/308 は保つ）。POST のまま https から非 https へは移らない（Err）。`Origin` は GET 以外の各 hop に付け、https→非 https・文書なし・redirect-tainted origin は `null`。`CookieJar` に `CookieContext{same_site, safe_method, top_level}` を渡し、`fetchmin::Jar` が RFC 6265bis §5.7・§5.8.3 を効かせる。同じサイトは `initiator` と各 hop の URL を scheme つきで比べ、一度別サイトを通ったら以後も別サイト。`fetchmin::Req`・`fetch_req`（POST はキャッシュを引かず保存せず、成功でその URL の保存を消す）。POST の spec の再送（`fetch_spec`）は断る。
+- **HAL**: `hal::Request{url, initiator, top_level, post}` と `Net::fetch_request`（既定の実装は POST を送らない＝`NetError::Io`）。`Response.post_result`（最後の hop が POST）。`fetch_from` は top-level GET の近道として残す。HostNet・AndroidNet が `fetch_request` を上書き。
+- **engine**: `ControlAction::Post{url, body}`（`FORM_URLENCODED`）。`enctype` が `multipart/form-data`・`text/plain` なら `Unsupported`、`method=dialog` も。https の文書から http への POST は `Unsupported`。`load_request`・`Document.post_result`。CSS・画像は `top_level=false` の要求。
+- **shellmin**: `FormStep::Post`。**pagemin**: `post_result_notice_html`（「フォームの送信の結果」）。`about:network` は method を出し、POST の行には再送のリンクを出さない（curl は `-X POST`・Content-Length なし）。
+- **host**: POST の移動は、押した文書が今も表示中のときだけ。egress gate は arm しない（同意からの再ナビは GET になり body を失う。redirect の別サイトの hop は非対話の Strip 側）。結果・失敗の文書は `post_result` を持ち、再読み込みは取り直さず知らせを overlay で出す。戻るは保持している文書を描き直すだけ。
+- **Android**: `FORM_POST`。body は Session の `pending_post` にだけ置き（Java へ渡さない）、`navigatePost` が 1 回だけ取る（ほかの移動の入口・`dropPendingPost` で捨てる）。送らなかったら `CODE_NOT_SENT`（Java は履歴を積まない）。Session は表示中の文書の印（`isPostResult`）を返し、Java の戻るの履歴（`BrowserApp.BackEntry`）が 1 件ごとに持つ。戻る・⟳・同意の取り消しの復帰で印があれば `showPostNotice`（取り直さない）。
+- **検証**: fetchmin の模擬 Connector のテスト（body・Origin・301/302/303/307・redirect-taint・SameSite の表・サブリソース・キャッシュ・再送の拒否）。改悪 8 種がそれぞれ 1 本落ちる。host の `tools/autoshot/t28_postform.txt`・`t28_xsite.txt` と検証サーバの `/postform`・`/login`・`/keep`・`/echo`・`/xsite`・`/selfpost`。
 
 ### 2.3 `referer` — Referer の送出
 
@@ -73,17 +78,18 @@ user 指示「ブラウザーの標準を守る。セキュリティ面は既存
 |---|---|---|
 | 送る形 | HTML §4.10.22.3 の form submission: http(s)×POST は "Submit as entity body"、urlencoded は UTF-8 で符号化し MIME は `application/x-www-form-urlencoded`（charset なし） | 同じ。`multipart/form-data`・`text/plain`・ファイルは入れない（`enctype` がそれなら `Unsupported`） |
 | redirect | Fetch §4.5 step 12: 301/302 で POST、または 303 で GET/HEAD 以外なら method を GET・body を null にし、request-body-header（Content-Encoding・Content-Language・Content-Location・Content-Type）を外す。307/308 は保つ | 同じ（Content-Length も外れる＝body が無い） |
-| Origin | Fetch §3.2: GET/HEAD 以外なら各 hop で `Origin` を付ける。値は要求を起こした文書の origin で、referrer policy が strict-origin-when-cross-origin なら https→非 https で `null` | 同じ（policy は固定で strict-origin-when-cross-origin 相当。参照元の文書が無い・http(s) でないときも `null`） |
+| Origin | Fetch §3.2: GET/HEAD 以外なら各 hop で `Origin` を付ける。値は要求を起こした文書の origin で、referrer policy が strict-origin-when-cross-origin なら https→非 https で `null`。request に redirect-tainted origin（URL の並びで、ある URL の origin が直前と違い、要求の origin も直前と違う）があれば `null` | 同じ（policy は固定で strict-origin-when-cross-origin 相当。参照元の文書が無い・http(s) でないときも `null`）。redirect-taint は独立レビュー M-1 で足した |
 | SameSite の受け取り | RFC 6265bis-22 §5.7 step 17: 属性が無い・未知の値は "Default"（§4.1.2.7: Lax 相当）。step 19: `None` は Secure でなければ cookie ごと捨てる | 同じ |
 | SameSite の送出 | RFC 6265bis §5.8.3: 別サイトの要求なら、Strict は送らない。Lax・Default は「安全な method（GET/HEAD）」かつ「トップレベルの移動」のときだけ送る。Ladybird の `cookie_matches_url`（LibHTTP/Cookie/Cookie.cpp）も同じ形 | 同じ |
-| 同じサイトの判定 | RFC 6265bis §5.2: 要求の URL の origin が client の site for cookies と same-site か。Fetch §3.1.3: 移動を起こした文書が別サイトなら別サイト・redirect の途中で別サイトを通ったら（redirect-taint）以後も別サイト | 要求を起こした文書（`initiator`）と各 hop の URL で判定し、一度別サイトを通ったら以後は別サイト。アドレスバーの入力・ブックマークなど文書の無い移動は同じサイト扱い（一般のブラウザと同じ）。same-site の判定は PSL を持たない近似（`Url::same_site`） |
+| 同じサイトの判定 | RFC 6265bis §5.2: 要求の URL の origin が client の site for cookies と same-site か。Fetch §3.1.3: 移動を起こした文書が別サイトなら別サイト・redirect の途中で別サイトを通ったら（redirect-taint）以後も別サイト | 要求を起こした文書（`initiator`）と各 hop の URL で判定し、一度別サイトを通ったら以後は別サイト。アドレスバーの入力・ブックマークなど文書の無い移動は同じサイト扱い（一般のブラウザと同じ）。scheme も比べる（schemeful same-site。http の文書から https への要求は別サイト）。same-site の判定は PSL を持たない近似（`urlmin::same_site`）で、兄弟のサブドメイン（`a.example.com` と `b.example.com`）は別サイトになる＝サブドメインをまたぐログインのフォームには Lax・Strict の Cookie が付かない（安全側の誤り） |
 | Lax+POST | Chromium の 2 分以内の Cookie を別サイトの POST に送る緩和は、RFC 6265bis §5.6.7.2・§8.8.6 が「一時的な移行措置」とし、Chromium も "temporary" と書く | **入れない**（より厳しい側） |
-| 戻る・再読み込み | HTML §7.4.5: 再送は allowPOST のときだけで、確認の UI は規定しない | POST の結果へ戻る・再読み込みするときは再送せず、「フォームの送信の結果」を出す。host は Document を履歴に保持するので戻るは描き直すだけ |
+| 戻る・再読み込み | HTML §7.4.5: 再送は allowPOST のときだけで、確認の UI は規定しない | POST の結果へ戻る・再読み込みするときは再送せず、「フォームの送信の結果」を出す。host は Document を履歴に保持するので戻るは描き直すだけ。知らせの出し方が shell で違う: host は overlay なので、知らせから戻ると結果の本文が出る。Android は表示を置き換えるので、知らせから戻ると POST の前のページへ行く |
 | キャッシュ | RFC 9111 §4.4: 安全でない method の成功応答は、その URL の保存を無効にする | POST はキャッシュを引かず・保存せず、その URL の項目を消す |
+| https→http | 一般のブラウザは https の文書から http へ送るフォームを警告する（mixed form） | 確認の UI を持たないので、https の文書から http への POST は送らない（`Unsupported`）。POST のまま https から非 https への redirect も止める（GET の送信は送る） |
 | 残さない | — | body は `RequestSpec` に入れない（`about:network` には Content-Length だけ）。logcat・キャッシュ・再送（request-spec の forward は POST を再送しない）にも残さない |
 
 ## 4. 検証の方針 [2026-12-5-forms-referer]
 
 - `forms-get`: 部品の描画（reftest 風の画素テスト）・query の組み立て（文字コード・空白は `+`・改行は CRLF）・host と実機で検索窓から検索結果へ着地。
-- `forms-post`: 模擬 Connector で method・body・Content-Type・redirect 後の method を確かめる・SameSite の判定表（cache-tests の模擬サーバと同じ作り）・戻るで再送しない。
+- `forms-post`: 模擬 Connector で method・body・Content-Type・redirect 後の method を確かめる・SameSite の判定表（cache-tests の模擬サーバと同じ作り）・戻るで再送しない。→ 済（§2.2 as-built。別サイトの SameSite の実機確認は残り＝04_backlog「フォームの残り」⑪）
 - `referer`: 模擬 Connector で同じサイト・別サイト・redirect の各 hop の Referer を確かめる・`about:network` の表示。→ 済（§2.3 as-built）
