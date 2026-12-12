@@ -1,0 +1,23 @@
+# T-33: Shift_JIS・EUC-JP の文書のフォームは文書の文字コードで送る。受信ログで
+# `GET /search?q=%93%FA%96%7B`（Shift_JIS の「日本」）と `POST /echo ... body=m=%A4%A2&_charset_=EUC-JP`（EUC-JP の「あ」）を見る
+nav http://127.0.0.1:8099/sjisform
+wait_loaded
+sleep 300
+click_control 0
+sleep 300
+type 日本
+enter
+wait_loaded
+sleep 300
+shot c01_sjis_search
+nav http://127.0.0.1:8099/eucform
+wait_loaded
+sleep 300
+click_control 2
+sleep 300
+type あ
+enter
+wait_loaded
+sleep 300
+shot c02_euc_post
+exit

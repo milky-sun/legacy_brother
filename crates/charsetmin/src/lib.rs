@@ -16,6 +16,7 @@
 extern crate alloc;
 
 use alloc::string::String;
+use alloc::vec::Vec;
 
 mod jis0208;
 use jis0208::JIS0208;
@@ -340,6 +341,139 @@ fn halfwidth_kana(b: u8) -> char {
     char::from_u32(0xFF61 + (b as u32 - 0xA1)).unwrap_or('\u{FFFD}')
 }
 
+// --- 符号化（フォームの送信・Encoding Standard §13） ---
+
+/// ラベルから符号化を引く（WHATWG のラベル・大小と前後の空白を無視）。対応外は None
+/// （フォームの `accept-charset` を読むため・HTML §4.10.21.6）
+pub fn encoding_for_label(label: &str) -> Option<Encoding> {
+    label_to_encoding(label.as_bytes())
+}
+
+impl Encoding {
+    /// Encoding Standard の名前（`_charset_` の値・HTML §4.10.21.4）
+    pub fn name(self) -> &'static str {
+        match self {
+            Encoding::Utf8 => "UTF-8",
+            Encoding::ShiftJis => "Shift_JIS",
+            Encoding::EucJp => "EUC-JP",
+            Encoding::Utf16Le => "UTF-16LE",
+            Encoding::Utf16Be => "UTF-16BE",
+        }
+    }
+
+    /// 送るときの符号化（Encoding Standard「get an output encoding」: UTF-16 は UTF-8）
+    pub fn output(self) -> Encoding {
+        match self {
+            Encoding::Utf16Le | Encoding::Utf16Be => Encoding::Utf8,
+            e => e,
+        }
+    }
+}
+
+/// 文字列を `enc` の出力の符号化（[`Encoding::output`]）でバイト列にする。符号化できない文字は
+/// `&#N;`（10 進）にする（Encoding Standard の error mode "html"。URL Standard の urlencoded
+/// serializer がこの形で使う）
+pub fn encode_html(s: &str, enc: Encoding) -> Vec<u8> {
+    let enc = enc.output();
+    let mut out = Vec::with_capacity(s.len());
+    for c in s.chars() {
+        let ok = match enc {
+            Encoding::ShiftJis => encode_shift_jis_char(c, &mut out),
+            Encoding::EucJp => encode_euc_jp_char(c, &mut out),
+            _ => {
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+                true
+            }
+        };
+        if !ok {
+            out.extend_from_slice(alloc::format!("&#{};", c as u32).as_bytes());
+        }
+    }
+    out
+}
+
+/// Shift_JIS の encoder（Encoding Standard §13.3.2）。符号化できなければ false
+fn encode_shift_jis_char(c: char, out: &mut Vec<u8>) -> bool {
+    let mut cp = c as u32;
+    if cp <= 0x80 {
+        out.push(cp as u8);
+        return true;
+    }
+    match cp {
+        0xA5 => {
+            out.push(0x5C);
+            return true;
+        }
+        0x203E => {
+            out.push(0x7E);
+            return true;
+        }
+        0xFF61..=0xFF9F => {
+            out.push((cp - 0xFF61 + 0xA1) as u8);
+            return true;
+        }
+        0x2212 => cp = 0xFF0D,
+        _ => {}
+    }
+    // index Shift_JIS pointer: index jis0208 から pointer 8272〜8835 を除いた最初の一致
+    let Some(ptr) = jis_pointer(cp, |p| !(8272..=8835).contains(&p)) else {
+        return false;
+    };
+    let lead = ptr / 188;
+    let lead_off = if lead < 0x1F { 0x81 } else { 0xC1 };
+    let trail = ptr % 188;
+    let off = if trail < 0x3F { 0x40 } else { 0x41 };
+    out.push((lead + lead_off) as u8);
+    out.push((trail + off) as u8);
+    true
+}
+
+/// EUC-JP の encoder（Encoding Standard §13.1.2）。符号化できなければ false
+fn encode_euc_jp_char(c: char, out: &mut Vec<u8>) -> bool {
+    let mut cp = c as u32;
+    if cp <= 0x7F {
+        out.push(cp as u8);
+        return true;
+    }
+    match cp {
+        0xA5 => {
+            out.push(0x5C);
+            return true;
+        }
+        0x203E => {
+            out.push(0x7E);
+            return true;
+        }
+        0xFF61..=0xFF9F => {
+            out.push(0x8E);
+            out.push((cp - 0xFF61 + 0xA1) as u8);
+            return true;
+        }
+        0x2212 => cp = 0xFF0D,
+        _ => {}
+    }
+    let Some(ptr) = jis_pointer(cp, |_| true) else {
+        return false;
+    };
+    out.push((ptr / 94 + 0xA1) as u8);
+    out.push((ptr % 94 + 0xA1) as u8);
+    true
+}
+
+/// index jis0208 の、`cp` に当たる最初の pointer（`keep` が偽の pointer は飛ばす）。
+/// 表を順に引く（フォームの値は短いので逆引きの表は持たない＝メモリを増やさない）
+fn jis_pointer(cp: u32, keep: impl Fn(usize) -> bool) -> Option<usize> {
+    if cp == 0 || cp > 0xFFFF {
+        return None;
+    }
+    JIS0208
+        .iter()
+        .enumerate()
+        .find(|&(p, &v)| v as u32 == cp && keep(p))
+        .map(|(p, _)| p)
+}
+
 /// index-jis0208 の pointer → 文字。`sjis` のとき EUDC(user-defined)域を PUA へ。
 fn jis_pointer_to_char(ptr: usize, sjis: bool) -> char {
     // Shift_JIS の EUDC 域（WHATWG）: pointer 8836..=10715 は PUA へ
@@ -609,4 +743,63 @@ mod tests {
         // 未定義の 2 バイト（0xA9 0xA1）は両方消費して FFFD 1 つ
         assert_eq!(decode(&[0xA9, 0xA1, 0x41], Encoding::EucJp), "\u{FFFD}A");
     }
+
+    // ---- 符号化（Encoding Standard §13・フォームの送信） ----
+
+    #[test]
+    fn shift_jis_encoder_follows_encoding_standard() {
+        let sj = |t: &str| encode_html(t, Encoding::ShiftJis);
+        assert_eq!(sj("aZ09 "), b"aZ09 ".to_vec());
+        assert_eq!(sj("あ日本"), vec![0x82, 0xA0, 0x93, 0xFA, 0x96, 0x7B]);
+        // 特例: U+00A5→0x5C・U+203E→0x7E・半角カナ・U+2212→U+FF0D（0x817C）
+        assert_eq!(sj("\u{A5}\u{203E}ｱ\u{2212}"), vec![0x5C, 0x7E, 0xB1, 0x81, 0x7C]);
+        // NEC の丸数字（pointer 8272 未満の NEC 特殊文字）
+        assert_eq!(sj("①"), vec![0x87, 0x40]);
+        // 「髙」は pointer 8272〜8835（NEC 選定 IBM 拡張）を飛ばして IBM 拡張の 0xFBFC
+        assert_eq!(sj("髙"), vec![0xFB, 0xFC]);
+        // 符号化できない文字は &#N;（error mode html）
+        assert_eq!(sj("x😀y"), b"x&#128512;y".to_vec());
+        assert_eq!(sj("\u{E000}"), b"&#57344;".to_vec(), "PUA は符号化しない");
+    }
+
+    #[test]
+    fn euc_jp_encoder_follows_encoding_standard() {
+        let ej = |t: &str| encode_html(t, Encoding::EucJp);
+        assert_eq!(ej("aあ日本"), vec![b'a', 0xA4, 0xA2, 0xC6, 0xFC, 0xCB, 0xDC]);
+        assert_eq!(ej("\u{A5}\u{203E}ｱ\u{2212}"), vec![0x5C, 0x7E, 0x8E, 0xB1, 0xA1, 0xDD]);
+        assert_eq!(ej("\u{80}"), b"&#128;".to_vec(), "0x80 は EUC-JP では符号化しない");
+        assert_eq!(ej("😀"), b"&#128512;".to_vec());
+    }
+
+    /// 表の全文字が往復する（decode(encode(c)) == c）。Shift_JIS は 8272〜8835 の重複を別の
+    /// pointer で表すので、往復は文字で比べる
+    #[test]
+    fn every_jis0208_char_round_trips() {
+        let mut n = 0;
+        for &v in JIS0208.iter() {
+            if v == 0 {
+                continue;
+            }
+            let c = char::from_u32(v as u32).unwrap();
+            let t = alloc::string::ToString::to_string(&c);
+            for enc in [Encoding::ShiftJis, Encoding::EucJp] {
+                let b = encode_html(&t, enc);
+                assert!(!b.starts_with(b"&#"), "{enc:?} U+{v:04X} が符号化できない");
+                assert_eq!(decode(&b, enc), t, "{enc:?} U+{v:04X}");
+            }
+            n += 1;
+        }
+        assert!(n > 7000, "{n}");
+    }
+
+    #[test]
+    fn labels_names_and_output_encoding() {
+        assert_eq!(encoding_for_label(" Windows-31J "), Some(Encoding::ShiftJis));
+        assert_eq!(encoding_for_label("euc-jp"), Some(Encoding::EucJp));
+        assert_eq!(encoding_for_label("iso-2022-jp"), None);
+        assert_eq!(Encoding::ShiftJis.name(), "Shift_JIS");
+        assert_eq!(Encoding::Utf16Le.output(), Encoding::Utf8);
+        assert_eq!(encode_html("あ", Encoding::Utf16Be), "あ".as_bytes().to_vec());
+    }
+
 }

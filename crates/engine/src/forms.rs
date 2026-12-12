@@ -163,8 +163,14 @@ fn normalize_newlines(s: &str) -> String {
 /// `application/x-www-form-urlencoded` の直列化（URL Standard。UTF-8・空白は `+`・
 /// `*-._` と英数字のほかは `%XX`〔大文字〕）。
 pub fn form_urlencode(entries: &[(String, String)]) -> String {
-    fn enc(out: &mut String, s: &str) {
-        for b in normalize_newlines(s).bytes() {
+    form_urlencode_in(entries, charsetmin::Encoding::Utf8)
+}
+
+/// [`form_urlencode`] を `encoding` で（URL Standard の urlencoded serializer・「percent-encode
+/// after encoding」。符号化できない文字は `&#N;` にしてから percent-encode する）
+pub fn form_urlencode_in(entries: &[(String, String)], encoding: charsetmin::Encoding) -> String {
+    let enc = |out: &mut String, s: &str| {
+        for b in charsetmin::encode_html(&normalize_newlines(s), encoding) {
             match b {
                 b' ' => out.push('+'),
                 b'*' | b'-' | b'.' | b'_' | b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' => {
@@ -178,7 +184,7 @@ pub fn form_urlencode(entries: &[(String, String)]) -> String {
                 }
             }
         }
-    }
+    };
     let mut out = String::new();
     for (i, (n, v)) in entries.iter().enumerate() {
         if i > 0 {
@@ -193,7 +199,13 @@ pub fn form_urlencode(entries: &[(String, String)]) -> String {
 
 /// form の entry list（HTML Standard「constructing the entry list」のうち GET で要る部分）。
 /// `submitter` は押された送信ボタン（Enter での送信なら None）。
-fn entry_list(dom: &Dom, form: NodeId, submitter: Option<NodeId>) -> Vec<(String, String)> {
+/// `charset` は送る符号化の名前（hidden の `_charset_` の値・HTML §4.10.21.4）。
+fn entry_list(
+    dom: &Dom,
+    form: NodeId,
+    submitter: Option<NodeId>,
+    charset: &str,
+) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for id in descendants(dom, form) {
         let Some(name_el) = element_name(dom, id) else {
@@ -225,6 +237,9 @@ fn entry_list(dom: &Dom, form: NodeId, submitter: Option<NodeId>) -> Vec<(String
                         }
                     }
                     "image" | "file" | "reset" | "button" => {}
+                    "hidden" if name.eq_ignore_ascii_case("_charset_") => {
+                        out.push((name, String::from(charset)))
+                    }
                     _ => out.push((name, String::from(attr(dom, id, "value").unwrap_or("")))),
                 }
             }
@@ -270,6 +285,21 @@ fn foreign_scheme(s: &str) -> bool {
     let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
     valid && !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https")
+}
+
+/// form を送る符号化（HTML §4.10.21.6「pick an encoding for the form」）: `accept-charset` が
+/// あればその最初の対応するラベル（無ければ UTF-8）、無ければ文書の文字コード。UTF-16 は
+/// UTF-8（get an output encoding）。対応しない正しいラベル（`iso-8859-1` など）は飛ばす
+/// （符号化器を持たない・標準は採るので、そのラベルだけを書いた form は UTF-8 になる差がある）
+fn form_encoding(doc: &Document, form: NodeId) -> charsetmin::Encoding {
+    let enc = match attr(&doc.dom, form, "accept-charset") {
+        Some(list) => list
+            .split_ascii_whitespace()
+            .find_map(charsetmin::encoding_for_label)
+            .unwrap_or(charsetmin::Encoding::Utf8),
+        None => doc.encoding,
+    };
+    enc.output()
 }
 
 /// form の送信（GET の URL か POST の URL と body）。`submitter` は押された送信ボタン
@@ -328,7 +358,8 @@ fn submission(doc: &Document, form: NodeId, submitter: Option<NodeId>) -> Contro
     if post && from_https && target.scheme != "https" {
         return ControlAction::Unsupported;
     }
-    let body = form_urlencode(&entry_list(dom, form, submitter));
+    let encoding = form_encoding(doc, form);
+    let body = form_urlencode_in(&entry_list(dom, form, submitter, encoding.name()), encoding);
     if post {
         // action の query はそのまま残す（HTML §4.10.22.3「entity body として送る」）
         return ControlAction::Post {
@@ -500,6 +531,63 @@ impl Engine {
 mod tests {
     use super::*;
     use alloc::string::ToString;
+
+    /// 文字コードつきのネットワーク文書（`Content-Type` の charset で検出させる）
+    fn doc_in(bytes: &[u8], charset: &str) -> (Engine, Document) {
+        let mut e = Engine::new();
+        let ct = alloc::format!("text/html; charset={charset}");
+        let d = e.build_document(bytes, "https://ex.jp/p", None, crate::Charset::Detect(Some(&ct)));
+        (e, d)
+    }
+
+    /// フォームは文書の文字コードで送る（HTML §4.10.21.6・URL Standard の urlencoded
+    /// serializer・Encoding Standard の encoder。符号化できない文字は `&#N;`）
+    #[test]
+    fn form_is_sent_in_document_encoding() {
+        // Shift_JIS の文書（「検索」の form の値は DOM では UTF-8 の文字）
+        let src = charsetmin::encode_html(
+            r#"<form action=/s><input name=q value="日本 語😀"><input type=hidden name=_charset_ value=x></form>"#,
+            charsetmin::Encoding::ShiftJis,
+        );
+        let (e, d) = doc_in(&src, "shift_jis");
+        assert_eq!(d.encoding, charsetmin::Encoding::ShiftJis);
+        let q = find(&d, |el| el.attr("name") == Some("q"));
+        assert_eq!(
+            e.submit_form(&d, q),
+            ControlAction::Navigate(String::from(
+                "https://ex.jp/s?q=%93%FA%96%7B+%8C%EA%26%23128512%3B&_charset_=Shift_JIS"
+            ))
+        );
+        // EUC-JP の文書の POST の body
+        let src = charsetmin::encode_html(
+            r#"<form method=post action=/p><input name=q value="あ"><button>Go</button></form>"#,
+            charsetmin::Encoding::EucJp,
+        );
+        let (e, d) = doc_in(&src, "euc-jp");
+        let q = find(&d, |el| el.attr("name") == Some("q"));
+        assert_eq!(
+            e.submit_form(&d, q),
+            ControlAction::Post { url: String::from("https://ex.jp/p"), body: b"q=%A4%A2".to_vec() }
+        );
+        // accept-charset が文書に勝つ（最初の対応するラベル）。対応するラベルが無ければ UTF-8
+        let src = charsetmin::encode_html(
+            r#"<form action=/s accept-charset="iso-2022-jp euc-jp utf-8"><input name=q value="あ"></form>
+               <form action=/t accept-charset="bogus"><input name=r value="あ"></form>"#,
+            charsetmin::Encoding::ShiftJis,
+        );
+        let (e, d) = doc_in(&src, "shift_jis");
+        let q = find(&d, |el| el.attr("name") == Some("q"));
+        assert_eq!(e.submit_form(&d, q), ControlAction::Navigate(String::from("https://ex.jp/s?q=%A4%A2")));
+        let r = find(&d, |el| el.attr("name") == Some("r"));
+        assert_eq!(e.submit_form(&d, r), ControlAction::Navigate(String::from("https://ex.jp/t?r=%E3%81%82")));
+        // UTF-8 の文書（内部の parse_html も）は今までどおり
+        let (e, d) = doc(r#"<form action=/s><input name=q value="あ"><input type=hidden name=_CHARSET_></form>"#);
+        let q = find(&d, |el| el.attr("name") == Some("q"));
+        assert_eq!(
+            e.submit_form(&d, q),
+            ControlAction::Navigate(String::from("https://ex.jp/s?q=%E3%81%82&_CHARSET_=UTF-8"))
+        );
+    }
 
     fn doc(html: &str) -> (Engine, Document) {
         let mut e = Engine::new();

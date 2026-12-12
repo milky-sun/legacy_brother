@@ -41,6 +41,8 @@
     /search      受け取った query をそのまま表に出す（送信の結果の確認用）
     /selfpost    自分自身へ POST するフォーム（POST /selfpost は 200 で結果）。POST の後に戻ると GET のフォームが
                  出る（URL でなく履歴の 1 件ごとに POST の印を持つ・forms-post レビュー M-2）
+    /sjisform・/eucform  Shift_JIS・EUC-JP の文書の検索フォーム（GET /search と POST /echo）。送られた query・body が
+                 文書の文字コードの percent-encode になっていることを受信ログで見る（T-33）
     ⚠️ 受信ログは POST の body（パスワード欄を含む）を平文で残し、0.0.0.0 で待ち受ける。本物の資格情報を入れないこと
     /log         受信ログ（text/plain）。/log?clear=1 で空にする。/log 自身は記録しない
 """
@@ -141,6 +143,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                        '<input type="submit" value="ログイン"></p></form>'
                                        '<form action="/keep?k=1" method="post"><p><input type="hidden" name="h" '
                                        'value="あ b&c"><input type="submit" value="307 で送る"></p></form>'))
+        if path in ("/sjisform", "/eucform"):
+            codec, label = ("shift_jis", "Shift_JIS") if path == "/sjisform" else ("euc_jp", "EUC-JP")
+            body = ("<!DOCTYPE html><html><head><title>%s フォーム</title></head><body><h1>%s の文書</h1>"
+                    '<form action="/search"><p>検索: <input name="q" size="20"> <input type="submit" value="検索"></p></form>'
+                    '<form action="/echo" method="post"><p>送信: <input name="m" size="20"> '
+                    '<input type="hidden" name="_charset_"><input type="submit" value="POST"></p></form>'
+                    "</body></html>" % (label, label)).encode(codec)
+            return self.send(200, body, "text/html; charset=%s" % label)
         if path == "/selfpost":
             return self.send(200, page("Self Post", '<form method="post" action="">'
                                        '<p><input name="u" size="12"> <input type="submit" value="送る"></p></form>'))

@@ -84,6 +84,9 @@ pub struct Document {
     /// フォームの送信（POST）の結果の文書か（[`hal::Response::post_result`]）。shell は戻る・
     /// 再読み込みでこの文書を取り直さない（POST を再送しない・architecture/02 §6.6）
     pub post_result: bool,
+    /// 文書の文字コード（検出した結果。内部ページ・プレーンテキストは UTF-8）。フォームはこれで
+    /// 送る（HTML §4.10.21.6・architecture/01 §10）
+    pub encoding: charsetmin::Encoding,
 }
 
 /// 文書の通し番号の元（プロセスで 1 つ。Engine が複数あっても重ならない）
@@ -351,11 +354,14 @@ impl Engine {
         net: Option<&dyn Net>,
         charset: Charset,
     ) -> Document {
-        let dom = match charset {
-            // ネットワーク文書は charset 検出→UTF-8 正規化（ヒント任意）
-            Charset::Detect(ct) => html::parse_document(bytes, ct),
+        let (dom, encoding) = match charset {
+            // ネットワーク文書は charset 検出→UTF-8 正規化（ヒント任意）。検出した文字コードは
+            // フォームの送信に使う（architecture/01 §10）
+            Charset::Detect(ct) => {
+                (html::parse_document(bytes, ct), charsetmin::detect(bytes, ct))
+            }
             // 内部/デコード済みは UTF-8 として扱う
-            Charset::Utf8 => html::parse(bytes),
+            Charset::Utf8 => (html::parse(bytes), charsetmin::Encoding::Utf8),
         };
         let title = extract_title(&dom, final_url);
         let sheets = collect_sheets(&dom, final_url, net);
@@ -374,6 +380,7 @@ impl Engine {
             decoded_bytes: 0,
             serial: DOC_SERIAL.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
             post_result: false,
+            encoding,
         }
     }
 
