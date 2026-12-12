@@ -40,7 +40,7 @@
 
 ### T-34 文書の中の URL の query を文書の文字コードで送る（04_backlog「フォームの残り」⑯）
 
-- status: `doing`
+- status: `done`（2026-12-12）
 - blockedBy: `—`
 - order: 2
 - 本文: Shift_JIS・EUC-JP の文書のリンク・画像・CSS・動画・POST の action の query の非 ASCII を、文書の文字コードで percent-encode する（URL Standard の basic URL parser の encoding 引数・query state）。T-33 でフォームだけ文書の文字コードになり、リンクは UTF-8 のままで混ざっていた
@@ -68,7 +68,7 @@
 
 ### T-36 取得の全体の期限（04_backlog「fetch の全体デッドライン」）
 
-- status: `doing`
+- status: `done`（2026-12-12）
 - blockedBy: `—`
 - order: 4
 - 本文: socket ごとの timeout（15 秒）は 1 回の read が止まったときにしか切れず、少しずつ送り続けるサーバ（slow-drip）は 32MB の上限まで取得を続けさせられる（資源を食う攻撃・画面が「読込中」のまま）。1 回の取得（redirect の連鎖を含む）に全体の期限を課す
@@ -79,7 +79,7 @@
 
 ### T-37 `<meta http-equiv=refresh>` を辿る
 
-- status: `doing`
+- status: `done`（2026-12-12。pending の T-37-1 が残るので、掃くときは Task-Archive へ移さず「判断待ち」節に置く）
 - blockedBy: `—`
 - order: 5
 - 本文: T-35 の実機で、DuckDuckGo の結果のリンクが中継ページ（noscript の中の meta refresh）で白紙のまま止まった。HTML §4.2.5.3 の Refresh 状態を、待たずに同じ移動の中の 1 hop として辿る（履歴は置き換え）。辿らない: 待ち 5 秒超・自分自身・http(s) 以外。1 回の移動で最大 5 hop
