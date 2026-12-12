@@ -222,9 +222,26 @@ fn secret_shaped(t: &str) -> bool {
     }).collect();
     let words: alloc::vec::Vec<&str> = t.split_whitespace().collect();
     let mention = |w: &str| {
-        // handle は英数字と `_` だけ（`@192.168.1.1`・`@nas.local` は mention ではない）
-        let w = w.trim_matches(['"', '\'', '(', ')', ',', '.', '!', '?']);
-        w.strip_prefix('@').is_some_and(|h| !h.is_empty() && h.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        // handle は英数字と `_` だけ（`@192.168.1.1`・`@nas.local`・`@nas.` は mention ではない）。
+        // decorator の引数（`@dataclass(frozen=True)`）は `(` から先を見ない。npm の scope
+        // （`@types/node`）も mention と同じに扱う
+        let w = w.trim_start_matches(['"', '\'', '(']).trim_end_matches(['"', '\'', ')', ',', '!', '?']);
+        let w = w.split_once('(').map_or(w, |(h, _)| h);
+        let handle = |h: &str| !h.is_empty() && h.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-');
+        w.strip_prefix('@').is_some_and(|h| {
+            handle(h) || h.split_once('/').is_some_and(|(sc, pkg)| handle(sc) && !pkg.is_empty() && !pkg.contains('@'))
+        })
+    };
+    // `@` の後ろが LAN の host（IPv4・localhost・port つき・1 label）か
+    let lan_at = |n: &&str| {
+        n.rsplit_once('@').is_some_and(|(_, h)| {
+            let h = &h[..h.find(['/', '?', '#']).unwrap_or(h.len())];
+            let (name, port) = h.rsplit_once(':').map_or((h, None), |(a, b)| (a, Some(b)));
+            port.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+                || is_ipv4(name)
+                || name.eq_ignore_ascii_case("localhost")
+                || is_label(name)
+        })
     };
     words.iter().enumerate().any(|(i, w)| {
         // `twitter:@jack`（`:` の前に `@` が無く、後ろが mention）は文。`me@gmail.com:@Passw0rd` は違う
@@ -242,8 +259,11 @@ fn secret_shaped(t: &str) -> bool {
         // `:` で終わる語（`note:`）は次の 1 語だけ（`note: hello there bob@x` は検索）
         let password_runs_on = w.split_once(':').is_some_and(|(_, r)| !r.is_empty());
         let later_at = if password_runs_on { &words[i + 1..] } else { &words[i + 1..(i + 2).min(words.len())] };
+        // `:` で終わる語でも、後ろで最初に `@` を含む語の `@` の後ろが LAN の host なら止める
+        // （`admin: my pass@192.168.1.1`。`note: hello there bob@example.com` は検索）
+        let first_at_lan = words[i + 1..].iter().find(|n| at_word(n)).is_some_and(lan_at);
         (w.contains(':') && w.contains('@') && !after_colon_mention)
-            || (after_colon_plain && later_at.iter().any(at_word))
+            || (after_colon_plain && (later_at.iter().any(at_word) || first_at_lan))
             // `me@gmail.com :Passw0rd`・`me@gmail.com : Passw0rd`（`:` で始まる語の前の語が `@` を含む）
             || (w.starts_with(':') && i > 0 && words.get(i - 1).is_some_and(at_word))
     })
@@ -602,6 +622,10 @@ mod tests {
             "router admin:correct horse battery staple@192.168.1.1",
             "site:x.com admin:correct horse battery staple@192.168.1.1", "router admin:my pass word@nas",
             "router admin:Passw0rd @192.168.1.1", "login admin:a b c d@nas.local",
+            // 11 回目のレビュー: `:` の後ろの空白と空白入りの password・`@` の前の空白
+            "admin: my pass@192.168.1.1", "admin: correct horse battery staple@192.168.1.1",
+            "admin : my pass@192.168.1.1", "router admin : correct horse staple@nas", "router admin:Passw0rd @nas.",
+            "see https://github.com/foo issue by bob@x.com",
             // 代価: エラーメッセージ（`?` を頭に付ければ検索）
             "git@github.com: Permission denied (publickey).", "go: github.com/foo/bar@v1.2.3: invalid version", "user@host:~/path", "npm:lodash@4.17.21", "nginx@sha256:0d17b5", "HEAD@{1}:src/main.rs", "filetype:pdf user@example.com", "メモ:田中@会議室", "10:30@shibuya", "Re:dinner@Tokyo station", "me@corp.jp:pw@my_nas.local",
         ] {
@@ -653,7 +677,8 @@ mod tests {
             "intitle:\"@home\"",
             // 5 回目のレビュー: 日本語の 1 語・git・docker の語
             "Rust:所有権とは?", "Q:これは何?", "Re:ゼロ/感想", "memo:明日/買い物",
-            "note: hello @jack", "meeting 10:30 bob@example.com", "site:github.com foo@bar",
+            "note: hello @jack", "python: @dataclass(frozen=True)", "npm: @types/node install",
+            "note: hello there bob@example.com", "meeting 10:30 bob@example.com", "site:github.com foo@bar",
         ] {
             assert!(i(t).is_some_and(|u| u.starts_with(SEARCH_BASE)), "{t} → {:?}", i(t));
         }
