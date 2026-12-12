@@ -32,7 +32,8 @@
 
 1. **台帳の掃除**: 済（2026-12-12。done の T-27・T-11・T-12・T-29・T-31・T-30・T-32・T-28・T-13・T-14・T-20 を Task-Archive.md の「2 回目」へ逐語で移した。Task.md の未完了のタスクは無い）。次のタスクは 04_backlog から起票する。
 2. **承認待ちは無い**（2026-12-12 に user が T-14-1・T-28-3・T-28-4 をすべて推奨＝A で裁定。決定は Task.md の T-14・T-28 と architecture/02 §6.6）。
-3. **フォームの残り**（04_backlog の「フォームの残り」①〜⑮）は承認を待たずに進めてよい。⑪（別サイトの SameSite の実機確認）は USB で `adb reverse` が使えるときに `tools/autoshot/t28_xsite.txt` と同じ手順を端末で。
+3. **実用化の続き（2026-12-12 の後半・user「進んでください、実用化しましょう」）**: T-33（フォームを文書の文字コードで）・T-34（文書の中の URL の query）・T-35（アドレスバーの検索）・T-36（取得の全体の期限）・T-37（meta refresh）。状態と残りは Task.md の各節。**端末の後片付けが残っている**: 実機確認の途中で KYV43 がネットワークから消え（ping も不達）、`screen_off_timeout` が 600000・IME が Gboard のまま。繋がったら `adb -s 192.168.8.201:5555 shell settings put system screen_off_timeout 15000` と `adb -s 192.168.8.201:5555 shell ime set jp.co.omronsoft.iwnnime.ml/.standardcommon.IWnnLanguageSwitcher` で戻し、T-35 の資格情報・`javascript:`・`nas:5000` の実機確認をする。
+4. **フォームの残り**（04_backlog の「フォームの残り」①〜⑮）は承認を待たずに進めてよい。⑪（別サイトの SameSite の実機確認）は USB で `adb reverse` が使えるときに `tools/autoshot/t28_xsite.txt` と同じ手順を端末で。
 
 ## 2. 知っておくこと
 

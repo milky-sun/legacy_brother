@@ -59,6 +59,7 @@
 - 結果 2026-12-12: `shellmin::address::interpret`・`search_url`。Android は JNI `typedUrlUtf8`（純関数）。render_fixture で DuckDuckGo の HTML 版の結果ページが読める（リンク 105。上の地域の select は一覧の文字になる＝「フォームの残り」③）
 - 実機 2026-12-12（KYV43・Sonnet）: scheme 無しの LAN の URL（http で補う）・`example.com`（https）・空白のある語の検索・`?` の強制検索・Shift_JIS の文書のリンクの query（T-34）は PASS。**結果のリンクを押すと DuckDuckGo の中継ページ（meta refresh）で白紙のまま止まった**→ T-37
 - レビュー 2026-12-12（reviewer・独立）: **REQUEST_CHANGES**。Major-1: `user:pass@host`（`admin:admin@192.168.1.1` など）がパスワードごと検索へ送られた→ authority の最後の `@` までを userinfo として外して判定（urlmin が落とすので送らない）。Minor-1: 途中の `://` で scheme 付きと見なした→先頭だけ。Minor-2: URL のつもりの入力（`nas:5000`・IPv6・path の空白・末尾の `.`・IDN・`xn--`）が検索へ→ URL に。Minor-4: `About:history` が内部ページに当たらない→ scheme を小文字に。移動しない scheme（`javascript:` など）は何もしない（検索にも送らない）。Minor-3（`node.js` が URL になる）→ 04_backlog「検索バー統合」の残り①。Minor-5・Nit はテストを足して閉じた
+- 再レビュー 2026-12-12（2 回目）: **REQUEST_CHANGES**。Major-1 の残り: host が 1 label・password に `/` `#` 空白を含む資格情報が検索へ → 最後の `@` の前が `ユーザー名:` なら、どの規則でも検索へ送らない。Minor-1: 未知の scheme の 1 語（`magnet:`・`bitcoin:`・`otpauth:`）が検索へ → None。Minor-2: `http:example.com` などの書き損じ → 直す。Minor-3: 返す URL の password が logcat・アドレスバーに残る → userinfo を落とす
 - SoT: architecture/00 §3
 
 ### T-36 取得の全体の期限（04_backlog「fetch の全体デッドライン」）
@@ -68,6 +69,7 @@
 - order: 4
 - 本文: socket ごとの timeout（15 秒）は 1 回の read が止まったときにしか切れず、少しずつ送り続けるサーバ（slow-drip）は 32MB の上限まで取得を続けさせられる（資源を食う攻撃・画面が「読込中」のまま）。1 回の取得（redirect の連鎖を含む）に全体の期限を課す
 - 受入: ①slow-drip を切るテスト・速い応答は通す・連鎖の全体で 1 つの期限 ②host・Android の両方が同じ規則（httpmin）を使う ③check.sh
+- 再レビュー 2026-12-12: **APPROVE**（Minor-1: 送信側の期限のテストが無い → 受け取らないサーバへの大きな送信のテストを host・Android に。Minor-2: 古いコメント → 直した）
 - 結果 2026-12-12: 最初の版（`DeadlineConnector`＝TLS の上の包み）は**レビューで REQUEST_CHANGES**（Major-1: https では効かない＝1 回の read が TLS の record を揃えるまで戻らず、handshake も期限の外。Minor-1: 配線と connect の判定にテストが無い。Minor-2: Android の時計が壁時計）→ `httpmin::Deadline` を OS の TCP の層（recv・send・connect ごと）で見る形に作り直し、Android は `clock_gettime(CLOCK_MONOTONIC)`（API19 の libc にあることを確認）。host と Android の両方で、実 socket の TLS handshake の slow-drip・期限後の connect・HostNet／AndroidNet の取得を切るテスト。TCP の層の期限を外すとどれも落ちる。Minor-3（遅い回線の正当な取得も 60 秒で切る）・Minor-4（古い記述）・Nit（DNS）→ 記述を直し、残りは 04_backlog「fetch の全体デッドライン」の残り
 - SoT: architecture/02 §6.1
 
@@ -79,4 +81,6 @@
 - 本文: T-35 の実機で、DuckDuckGo の結果のリンクが中継ページ（noscript の中の meta refresh）で白紙のまま止まった。HTML §4.2.5.3 の Refresh 状態を、待たずに同じ移動の中の 1 hop として辿る（履歴は置き換え）。辿らない: 待ち 5 秒超・自分自身・http(s) 以外。1 回の移動で最大 5 hop
 - 受入: ①content の解析が shared declarative refresh steps どおり ②辿る・辿らないの条件 ③load_request の端から端（中継・輪・待ちの長いもの・行き先の失敗・内部ページ）④実機で DuckDuckGo の結果を押して目的のページへ ⑤check.sh
 - 結果 2026-12-12: `engine/refresh.rs`・`Document.refresh`・`Engine::load_request` の hop。①〜③⑤ 済
+- 実機 2026-12-12（KYV43・Sonnet）: **④ PASS**。DuckDuckGo の結果（rust-lang.org・Wikipedia）を押すと中継（`duckduckgo.com/l/`・200・約 260 バイト）を辿って目的のページへ（logcat で中継→目的の取得が一続き）。戻るは中継を挟まず結果ページへ。表示までは約 10〜25 秒（回線が遅い）。戻ると結果ページを取り直す（並びが変わる・スクロールは先頭）。途中で端末がネットワークから消え（ping も不達）、T-35 の再修正の実機確認（資格情報・`javascript:`・`nas:5000`）はできていない。端末の screen_off_timeout（600000）と IME（Gboard）が戻っていない＝戻すコマンドは handoff に
+- レビュー 2026-12-12（2 回目・reviewer）: **REQUEST_CHANGES**。Major-1: refresh の行き先を新しい取得の hop 0 として取りに行き、302 なら掛かる egress の分類（tracking の除去・cross-site の Cookie の抑止・AlwaysStrip）を素通りした → `hal::Request.redirected_from`（直前の hop）を足し、httpmin は hop 0 からそれを prev として分類する（fetchmin のテスト・prev を None に戻すと落ちる）。roadmap/19 T-08 の「偶然無害」を更新。Minor-1: `u` で始まる相対 URL の先頭を落とした → 標準どおり。Minor-2: hop ごとに期限と redirect を数え直す → 上限を 3 にして doc に。Minor-3: 辿れなかったとき白紙 → 行き先へのリンクの案内。Nit: POST の結果の後の印のテスト・中継の文書の CSS を取らない
 - SoT: architecture/01 §8
