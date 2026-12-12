@@ -5,18 +5,21 @@
 //! 送らない側へ倒す**（検索語は第三者へ出るので、URL のつもりの入力・資格情報を出さない）:
 //! 1. 前後の空白を除く。空なら何もしない（None）
 //! 2. `?` で始まる → 残りを検索語（Chromium の「強制検索」と同じ）
-//! 3. 先頭が `scheme://`（scheme は英字で始まる英数字と `+-.`）・`about:` → そのまま URL
-//!    （scheme は小文字にそろえる＝内部ページの照合は小文字）
-//! 4. 移動しない scheme（`javascript:`・`data:`・`mailto:`・`tel:` など）→ 何もしない（None）。
-//!    検索にも送らない（宛先などを第三者へ出さない）
-//! 5. `//` で始まる → `https:` を付ける。`/` で始まる → `file://`（host のローカル file）
-//! 6. 最初の `/`・`?`・`#` までを authority とし、その中に空白があれば検索語。authority の最後の
-//!    `@` までは userinfo（urlmin が落とす＝送らない。`@` の後ろが host なら URL）。host が
-//!    - `localhost`・IPv4（各 0〜255）・`[` で始まる IPv6・port（`:数字`）付きの名前 → `http://`
+//! 3. 移動しない scheme（`javascript:`・`data:`・`mailto:`・`intent:`・`magnet:`・`bitcoin:`・`otpauth:`
+//!    など。`scheme://` の形も）→ 何もしない（None）。検索にも送らない（宛先・秘密を第三者へ出さない）
+//! 4. 資格情報らしい入力（最後の `@` の前が `ユーザー名:` で始まる。password に空白・`/`・`#` が
+//!    あってもよい）→ host が分かれば userinfo を落として移動（1 label でも http）、分からなければ None
+//! 5. `scheme://` → そのまま（scheme は小文字・userinfo は落とす）。`about:` → そのまま。
+//!    `//` を欠いた `http:`・`https:`・`file:` は直す。それ以外の `scheme:…` で空白の無い 1 語
+//!    （`host:port` でない）→ None
+//! 6. `//` で始まる → `https:` を付ける。`/` で始まる → `file://`（host のローカル file）
+//! 7. 最初の `/`・`?`・`#` までを authority とし、その中に空白があれば検索語。authority の
+//!    `@` までは userinfo（落とす）。host が
+//!    - `localhost`・数字と `.` だけ（IPv4 など）・`[` で始まる IPv6・port（`:数字`）付きの名前 → `http://`
 //!      （手元の開発サーバ・LAN の機器・イントラの名前は http が普通）
 //!    - `.` で区切った label（英数字・`-`・非 ASCII）で、最後の label が 2 文字以上の英字・`xn--`・
 //!      非 ASCII（末尾の `.` は 1 つ許す）→ `https://`
-//! 7. それ以外（`foo`・`v1.2`・日本語の語など）→ 検索語。`node.js` のように URL と取り違える
+//! 8. それ以外（`foo`・`v1.2`・日本語の語など）→ 検索語。`node.js` のように URL と取り違える
 //!    語は https に補われる（04_backlog「検索バー統合」の残り: DNS で失敗したら検索の案内）
 //!
 //! 検索は [`SEARCH_BASE`]（DuckDuckGo の HTML 版＝JavaScript 無しで結果が読める・追跡をしない）へ、
@@ -29,7 +32,9 @@ use engine::form_urlencode;
 /// 検索の送り先（query の前まで）。JavaScript を持たないので、HTML だけで結果を返す版を使う
 pub const SEARCH_BASE: &str = "https://html.duckduckgo.com/html/?";
 
-/// 打った文字 → 移動する URL。空・移動しない scheme なら None
+/// 打った文字 → 移動する URL。空・移動しない scheme・解釈できない資格情報つきの入力なら None。
+/// 返す URL は userinfo（`user:pass@`）を落としてある（urlmin も送らないが、ログ・アドレスバーにも
+/// 残さない）
 pub fn interpret(input: &str) -> Option<String> {
     let t = input.trim();
     if t.is_empty() {
@@ -38,18 +43,51 @@ pub fn interpret(input: &str) -> Option<String> {
     if let Some(q) = t.strip_prefix('?') {
         return search_url(q);
     }
+    // 移動しない scheme（`mailto:a@b.jp`・`javascript://…` も）は何もしない
+    if scheme_end(t).is_some_and(|c| NON_NAVIGABLE.contains(&t[..c].to_ascii_lowercase().as_str())) {
+        return None;
+    }
+    // 資格情報らしい入力（`user:…@host…`。password に空白・`/`・`#` があってもよい）は、どの規則でも
+    // 検索（第三者）へ送らない。host が分かれば userinfo を落として移動、分からなければ何もしない
+    if let Some((before, after)) = t.rsplit_once('@') {
+        if !before.contains("://") && looks_like_userinfo(before) {
+            let end = after.find(['/', '?', '#']).unwrap_or(after.len());
+            return match host_kind(&after[..end]) {
+                Some(HostKind::Domain) => Some(alloc::format!("https://{after}")),
+                Some(HostKind::Local) => Some(alloc::format!("http://{after}")),
+                None if is_label(&after[..end]) => Some(alloc::format!("http://{after}")),
+                None => None,
+            };
+        }
+    }
     if let Some(colon) = scheme_end(t) {
         let scheme = t[..colon].to_ascii_lowercase();
-        let rest = &t[colon..];
-        if rest.starts_with("://") || scheme == "about" {
-            return Some(alloc::format!("{scheme}{rest}"));
-        }
+        let rest = &t[colon + 1..];
         if NON_NAVIGABLE.contains(&scheme.as_str()) {
+            return None;
+        }
+        if rest.starts_with("//") {
+            return Some(strip_userinfo(&alloc::format!("{scheme}:{rest}")));
+        }
+        match scheme.as_str() {
+            "about" => return Some(alloc::format!("about:{rest}")),
+            // `//` を欠いた書き損じ（`http:example.com`・`https:/example.com`・`file:/etc/hosts`）
+            "http" | "https" => {
+                return Some(strip_userinfo(&alloc::format!("{scheme}://{}", rest.trim_start_matches('/'))))
+            }
+            "file" => return Some(alloc::format!("file:///{}", rest.trim_start_matches('/'))),
+            _ => {}
+        }
+        // `host:port` でなく空白も無い 1 語の `scheme:…`（`magnet:`・`bitcoin:`・`otpauth:` など）は、
+        // 中身が秘密や識別子のことが多いので検索へ送らない
+        let port_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let is_port = !rest[..port_end].is_empty() && rest[..port_end].bytes().all(|b| b.is_ascii_digit());
+        if !is_port && !t.chars().any(char::is_whitespace) {
             return None;
         }
     }
     if t.starts_with("//") {
-        return Some(alloc::format!("https:{t}"));
+        return Some(strip_userinfo(&alloc::format!("https:{t}")));
     }
     if t.starts_with('/') {
         return Some(alloc::format!("file://{t}"));
@@ -59,16 +97,41 @@ pub fn interpret(input: &str) -> Option<String> {
     if authority.chars().any(char::is_whitespace) {
         return search_url(t);
     }
-    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    // `user@host`（メールアドレスの形）は userinfo を落として host へ
+    let rest = authority.rfind('@').map_or(t, |at| &t[at + 1..]);
+    let host_port = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
     match host_kind(host_port) {
-        Some(HostKind::Local) => Some(alloc::format!("http://{t}")),
-        Some(HostKind::Domain) => Some(alloc::format!("https://{t}")),
+        Some(HostKind::Local) => Some(alloc::format!("http://{rest}")),
+        Some(HostKind::Domain) => Some(alloc::format!("https://{rest}")),
         None => search_url(t),
     }
 }
 
-/// 打っても移動しない scheme（検索にも送らない）
-const NON_NAVIGABLE: &[&str] = &["javascript", "data", "mailto", "tel", "sms", "blob", "vbscript"];
+/// 打っても移動しない scheme（検索にも送らない。`scheme://` の形でも）
+const NON_NAVIGABLE: &[&str] = &[
+    "javascript", "data", "mailto", "tel", "sms", "blob", "vbscript", "intent", "market", "magnet",
+    "sip", "xmpp", "bitcoin", "otpauth", "view-source",
+];
+
+/// `@` の前が資格情報らしいか（`ユーザー名:` で始まる。ユーザー名は空白・`:`・`@`・`/` を含まない）
+fn looks_like_userinfo(before: &str) -> bool {
+    before
+        .find(':')
+        .is_some_and(|c| c > 0 && !before[..c].contains(|ch: char| ch.is_whitespace() || ch == '@' || ch == '/'))
+}
+
+/// `scheme://userinfo@host…` の userinfo を落とす
+fn strip_userinfo(url: &str) -> String {
+    let Some(i) = url.find("://") else {
+        return String::from(url);
+    };
+    let auth_start = i + 3;
+    let auth_end = url[auth_start..].find(['/', '?', '#']).map_or(url.len(), |e| auth_start + e);
+    match url[auth_start..auth_end].rfind('@') {
+        Some(at) => alloc::format!("{}{}", &url[..auth_start], &url[auth_start + at + 1..]),
+        None => String::from(url),
+    }
+}
 
 /// 先頭の `scheme:` の `:` の位置（scheme は英字で始まり英数字と `+-.`）
 fn scheme_end(t: &str) -> Option<usize> {
@@ -99,7 +162,8 @@ fn host_kind(host_port: &str) -> Option<HostKind> {
     if host.is_empty() {
         return None;
     }
-    if host.eq_ignore_ascii_case("localhost") || is_ipv4(host) {
+    let numeric = host.contains('.') && host.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    if host.eq_ignore_ascii_case("localhost") || is_ipv4(host) || numeric {
         return Some(HostKind::Local);
     }
     if looks_like_domain(host) {
@@ -176,6 +240,11 @@ mod tests {
         u("About:history", "about:history");
         u("/tmp/a.html", "file:///tmp/a.html");
         u("//example.com/x", "https://example.com/x");
+        u("http:example.com", "http://example.com");
+        u("https:/example.com/a", "https://example.com/a");
+        u("file:/etc/hosts", "file:///etc/hosts");
+        u("192.168.1", "http://192.168.1");
+        u("999.1.1.1", "http://999.1.1.1"); // 数字だけの host は検索に送らない（urlmin が弾けばエラー）
     }
 
     /// 資格情報・URL のつもりの入力は検索（第三者）へ送らない（2026-12-12 のレビュー Major-1）
@@ -185,9 +254,26 @@ mod tests {
             let u = i(t).unwrap();
             assert!(!u.starts_with(SEARCH_BASE), "{t} → {u}");
         }
-        assert_eq!(i("user:pass@example.com").as_deref(), Some("https://user:pass@example.com"));
-        // 移動しない scheme は何もしない（検索にも送らない）
-        for t in ["javascript:alert(1)", "JavaScript:x", "data:text/html,x", "mailto:a@b.jp", "tel:0120"] {
+        // userinfo は落とす（ログ・アドレスバーにも残さない）
+        assert_eq!(i("user:pass@example.com").as_deref(), Some("https://example.com"));
+        assert_eq!(i("admin:my pass@192.168.1.1/cgi").as_deref(), Some("http://192.168.1.1/cgi"));
+        assert_eq!(i("admin:admin@router").as_deref(), Some("http://router"));
+        assert_eq!(i("http://u:p@ex.jp/a@b").as_deref(), Some("http://ex.jp/a@b"));
+        assert_eq!(i("user@example.com").as_deref(), Some("https://example.com"));
+        // 2026-12-12 の再レビューの入力: どれも検索へ送らない
+        for t in [
+            "admin:admin@router", "admin:password@nas", "user:pa/ss@example.com",
+            "admin:pa#ss@192.168.1.1", "admin:my pass@192.168.1.1", "user:pass@my_nas.local",
+            "admin:x@192.168.1", "admin:pass@host:", "admin:pass@",
+        ] {
+            assert!(!i(t).is_some_and(|u| u.starts_with(SEARCH_BASE) || u.contains("pa")), "{t} → {:?}", i(t));
+        }
+        // 移動しない scheme・未知の 1 語の scheme は何もしない（検索にも送らない）
+        for t in [
+            "javascript:alert(1)", "JavaScript:x", "data:text/html,x", "mailto:a@b.jp", "tel:0120",
+            "javascript://%0aalert(1)", "data://x", "intent://scan#Intent;end", "magnet:?xt=urn:btih:abc",
+            "bitcoin:1abc?amount=1", "otpauth:totp/x?secret=ABC", "a:b",
+        ] {
             assert_eq!(i(t), None, "{t}");
         }
     }
@@ -200,12 +286,11 @@ mod tests {
         assert_eq!(i("what is example.com"), s("what+is+example.com"), "authority に空白");
         assert_eq!(i("what is https://x.jp"), s("what+is+https%3A%2F%2Fx.jp"));
         assert_eq!(i("v1.2"), s("v1.2"), "最後の label が英字でない");
-        assert_eq!(i("999.1.1.1"), s("999.1.1.1"), "IPv4 の各部は 255 まで");
         assert_eq!(i("?example.com"), s("example.com"), "? で始まれば強制検索");
         assert_eq!(i("-a.com"), s("-a.com"));
         assert_eq!(i("a..com"), s("a..com"));
         assert_eq!(i("c++"), s("c%2B%2B"));
-        assert_eq!(i("a:b"), s("a%3Ab"));
+        assert_eq!(i("note: hello"), s("note%3A+hello"), "空白のある文は scheme と見なさない");
         assert_eq!(i("   "), None);
         assert_eq!(i("?  "), None);
     }
